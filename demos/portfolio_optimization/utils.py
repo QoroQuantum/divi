@@ -47,6 +47,31 @@ def build_full_portfolio_qubo(
     return qubo_matrix
 
 
+def single_flip_descent(
+    qubo_matrix: npt.NDArray[np.floating],
+    start: npt.NDArray[np.integer],
+) -> npt.NDArray[np.int_]:
+    """
+    Classical baseline: flip the single bit that lowers x^T Q x most, until none does.
+
+    Args:
+        qubo_matrix: Symmetric QUBO matrix.
+        start: Starting bitstring. Shape: (n,)
+
+    Returns:
+        A bitstring at which no single flip lowers the energy.
+    """
+    x = np.array(start, dtype=np.int_)
+    diag = np.diag(qubo_matrix)
+    while True:
+        # Energy change of flipping bit i: (1 - 2 x_i) (Q_ii + 2 sum_{j != i} Q_ij x_j)
+        delta = (1 - 2 * x) * (diag + 2 * (qubo_matrix @ x - diag * x))
+        i = int(np.argmin(delta))
+        if delta[i] >= 0:
+            return x
+        x[i] ^= 1
+
+
 def _compute_portfolio_metrics(
     returns: np.ndarray,
     covariance_matrix: np.ndarray,
