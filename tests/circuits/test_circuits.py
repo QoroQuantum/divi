@@ -10,7 +10,10 @@ from qiskit.circuit.library import U2Gate
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.circuits import MetaCircuit, _core
+from divi.circuits import MetaCircuit, _core, lift_observable
+from divi.hamiltonians._term_ops import generate_empty_spo
+from divi.pipeline import CircuitPipeline, PipelineEnv
+from divi.pipeline.stages import CircuitSpecStage, MeasurementStage
 
 
 @pytest.fixture
@@ -83,9 +86,51 @@ class TestMetaCircuit:
         assert meta.parameters == ()
         assert meta.observable is None
         assert meta.measured_wires is None
+        assert meta.wire_map is None
         assert meta.measurement_qasms == ()
         assert meta.measurement_groups == ()
         assert meta.precision == 8
+
+    @pytest.mark.parametrize(
+        "wire_map_input",
+        [[1, 0], (1, 0), np.array([1, 0])],
+        ids=["list", "tuple", "ndarray"],
+    )
+    def test_wire_map_normalizes_sequence_to_int_tuple(self, plain_dag, wire_map_input):
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),), wire_map=wire_map_input)
+        assert meta.wire_map == (1, 0)
+        assert isinstance(meta.wire_map, tuple)
+        assert all(type(q) is int for q in meta.wire_map)
+
+    @pytest.mark.parametrize(
+        "bad_wire_map",
+        [(True,), (1.5,), ("0",), "01"],
+        ids=["bool", "float", "str-entry", "bare-str"],
+    )
+    def test_wire_map_rejects_non_integral_entries(self, plain_dag, bad_wire_map):
+        with pytest.raises(TypeError):
+            MetaCircuit(
+                circuit_bodies=(((), plain_dag),),
+                wire_map=bad_wire_map,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize(
+        "bad_wire_map",
+        [(), (0, 0), (-1,), (2,)],
+        ids=["empty", "duplicate", "negative", "out-of-range"],
+    )
+    def test_wire_map_rejects_invalid_indices(self, plain_dag, bad_wire_map):
+        with pytest.raises(ValueError):
+            MetaCircuit(circuit_bodies=(((), plain_dag),), wire_map=bad_wire_map)
+
+    def test_wire_map_does_not_auto_permute_observable(self):
+        dag = circuit_to_dag(QuantumCircuit(4))
+        obs = SparsePauliOp.from_list([("IXIZ", 1.0)])
+        meta = MetaCircuit(circuit_bodies=(((), dag),), wire_map=(2, 0), observable=obs)
+        assert meta.observable == (obs,)
+        copied = meta.set_measurement_bodies(()).set_qasm_bodies(())
+        assert copied.observable == (obs,)
+        assert copied.wire_map == (2, 0)
 
     def test_with_observable(self, plain_dag):
         obs = SparsePauliOp.from_list([("IZ", 1.0), ("ZI", -1.0)])
@@ -259,3 +304,104 @@ def test_common_frequency_is_the_largest_shared_divisor(values, expected):
 )
 def test_incommensurate_frequencies_have_no_common_frequency(values):
     assert _core._compute_common_frequency(values) is None
+
+
+class TestLiftObservable:
+    """Spec: lift_observable embeds logical SparsePauliOp onto circuit wires."""
+
+    def test_identity_wire_map_returns_same_observable(self):
+        obs = SparsePauliOp.from_list([("XZY", 1.25), ("III", -0.5)])
+        lifted = lift_observable(obs, [0, 1, 2], n_qubits=3)
+        assert lifted is obs
+
+    def test_permutes_and_embeds_into_ancilla_register(self):
+        # Logical width 2: term 0 has q0=X, q1=Z ("ZX"); term 1 has q0=I, q1=Y ("YI");
+        # term 2 is identity ("II").
+        obs = SparsePauliOp.from_list([("ZX", 1.5), ("YI", -0.5), ("II", 0.25)])
+        lifted = lift_observable(obs, wire_map=(2, 0), n_qubits=4)
+
+        # Circuit width 4 (little-endian q3 q2 q1 q0): logical q0 -> q2, logical q1 -> q0.
+        expected = SparsePauliOp.from_list(
+            [("IXIZ", 1.5), ("IIIY", -0.5), ("IIII", 0.25)]
+        )
+        assert lifted == expected
+
+    def test_empty_observable_preserves_target_width(self):
+        empty = generate_empty_spo(2)
+        lifted = lift_observable(empty, wire_map=(3, 1), n_qubits=4)
+        assert lifted.num_qubits == 4
+        assert lifted.size == 0
+
+    def test_lifted_observable_matches_logical_expectation_in_pipeline(
+        self, default_test_simulator, sampling_test_simulator
+    ):
+        # Logical state: logical q0 (circuit q2) in |1>, logical q1 (circuit q0) in |+>.
+        # Ancilla q1 is flipped to |1> so ancilla state is non-trivial.
+        qc = QuantumCircuit(4)
+        qc.x(2)
+        qc.h(0)
+        qc.x(1)
+        logical_obs = SparsePauliOp.from_list([("IZ", 0.7), ("XI", 1.3), ("XZ", -0.5)])
+        lifted = lift_observable(logical_obs, wire_map=(2, 0), n_qubits=4)
+        meta = MetaCircuit(
+            circuit_bodies=(((), circuit_to_dag(qc)),),
+            wire_map=(2, 0),
+            observable=lifted,
+        )
+        pipeline = CircuitPipeline(stages=[CircuitSpecStage(), MeasurementStage()])
+        # <Z_0> = -1, <X_1> = +1, <Z_0 X_1> = -1 -> 0.7*(-1) + 1.3*(+1) - 0.5*(-1) = 1.1
+        analytic = pipeline.run(meta, PipelineEnv(backend=default_test_simulator)).value
+        sampled = pipeline.run(meta, PipelineEnv(backend=sampling_test_simulator)).value
+        assert analytic == pytest.approx(1.1, abs=1e-12)
+        assert sampled == pytest.approx(1.1, abs=0.1)
+
+    @pytest.mark.parametrize(
+        "bad_nq",
+        [True, 2.5, "4"],
+        ids=["bool", "float", "str"],
+    )
+    def test_rejects_non_integral_n_qubits(self, bad_nq):
+        obs = SparsePauliOp.from_list([("Z", 1.0)])
+        with pytest.raises(TypeError):
+            lift_observable(obs, [0], n_qubits=bad_nq)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad_nq", [0, -2])
+    def test_rejects_non_positive_n_qubits(self, bad_nq):
+        obs = SparsePauliOp.from_list([("Z", 1.0)])
+        with pytest.raises(ValueError):
+            lift_observable(obs, [0], n_qubits=bad_nq)
+
+    @pytest.mark.parametrize(
+        "bad_wire_map",
+        [(True, 0), (0, 1.5), "01"],
+        ids=["bool", "float", "bare-str"],
+    )
+    def test_rejects_non_integral_wire_map(self, bad_wire_map):
+        obs = SparsePauliOp.from_list([("ZZ", 1.0)])
+        with pytest.raises(TypeError):
+            lift_observable(obs, bad_wire_map, n_qubits=3)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        ("obs", "wire_map", "n_qubits"),
+        [
+            (SparsePauliOp.from_list([("Z", 1.0)]), (), 2),
+            (SparsePauliOp.from_list([("ZZ", 1.0)]), (1, 1), 3),
+            (SparsePauliOp.from_list([("Z", 1.0)]), (-1,), 2),
+            (SparsePauliOp.from_list([("Z", 1.0)]), (2,), 2),
+            (SparsePauliOp.from_list([("ZZ", 1.0)]), (0,), 3),
+            (SparsePauliOp.from_list([("ZZ", 1.0j)]), (1, 0), 3),
+        ],
+        ids=[
+            "empty-wire-map",
+            "duplicate-wire",
+            "negative-wire",
+            "out-of-range-wire",
+            "width-mismatch",
+            "non-hermitian",
+        ],
+    )
+    def test_rejects_invalid_wire_map_width_or_hermiticity(
+        self, obs, wire_map, n_qubits
+    ):
+        with pytest.raises(ValueError):
+            lift_observable(obs, wire_map, n_qubits=n_qubits)

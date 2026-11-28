@@ -1312,6 +1312,38 @@ def test_run_keys_sampled_results_with_qubit_zero_leftmost(
     assert list(result[()]) == ["100"]
 
 
+@pytest.mark.parametrize(
+    "stage, total",
+    [
+        (MeasurementStage(), 1.0),
+        (MeasurementStage(result_format_override=ResultFormat.COUNTS), 100),
+    ],
+    ids=["probs", "counts"],
+)
+def test_run_projects_sampled_results_onto_wire_map(
+    make_maestro_simulator, stage, total
+):
+    """A ``wire_map`` of ``(2, 0)`` reads qubit 2 then qubit 0 and sums the
+    remaining qubits out, whether the run returns probabilities or raw counts."""
+    qc = QuantumCircuit(4)
+    qc.x(2)
+    # Qubits 1 and 3 are ancillas: one spread over both values, one held at 1.
+    qc.h(1)
+    qc.x(3)
+    seed = MetaCircuit(
+        circuit_bodies=(((), circuit_to_dag(qc)),),
+        measured_wires=(0, 1, 2, 3),
+        wire_map=(2, 0),
+    )
+    pipeline = CircuitPipeline(stages=[CircuitSpecStage(), stage])
+
+    result = pipeline.run(
+        initial_spec=seed, env=PipelineEnv(backend=make_maestro_simulator(shots=100))
+    )
+
+    assert result[()] == pytest.approx({"10": total})
+
+
 class TestWaitForAsyncResult:
     """Tests for _wait_for_async_result: polling and cancellation handling."""
 

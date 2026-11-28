@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property
 from math import gcd, lcm
+from numbers import Integral
 
 import numpy as np
 from qiskit.circuit import Parameter, ParameterExpression
@@ -69,6 +70,75 @@ def flatten_observable_tuple(
     )
     bounds = np.cumsum([len(obs) for obs in observable])[:-1]
     return union, [part.tolist() for part in np.split(slots, bounds)]
+
+
+def _normalize_wire_map(wire_map: Sequence[int], n_qubits: int) -> tuple[int, ...]:
+    """Validate and normalize ``wire_map`` into a ``tuple[int, ...]`` for ``n_qubits``."""
+    if isinstance(wire_map, (str, bytes)) or not isinstance(wire_map, Iterable):
+        raise TypeError(
+            f"wire_map must be a sequence of ints; got {type(wire_map).__name__}."
+        )
+    normalized_list: list[int] = []
+    for q in wire_map:
+        if isinstance(q, bool) or not isinstance(q, Integral):
+            raise TypeError(f"wire_map entries must be ints; got {q!r}.")
+        normalized_list.append(int(q))
+    normalized = tuple(normalized_list)
+    if not normalized:
+        raise ValueError("wire_map must contain at least one qubit index.")
+    if len(set(normalized)) != len(normalized):
+        raise ValueError(f"wire_map contains duplicate qubit indices: {normalized}.")
+    for q in normalized:
+        if q < 0 or q >= n_qubits:
+            raise ValueError(
+                f"wire_map qubit index {q} is out of range for a "
+                f"{n_qubits}-qubit circuit."
+            )
+    return normalized
+
+
+def lift_observable(
+    observable: SparsePauliOp, wire_map: Sequence[int], n_qubits: int
+) -> SparsePauliOp:
+    """Embed a logical-width ``SparsePauliOp`` onto ``n_qubits`` circuit wires.
+
+    Args:
+        observable: Hermitian observable over ``len(wire_map)`` logical qubits.
+        wire_map: Circuit qubit index holding each logical wire, in logical-wire
+            order.
+        n_qubits: Total qubit count of the target circuit register.
+
+    Returns:
+        A ``SparsePauliOp`` over ``n_qubits`` qubits with logical wire ``k``
+        placed on circuit qubit ``wire_map[k]`` and identities elsewhere.
+    """
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, Integral):
+        raise TypeError(f"n_qubits must be a positive int; got {n_qubits!r}.")
+    target_n_qubits = int(n_qubits)
+    if target_n_qubits < 1:
+        raise ValueError(f"n_qubits must be >= 1; got {target_n_qubits}.")
+
+    normalized = _normalize_wire_map(wire_map, target_n_qubits)
+    if observable.num_qubits != len(normalized):
+        raise ValueError(
+            f"Observable width ({observable.num_qubits}) must match "
+            f"len(wire_map) ({len(normalized)})."
+        )
+    _assert_hermitian_spo(observable)
+
+    if normalized == tuple(range(target_n_qubits)):
+        return observable
+
+    cols = np.asarray(normalized, dtype=np.intp)
+    n_terms = observable.size
+    z_lifted = np.zeros((n_terms, target_n_qubits), dtype=bool)
+    x_lifted = np.zeros((n_terms, target_n_qubits), dtype=bool)
+    z_lifted[:, cols] = observable.paulis.z
+    x_lifted[:, cols] = observable.paulis.x
+    return SparsePauliOp(
+        PauliList.from_symplectic(z_lifted, x_lifted),
+        coeffs=observable.coeffs,
+    )
 
 
 # Canonical precision for QASM parameter rendering, threaded
@@ -182,6 +252,9 @@ class MetaCircuit:
     measured_wires: tuple[int, ...] | None = None
     """Qubit indices to measure for probs/counts measurements. ``None`` for expval."""
 
+    wire_map: tuple[int, ...] | None = None
+    """Circuit qubit index holding each logical wire, in logical-wire order; ``None`` means identity ``0..n_qubits - 1``."""
+
     measurement_qasms: tuple[tuple[QASMTag, str], ...] = ()
     """Pre-serialised, non-parametric OpenQASM 2.0 measurement strings
     (diagonalising gates + ``measure`` instructions), one per commuting
@@ -242,6 +315,13 @@ class MetaCircuit:
         """Minimal shape validation — caller owns correctness of the DAGs."""
         if not self.circuit_bodies:
             raise ValueError("MetaCircuit requires at least one circuit body.")
+
+        if self.wire_map is not None:
+            object.__setattr__(
+                self,
+                "wire_map",
+                _normalize_wire_map(self.wire_map, self.n_qubits),
+            )
 
         # Wrap a bare SparsePauliOp in a 1-tuple to match the canonical shape.
         if isinstance(self.observable, SparsePauliOp):

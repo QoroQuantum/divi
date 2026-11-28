@@ -35,11 +35,11 @@ from ._execution import (
     _record_no_submission,
 )
 from ._postprocessing import (
-    _check_histogram,
     _counts_to_cost_variance,
     _counts_to_expvals,
     _counts_to_probs,
     _expval_dicts_to_indexed,
+    _project_counts_batch,
 )
 from ._result_keys_operations import (
     FOREIGN_KEY_ATTR,
@@ -456,11 +456,9 @@ class CircuitPipeline:
         ham_ops = plan.env_artifacts.get("ham_ops")
         match result_format:
             case ResultFormat.PROBS:
-                raw = _counts_to_probs(raw, env.backend.shots)
+                raw = _counts_to_probs(raw, env.backend.shots, plan.final_batch)
             case ResultFormat.COUNTS:
-                raw = {
-                    key: _check_histogram(key, counts) for key, counts in raw.items()
-                }
+                raw = _project_counts_batch(raw, plan.final_batch)
             case ResultFormat.EXPVALS if ham_ops is not None:
                 raw = _expval_dicts_to_indexed(raw, ham_ops)
             case ResultFormat.EXPVALS:

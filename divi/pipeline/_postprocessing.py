@@ -547,19 +547,110 @@ def _expval_dicts_to_indexed(raw: ChildResults, ham_ops: str) -> ChildResults:
     return out
 
 
+def _project_histogram(
+    histogram: Mapping[str, Any],
+    wire_map: tuple[int, ...],
+    *,
+    as_int: bool = False,
+    n_qubits: int | None = None,
+) -> dict[str, Any]:
+    """Project bitstring histogram onto ``wire_map`` and sum marginalized wires."""
+    if not histogram:
+        return {}
+
+    bitstrings = list(histogram)
+    n_outcomes = len(bitstrings)
+    lengths = np.fromiter(map(len, bitstrings), dtype=np.intp, count=n_outcomes)
+    expected_width = int(lengths[0]) if n_qubits is None else n_qubits
+    if (lengths != expected_width).any():
+        raise ValueError(
+            f"Expected uniform {expected_width}-bit histogram keys, got widths "
+            f"{sorted(set(lengths.tolist()))}."
+        )
+    width = expected_width
+    min_width = max(wire_map) + 1
+    if width < min_width:
+        raise ValueError(
+            f"Histogram bitstring width ({width}) is narrower than required by "
+            f"wire_map {wire_map} (need at least {min_width} bits)."
+        )
+
+    try:
+        raw_bytes = np.frombuffer(
+            "".join(bitstrings).encode("ascii"), dtype=np.uint8
+        ).reshape(n_outcomes, width)
+    except UnicodeEncodeError:
+        raw_bytes = None
+    if raw_bytes is None or ((raw_bytes < ord("0")) | (raw_bytes > ord("1"))).any():
+        malformed = next(bs for bs in bitstrings if not set(bs) <= _BIT_CHARS)
+        raise ValueError(f"Backend returned a non-binary histogram key: {malformed!r}.")
+
+    if wire_map == tuple(range(width)):
+        return {
+            bs: (round(float(val)) if as_int else float(val))
+            for bs, val in histogram.items()
+        }
+
+    cols = np.asarray(wire_map, dtype=np.intp)
+    projected = np.ascontiguousarray(raw_bytes[:, cols])
+    keys = projected.view(f"S{len(cols)}").ravel()
+    unique_bits, inverse = np.unique(keys, return_inverse=True)
+    weights = np.fromiter(histogram.values(), dtype=np.float64, count=n_outcomes)
+    summed = np.bincount(inverse, weights=weights)
+    return {
+        raw.decode("ascii"): (round(val) if as_int else float(val))
+        for raw, val in zip(unique_bits, summed.tolist())
+    }
+
+
+def _project_counts_batch(
+    raw: ChildResults,
+    batch: Mapping[Any, MetaCircuit],
+) -> ChildResults:
+    """Validate backend count histograms and project onto ``wire_map`` when set."""
+    out: ChildResults = {
+        branch_key: _check_histogram(branch_key, counts)
+        for branch_key, counts in raw.items()
+    }
+    # Only a wire-mapped batch needs each result matched back to its node.
+    if all(node.wire_map is None for node in batch.values()):
+        return out
+
+    batch_keys = set(batch.keys())
+    for branch_key, checked in out.items():
+        node = batch[_find_batch_key(branch_key, batch_keys)]
+        if node.wire_map is not None:
+            out[branch_key] = _project_histogram(
+                checked, node.wire_map, as_int=True, n_qubits=node.n_qubits
+            )
+    return out
+
+
 def _counts_to_probs(
     raw: ChildResults,
     shots: int,
+    batch: Mapping[Any, MetaCircuit] | None = None,
 ) -> ChildResults:
     """Normalise shot counts → probability distributions by dividing by total shots."""
+    # Only a wire-mapped batch needs each result matched back to its node.
+    if batch is not None and all(node.wire_map is None for node in batch.values()):
+        batch = None
+    batch_keys = set(batch.keys()) if batch is not None else set()
     out: ChildResults = {}
 
     for branch_key, counts in raw.items():
         if not isinstance(counts, Mapping):
             out[branch_key] = counts
             continue
-        out[branch_key] = {
+        probs: dict[str, Any] = {
             bitstring: count / shots for bitstring, count in counts.items()
         }
+        if batch is not None:
+            node = batch[_find_batch_key(branch_key, batch_keys)]
+            if node.wire_map is not None:
+                probs = _project_histogram(
+                    probs, node.wire_map, as_int=False, n_qubits=node.n_qubits
+                )
+        out[branch_key] = probs
 
     return out

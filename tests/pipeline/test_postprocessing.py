@@ -18,6 +18,8 @@ from divi.pipeline._postprocessing import (
     _counts_to_probs,
     _counts_to_wrs_cost_variance,
     _expval_dicts_to_indexed,
+    _project_counts_batch,
+    _project_histogram,
 )
 from divi.pipeline._result_keys_operations import OBS_GROUP_AXIS
 from divi.pipeline.abc import ChildResults
@@ -755,6 +757,124 @@ class TestCountsToProbs:
         result = _counts_to_probs(raw, shots=10)
         assert result[("x",)] == {"100": 0.4, "001": 0.6}
         assert result[("y",)] == {"110": 0.2, "001": 0.8}
+
+    def test_projects_probs_onto_wire_map_when_batch_provided(self):
+        routed_key = (("circuit", 0),)
+        plain_key = (("circuit", 1),)
+        batch = {
+            routed_key: meta_from_circuit(
+                QuantumCircuit(4), measured_wires=(0, 1, 2, 3), wire_map=(2, 0)
+            ),
+            plain_key: meta_from_circuit(QuantumCircuit(3), measured_wires=(0, 1, 2)),
+        }
+        raw: ChildResults = {
+            (*routed_key, ("meas", 0)): {"0010": 30, "0111": 20, "1000": 50},
+            (*plain_key, ("meas", 0)): {"100": 40, "001": 60},
+        }
+
+        result = _counts_to_probs(raw, shots=100, batch=batch)
+
+        assert result[(*routed_key, ("meas", 0))] == {
+            "10": pytest.approx(0.5),
+            "01": pytest.approx(0.5),
+        }
+        assert result[(*plain_key, ("meas", 0))] == {"100": 0.4, "001": 0.6}
+
+    def test_batch_without_wire_map_does_not_match_results_to_nodes(self):
+        """A result whose key names no batch node is still normalised when no
+        node carries a ``wire_map``."""
+        batch = {
+            (("circuit", 0),): meta_from_circuit(
+                QuantumCircuit(3), measured_wires=(0, 1, 2)
+            )
+        }
+        raw: ChildResults = {("x",): {"100": 4, "001": 6}}
+
+        result = _counts_to_probs(raw, shots=10, batch=batch)
+
+        assert result == {("x",): {"100": 0.4, "001": 0.6}}
+
+
+class TestProjectHistogramAndCountsBatch:
+    """Tests for _project_histogram and _project_counts_batch."""
+
+    def test_empty_histogram_returns_empty_dict(self):
+        assert _project_histogram({}, (2, 0)) == {}
+
+    def test_identity_wire_map_returns_copy(self):
+        src = MappingProxyType({"01": 0.3, "10": 0.7})
+        projected = _project_histogram(src, (0, 1))
+        assert projected == {"01": 0.3, "10": 0.7}
+        assert isinstance(projected, dict)
+
+    def test_permutes_wires_and_sums_ancillas_for_probs(self):
+        # 4-qubit bitstrings (q0 q1 q2 q3) projected onto wire_map=(2, 0) -> (q2, q0):
+        # "0010" -> "10" (0.3), "0110" -> "10" (0.2), "1001" -> "01" (0.5).
+        hist = {"0010": 0.3, "0110": 0.2, "1001": 0.5}
+        projected = _project_histogram(hist, (2, 0), as_int=False)
+        assert projected == {"10": pytest.approx(0.5), "01": pytest.approx(0.5)}
+        assert all(isinstance(v, float) for v in projected.values())
+
+    def test_permutes_wires_and_sums_ancillas_for_int_counts(self):
+        hist = {"0010": 30, "0110": 20, "1001": 50}
+        projected = _project_histogram(hist, (2, 0), as_int=True)
+        assert projected == {"10": 50, "01": 50}
+        assert all(type(v) is int for v in projected.values())
+
+    @pytest.mark.parametrize(
+        "bad_hist",
+        [
+            {"01": 10},
+            {"0010": 10, "010": 5},
+            {"0210": 10},
+        ],
+        ids=["narrow", "ragged", "non-binary"],
+    )
+    def test_rejects_malformed_bitstrings(self, bad_hist):
+        with pytest.raises(ValueError):
+            _project_histogram(bad_hist, (2, 0), as_int=True)
+
+    def test_project_counts_batch_projects_wired_and_preserves_plain(self):
+        routed_key = (("circuit", 0),)
+        plain_key = (("circuit", 1),)
+        batch = {
+            routed_key: meta_from_circuit(
+                QuantumCircuit(4), measured_wires=(0, 1, 2, 3), wire_map=(2, 0)
+            ),
+            plain_key: meta_from_circuit(QuantumCircuit(3), measured_wires=(0, 1, 2)),
+        }
+        raw: ChildResults = {
+            (*routed_key, ("meas", 0)): {"0010": 30, "0110": 20, "1001": 50},
+            (*plain_key, ("meas", 0)): {"100": 40, "001": 60},
+        }
+
+        result = _project_counts_batch(raw, batch)
+
+        assert result[(*routed_key, ("meas", 0))] == {"10": 50, "01": 50}
+        assert all(type(v) is int for v in result[(*routed_key, ("meas", 0))].values())
+        assert result[(*plain_key, ("meas", 0))] == {"100": 40, "001": 60}
+
+    def test_project_counts_batch_without_wire_map_returns_histograms_unchanged(
+        self,
+    ):
+        """With no ``wire_map`` in the batch, each histogram comes back as the
+        backend returned it, without being matched to a batch node."""
+        batch = {
+            (("circuit", 0),): meta_from_circuit(
+                QuantumCircuit(3), measured_wires=(0, 1, 2)
+            )
+        }
+        counts = {"100": 4, "001": 6}
+
+        result = _project_counts_batch({("x",): counts}, batch)
+
+        assert result[("x",)] is counts
+
+    def test_project_counts_batch_rejects_non_histogram(self):
+        spec_key = (("circuit", 0),)
+        batch = {spec_key: meta_from_circuit(QuantumCircuit(2), measured_wires=(0, 1))}
+        with pytest.raises(TypeError, match="Expected a bitstring→count histogram"):
+            _project_counts_batch({(*spec_key, ("meas", 0)): 0.5}, batch)
 
 
 class TestExpvalDictsToIndexed:

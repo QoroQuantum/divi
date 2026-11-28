@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 # isort: off
 from ._types import AxisLabel, QASMTag
-from ._core import DEFAULT_PRECISION, MetaCircuit
+from ._core import DEFAULT_PRECISION, MetaCircuit, lift_observable
 from ._conversions import (
     dag_to_qasm_body,
     measurement_qasms_from_groups,
@@ -38,6 +38,7 @@ __all__ = [
     "build_overlap_meta",
     "build_template",
     "dag_to_qasm_body",
+    "lift_observable",
     "measurement_qasms_from_groups",
     "qiskit_to_meta",
     "qnode_to_meta",
