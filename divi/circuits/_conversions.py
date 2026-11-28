@@ -7,6 +7,7 @@
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from typing import cast
+from warnings import warn
 
 import numpy as np
 import sympy as sp
@@ -16,6 +17,7 @@ from qiskit.circuit.controlflow import (
     get_control_flow_name_mapping,
 )
 from qiskit.circuit.equivalence_library import SessionEquivalenceLibrary
+from qiskit.converters import circuit_to_dag
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 from qiskit.transpiler import PassManager, Target
@@ -25,7 +27,7 @@ from qiskit.transpiler.passes import (
     UnitarySynthesis,
 )
 
-from divi.circuits._core import DEFAULT_PRECISION
+from divi.circuits._core import DEFAULT_PRECISION, MetaCircuit
 
 # QASM2 gate name per Qiskit instruction name, for the body emitter.  Matches
 # the old OPENQASM_GATES values.  Any instruction outside this map is an
@@ -98,6 +100,55 @@ def lower_to_basis_gates(
             BasisTranslator(SessionEquivalenceLibrary, basis, target),
         ]
     ).run(circuit)
+
+
+def qiskit_to_meta(
+    circuit: QuantumCircuit, precision: int = DEFAULT_PRECISION
+) -> MetaCircuit:
+    """Convert a Qiskit circuit into a :class:`~divi.circuits.MetaCircuit` sampling its measured qubits.
+
+    A circuit without measurements samples every qubit, with a warning. Gates
+    the QASM emitter does not support are lowered to basis gates.
+
+    Args:
+        circuit: The circuit to convert.
+        precision: See :attr:`~divi.circuits.MetaCircuit.precision`.
+
+    Returns:
+        A MetaCircuit whose ``parameters`` are ``circuit.parameters``.
+    """
+    measured_wires = sorted(
+        {
+            circuit.find_bit(qubit).index
+            for instruction in circuit.data
+            if instruction.operation.name == "measure"
+            for qubit in instruction.qubits
+        }
+    )
+    if not measured_wires:
+        warn(
+            "Provided QuantumCircuit has no measurement operations. "
+            "Defaulting to all wires.",
+            UserWarning,
+            stacklevel=2,
+        )
+        measured_wires = list(range(circuit.num_qubits))
+
+    body = circuit.copy_empty_like()
+    for instruction in circuit.data:
+        if instruction.operation.name != "measure":
+            body.append(instruction.operation, instruction.qubits, instruction.clbits)
+    if not all(
+        instruction.operation.name in _QISKIT_TO_QASM2 for instruction in body.data
+    ):
+        body = lower_to_basis_gates(body)
+
+    return MetaCircuit(
+        circuit_bodies=(((), circuit_to_dag(body)),),
+        parameters=tuple(circuit.parameters),
+        measured_wires=tuple(measured_wires),
+        precision=precision,
+    )
 
 
 def _sympy_to_qiskit(

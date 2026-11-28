@@ -271,3 +271,19 @@ class TestQiskitSpecStagePipeline:
         probs = next(iter(result.values()))
         assert "1" in probs
         assert probs["1"] == pytest.approx(1.0, abs=1e-12)
+
+    def test_ecr_circuit_is_lowered_and_executed(self, default_test_simulator):
+        """A gate outside the QASM2 whitelist runs once the stage has lowered it."""
+        qc = QuantumCircuit(3, 3)
+        # ecr(2, 0) on |00> leaves q[2] at 1 and q[0] in an equal superposition.
+        qc.ecr(2, 0)
+        qc.measure(range(3), range(3))
+
+        pipeline = CircuitPipeline(stages=[QiskitSpecStage(), MeasurementStage()])
+        probs = pipeline.run(
+            initial_spec=qc, env=PipelineEnv(backend=default_test_simulator)
+        ).value
+
+        assert set(probs) == {"001", "101"}
+        assert probs["001"] + probs["101"] == pytest.approx(1.0, abs=1e-12)
+        assert probs["001"] == pytest.approx(0.5, abs=0.04)

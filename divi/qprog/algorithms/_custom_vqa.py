@@ -18,8 +18,7 @@ from qiskit.converters import dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi._optional import module_if_imported
-from divi.circuits import MetaCircuit
-from divi.circuits._conversions import _QISKIT_TO_QASM2, lower_to_basis_gates
+from divi.circuits import MetaCircuit, qiskit_to_meta
 from divi.hamiltonians._mixers import build_single_pauli_label
 
 if TYPE_CHECKING:
@@ -30,28 +29,6 @@ else:
 from divi.pipeline.stages import LossReductionFn, SampleLossFn
 from divi.qprog import VariationalQuantumAlgorithm
 from divi.qprog.mixins import DataBindingMixin
-
-
-def _measured_wires_of(qc: QuantumCircuit) -> list[int]:
-    """Indices of qubits targeted by ``measure`` instructions, ascending."""
-    return sorted(
-        {
-            qc.qubits.index(qubit)
-            for instruction in qc.data
-            if instruction.operation.name == "measure"
-            for qubit in instruction.qubits
-        }
-    )
-
-
-def _strip_measurements(qc: QuantumCircuit) -> QuantumCircuit:
-    """Return a copy of ``qc`` with all ``measure`` instructions dropped."""
-    stripped = QuantumCircuit(*qc.qregs, *qc.cregs)
-    for instruction in qc.data:
-        if instruction.operation.name == "measure":
-            continue
-        stripped.append(instruction.operation, instruction.qubits, instruction.clbits)
-    return stripped
 
 
 def _z_sum_observable(n_qubits: int, measured_wires: Sequence[int]) -> SparsePauliOp:
@@ -252,10 +229,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         self.max_iterations = max_iterations
         self.current_iteration = 0
         self.measured_wires: tuple[int, ...] = ()
-        self._qiskit_circuit: QuantumCircuit | None = None
-        # Set by ``_prepare_qiskit_input`` / ``_prepare_pennylane_input``
-        # before they return; both the cost-pipeline factory and
-        # DataBindingStage read it.
+        # Qiskit input sets ``_composed_dag`` instead.
         self._composed_circuit: QuantumCircuit
 
         if isinstance(qscript, QuantumCircuit):
@@ -363,33 +337,16 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
 
     def _prepare_qiskit_input(self, qc: QuantumCircuit) -> np.ndarray:
         """Set state for a Qiskit ``QuantumCircuit`` input; return base parameters."""
-        measured_wires = _measured_wires_of(qc)
-        if not measured_wires:
-            warn(
-                "Provided QuantumCircuit has no measurement operations. "
-                "Defaulting to all wires.",
-                UserWarning,
-                stacklevel=3,
-            )
-            measured_wires = list(range(qc.num_qubits))
-
-        self.n_qubits = qc.num_qubits
-        self.measured_wires = tuple(measured_wires)
-        self._qiskit_circuit = _strip_measurements(qc)
-        # Lower to the gate set the QASM body emitter accepts; transpiling
-        # reorders gates topologically, so leave already-supported circuits alone.
-        self._composed_circuit = (
-            self._qiskit_circuit
-            if all(
-                instruction.operation.name in _QISKIT_TO_QASM2
-                for instruction in self._qiskit_circuit.data
-            )
-            else lower_to_basis_gates(self._qiskit_circuit)
-        )
+        meta = qiskit_to_meta(qc, precision=self._precision)
+        if meta.measured_wires is None:
+            raise ValueError("Converted QuantumCircuit has no measured wires.")
+        self.n_qubits = meta.n_qubits
+        self.measured_wires = meta.measured_wires
+        self._composed_dag = meta.circuit_bodies[0][1]
         self.cost_hamiltonian = _z_sum_observable(
-            qc.num_qubits, measured_wires
+            self.n_qubits, self.measured_wires
         ).simplify(atol=0)
-        return np.array(list(qc.parameters), dtype=object)
+        return np.array(meta.parameters, dtype=object)
 
     def _prepare_pennylane_input(self, qs: QuantumScript) -> np.ndarray:
         """Set state for a PennyLane ``QuantumScript`` input; return base parameters.

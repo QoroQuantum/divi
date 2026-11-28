@@ -10,6 +10,7 @@ from ._core import DEFAULT_PRECISION, MetaCircuit
 from ._conversions import (
     dag_to_qasm_body,
     measurement_qasms_from_groups,
+    qiskit_to_meta,
 )
 from ._fidelity import build_overlap_meta
 from ._payloads import CircuitPayload, flatten_bound_payloads
@@ -38,6 +39,7 @@ __all__ = [
     "build_template",
     "dag_to_qasm_body",
     "measurement_qasms_from_groups",
+    "qiskit_to_meta",
     "qnode_to_meta",
     "qscript_to_meta",
     "render_template",

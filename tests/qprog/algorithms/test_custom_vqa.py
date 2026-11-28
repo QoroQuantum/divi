@@ -624,10 +624,8 @@ class TestQiskitConversion:
         """Qiskit measurements are stripped before circuit construction."""
         program = make_custom_vqa(qscript=qiskit_circuit_with_measurements)
 
-        # Measurements drive the observable, not the cost circuit; the
-        # stripped Qiskit circuit must carry no `measure` instructions.
-        assert program._qiskit_circuit is not None
-        op_names = {instr.operation.name for instr in program._qiskit_circuit.data}
+        _, dag = program.cost_circuit.circuit_bodies[0]
+        op_names = {node.op.name for node in dag.op_nodes()}
         assert "measure" not in op_names
         assert program.measured_wires
 
@@ -851,9 +849,8 @@ class TestDataBindingConstruction:
         # Two weight parameters survive, exposed flat to the optimizer.
         assert program.n_params_per_layer == 2
         assert program.param_shape == (2,)
-        # MetaCircuit still carries the full (data + weights) parameter tuple.
-        params = program.cost_circuit.parameters
-        assert len(params) == 3
+        # The full (data + weights) parameter tuple, in the circuit's order.
+        assert program.cost_circuit.parameters == tuple(qc.parameters)
 
     def test_supervised_labels_stored(
         self, data_circuit, feature_batch_4x1, make_custom_vqa

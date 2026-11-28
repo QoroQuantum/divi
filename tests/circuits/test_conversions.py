@@ -11,13 +11,18 @@ import numpy as np
 import pytest
 import sympy as sp
 from qiskit import QuantumCircuit, transpile
-from qiskit.circuit import Parameter, ParameterExpression, ParameterVector
+from qiskit.circuit import Clbit, Parameter, ParameterExpression, ParameterVector, Qubit
 from qiskit.circuit.library import PauliEvolutionGate, RZGate
 from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.quantum_info import PauliList, SparsePauliOp
 from qiskit.synthesis import SuzukiTrotter
 
-from divi.circuits import dag_to_qasm_body, measurement_qasms_from_groups
+from divi.circuits import (
+    _conversions,
+    dag_to_qasm_body,
+    measurement_qasms_from_groups,
+    qiskit_to_meta,
+)
 from divi.circuits._conversions import (
     _QISKIT_TO_QASM2,
     _assert_finite,
@@ -411,3 +416,43 @@ def test_sparse_pauli_op_to_ham_string_renders_empty_op_as_empty_string():
         PauliList.from_symplectic(no_terms, no_terms), coeffs=np.zeros(0)
     )
     assert _sparse_pauli_op_to_ham_string(empty) == ""
+
+
+def test_qiskit_to_meta_keeps_a_supported_circuit_as_written(mocker):
+    """Supported gates are kept as written, on bare bits too."""
+    lower = mocker.spy(_conversions, "lower_to_basis_gates")
+    qubits, clbits = [Qubit(), Qubit()], [Clbit(), Clbit()]
+    circuit = QuantumCircuit(qubits, clbits)
+    circuit.h(0)
+    circuit.u(0.1, 0.2, 0.3, 1)
+    circuit.cx(0, 1)
+    circuit.measure([0, 1], [0, 1])
+
+    meta = qiskit_to_meta(circuit)
+
+    lower.assert_not_called()
+    _, dag = meta.circuit_bodies[0]
+    assert dag.qubits == qubits
+    assert meta.measured_wires == (0, 1)
+    assert [
+        (node.op.name, [dag.find_bit(q).index for q in node.qargs])
+        for node in dag.op_nodes()
+    ] == [("h", [0]), ("u", [1]), ("cx", [0, 1])]
+
+
+def test_qiskit_to_meta_lowers_unsupported_gates_and_keeps_parameter_order():
+
+    b, a = Parameter("b"), Parameter("a")
+    circuit = QuantumCircuit(3, 3)
+    circuit.ecr(0, 2)
+    circuit.ryy(b, 2, 0)
+    circuit.rx(a, 1)
+    circuit.measure([0, 2], [0, 2])
+
+    meta = qiskit_to_meta(circuit)
+
+    _, dag = meta.circuit_bodies[0]
+    assert meta.parameters == tuple(circuit.parameters) == (a, b)
+    assert set(dag_to_circuit(dag).parameters) == {a, b}
+    assert meta.measured_wires == (0, 2)
+    assert {node.op.name for node in dag.op_nodes()} <= set(_QISKIT_TO_QASM2)
