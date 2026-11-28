@@ -831,7 +831,7 @@ class ProgramEnsemble(ABC):
             self._executor = None
             self.futures.clear()
 
-        self._restore_program_backends()
+        self._release_programs()
         self._teardown_progress_session()
 
         self._programs.clear()
@@ -850,6 +850,14 @@ class ProgramEnsemble(ABC):
         for program, backend in self._program_original_backend.items():
             program.backend = backend
         self._program_original_backend.clear()
+
+    def _release_programs(self) -> None:
+        """Restore each sub-program's backend and clear the ensemble's
+        cancellation event from it, so later direct calls are not cancelled."""
+        self._restore_program_backends()
+        for program in self._programs.values():
+            if program._cancellation_event is self._cancellation_event:
+                program._cancellation_event = None
 
     def _atexit_cleanup_hook(self):
         # This hook is only registered for non-blocking runs.
@@ -1570,7 +1578,7 @@ class ProgramEnsemble(ABC):
             finally:
                 self._coordinator = None
                 self._executor = None
-                self._restore_program_backends()
+                self._release_programs()
                 self._teardown_progress_session()
                 self.futures.clear()
                 self._future_to_program.clear()
@@ -2168,7 +2176,7 @@ class ProgramEnsemble(ABC):
                     for program, (_, run_time) in baseline.items()
                 )
                 self._dispatch_count_baseline = {}
-                self._restore_program_backends()
+                self._release_programs()
                 self._teardown_progress_session()
 
         # After successful cleanup, try to unregister the hook.

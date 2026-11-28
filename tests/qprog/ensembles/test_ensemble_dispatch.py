@@ -2690,6 +2690,18 @@ class TestEnsembleRedispatchLifecycle:
             assert not isinstance(program.backend, _ProxyBackend)
             assert program.backend is originals[pid]
 
+    def test_programs_are_usable_directly_after_a_dispatch(
+        self, small_partitioning_ensemble
+    ):
+        """A finished dispatch does not leave its cancellation event on the
+        programs."""
+        ensemble = small_partitioning_ensemble
+        ensemble.run_one_round(blocking=True)
+
+        for program in ensemble.programs.values():
+            params = np.zeros(program.n_layers * program.n_params_per_layer)
+            assert program.sample_solution(params).best_probs
+
     def test_merged_run_then_unbatched_sample_solution(
         self, small_partitioning_ensemble
     ):
