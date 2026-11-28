@@ -8,6 +8,8 @@ import shutil
 import networkx as nx
 import numpy as np
 import pytest
+from qiskit import QuantumCircuit
+from qiskit.circuit import Parameter
 
 from divi.qprog.algorithms import (
     QAOA,
@@ -469,6 +471,35 @@ class TestIterativeQAOA:
                 MaxCutProblem(make_bull_graph()),
                 backend=dummy_simulator,
                 **{argument: 2},
+            )
+
+    @pytest.mark.parametrize(
+        "argument",
+        ["circuit", "circuit_parameters", "wire_map"],
+    )
+    def test_rejects_precompiled_circuit_arguments(self, dummy_simulator, argument):
+        qc = QuantumCircuit(5)
+        p0, p1 = Parameter("p0"), Parameter("p1")
+        qc.rx(p0, 0)
+        qc.rz(p1, 1)
+        values = {
+            "circuit": qc,
+            "circuit_parameters": (p0, p1),
+            "wire_map": (0, 1, 2, 3, 4),
+        }
+
+        with pytest.raises(
+            TypeError,
+            match=exact_match(
+                f"IterativeQAOA builds its own circuit at each depth and does "
+                f"not accept {argument!r}; use QAOA directly for a "
+                "pre-compiled circuit."
+            ),
+        ):
+            IterativeQAOA(
+                MaxCutProblem(make_bull_graph()),
+                backend=dummy_simulator,
+                **{argument: values[argument]},
             )
 
     def test_defaults(self, dummy_simulator):

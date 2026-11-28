@@ -2,18 +2,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from functools import cached_property
+from numbers import Integral
 from typing import Any, Literal, Self
 
 import numpy as np
 import numpy.typing as npt
-from qiskit.circuit import ParameterVector, QuantumCircuit
-from qiskit.converters import circuit_to_dag
+from qiskit.circuit import Parameter, ParameterVector, QuantumCircuit
+from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.circuits import MetaCircuit
+from divi.circuits import MetaCircuit, lift_observable, qiskit_to_meta
+from divi.circuits._core import _normalize_wire_map
 from divi.hamiltonians._term_ops import (
     ObservableLike,
     _spo_to_qiskit_basis_gates,
@@ -27,7 +30,7 @@ from divi.hamiltonians.trotterization import (
     TrotterSpec,
 )
 from divi.pipeline import Stage
-from divi.pipeline.stages import TrotterSpecStage
+from divi.pipeline.stages import CircuitSpecStage, TrotterSpecStage
 from divi.qprog import ParameterSpace, VariationalQuantumAlgorithm
 from divi.qprog._program_checkpoint import _to_jsonable
 from divi.qprog.initial_states import InitialState
@@ -36,6 +39,24 @@ from divi.qprog.problems import QAOAProblem
 from divi.reporting._events import ProgressEvent
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_n_layers(n_layers: int) -> int:
+    """Validate and coerce ``n_layers`` to a positive plain ``int``."""
+    if isinstance(n_layers, bool) or not isinstance(n_layers, Integral):
+        raise TypeError(
+            f"n_layers must be a positive int, got {type(n_layers).__name__}."
+        )
+    resolved = int(n_layers)
+    if resolved < 1:
+        raise ValueError(f"n_layers must be >= 1, got {resolved}.")
+    return resolved
+
+
+_COMPILED_CIRCUIT_OWNS_ANSATZ = (
+    "{name} cannot be set on a QAOA built from a pre-compiled circuit; the "
+    "circuit already fixes the ansatz."
+)
 
 
 class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
@@ -48,10 +69,20 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     The problem is provided as a :class:`~divi.qprog.problems.QAOAProblem` instance that supplies the
     cost Hamiltonian, mixer Hamiltonian, initial state and decode function.
 
+    **Pre-compiled circuits**: a QAOA circuit compiled elsewhere (routed,
+    lowered to a device's gates, or carrying ancilla qubits) can replace the
+    built-in ansatz. Pass it as ``circuit`` together with
+    ``circuit_parameters``, and ``wire_map`` when the problem variables do not
+    sit on circuit qubits ``0..n-1``. The problem still supplies the cost
+    Hamiltonian and decodes solutions, and results come back over the problem's
+    variables, so optimisation, sampling, error mitigation and ensembles work as
+    they do for the built-in ansatz.
+
     **Warm-starting via** ``run(initial_params=...)``: each parameter set is a
     flat row of length ``2 * n_layers``, ordered **per layer, cost angle then
     mixer angle**: ``[γ_0, β_0, γ_1, β_1, ..., γ_{p-1}, β_{p-1}]`` (``γ`` drives
-    the cost layer, ``β`` the mixer). Shape is ``(n_param_sets, 2 * n_layers)``;
+    the cost layer, ``β`` the mixer); a pre-compiled ``circuit`` uses the order
+    of its ``circuit_parameters``. Shape is ``(n_param_sets, 2 * n_layers)``;
     a single set may be passed as a 1-D array of length ``2 * n_layers``. To
     warm-start from a characterisation result's ``ar_vs_depth[p]`` entry, zip its
     ``gammas`` and ``betas`` in this interleaved order — e.g. for ``p`` layers::
@@ -64,10 +95,27 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     Args:
         problem: A :class:`~divi.qprog.problems.QAOAProblem` instance providing the QAOA ingredients.
-        initial_state: Override the problem's recommended initial state.
-        trotterization_strategy: The trotterization strategy. Defaults to ExactTrotterization.
+        initial_state: Override the problem's recommended initial state. Cannot
+            be combined with ``circuit``.
+        trotterization_strategy: The trotterization strategy. Defaults to
+            :class:`~divi.hamiltonians.trotterization.ExactTrotterization`.
+            Cannot be combined with ``circuit``.
         max_iterations: Maximum number of optimisation iterations. Defaults to 10.
-        n_layers: Number of QAOA layers. Defaults to 1.
+        n_layers: Number of QAOA layers. Defaults to 1, or to the depth of
+            ``circuit`` (half its parameter count) when one is given.
+        circuit: A pre-compiled parameterised
+            :class:`~qiskit.circuit.QuantumCircuit` that replaces the built-in
+            ansatz. Its ``measure`` instructions are dropped and gates the
+            backends cannot run are lowered.
+        circuit_parameters: The parameters of ``circuit`` in the order of a
+            parameter set — per layer, cost angle then mixer angle. Required
+            with ``circuit``, because the circuit alone does not say which
+            parameter plays which role.
+        wire_map: Circuit qubit holding each problem variable, in the
+            problem's variable order. Circuit qubits it leaves out are
+            ancillas and are dropped from the results. Defaults to qubits
+            ``0..n-1``, which requires ``circuit`` to be exactly as wide as the
+            problem.
         **kwargs: Additional keyword arguments passed to
             :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`, including ``optimizer``
             and ``backend``.
@@ -80,7 +128,10 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         initial_state: InitialState | None = None,
         trotterization_strategy: TrotterizationStrategy | None = None,
         max_iterations: int = 10,
-        n_layers: int = 1,
+        n_layers: int | None = None,
+        circuit: QuantumCircuit | None = None,
+        circuit_parameters: Sequence[Parameter] | None = None,
+        wire_map: Sequence[int] | None = None,
         **kwargs,
     ):
         """Initialise the QAOA algorithm.
@@ -89,16 +140,47 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             problem: A :class:`~divi.qprog.problems.QAOAProblem` instance that provides cost/mixer
                 Hamiltonians, decode function, and recommended initial state.
             initial_state: Override the problem's recommended initial state.
-                If ``None``, uses ``problem.recommended_initial_state``.
+                If ``None``, uses ``problem.recommended_initial_state``. Cannot
+                be combined with ``circuit``.
             trotterization_strategy: Strategy for Hamiltonian evolution.
                 Defaults to :class:`~divi.hamiltonians.trotterization.ExactTrotterization`.
+                Cannot be combined with ``circuit``.
             max_iterations: Maximum number of optimisation iterations.
                 Defaults to 10.
-            n_layers: Number of QAOA layers (circuit depth). Defaults to 1.
+            n_layers: Number of QAOA layers (circuit depth). Defaults to 1, or
+                to the depth of ``circuit`` when one is given.
+            circuit: A pre-compiled parameterised
+                :class:`~qiskit.circuit.QuantumCircuit` that replaces the
+                built-in ansatz.
+            circuit_parameters: The parameters of ``circuit`` in parameter-set
+                order — per layer, cost angle then mixer angle. Required with
+                ``circuit``.
+            wire_map: Circuit qubit holding each problem variable, in the
+                problem's variable order. Defaults to qubits ``0..n-1``.
             **kwargs: Passed to :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`,
                 including ``optimizer`` and ``backend``.
         """
         super().__init__(**kwargs)
+
+        self._compiled_circuit: QuantumCircuit | None = None
+        self._compiled_parameters: tuple[Parameter, ...] = ()
+        self._wire_map: tuple[int, ...] | None = None
+
+        if circuit is None:
+            if circuit_parameters is not None or wire_map is not None:
+                raise ValueError(
+                    "circuit_parameters and wire_map require a pre-compiled circuit."
+                )
+        elif not isinstance(circuit, QuantumCircuit):
+            raise TypeError(
+                f"circuit must be a QuantumCircuit or None, got "
+                f"{type(circuit).__name__}."
+            )
+        elif initial_state is not None or trotterization_strategy is not None:
+            raise ValueError(
+                "initial_state and trotterization_strategy cannot be combined "
+                "with a pre-compiled circuit; the circuit already fixes the ansatz."
+            )
 
         self.problem = problem
         cost_hamiltonian = to_spo(problem.cost_hamiltonian)
@@ -114,14 +196,107 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
         self.cost_hamiltonian = cost_hamiltonian
         self._mixer_override: SparsePauliOp | None = None
-        if not problem._applies_mixer_as_gates:
+        if circuit is None and not problem._applies_mixer_as_gates:
             self._check_width("mixer_hamiltonian", to_spo(problem.mixer_hamiltonian))
 
+        if circuit is not None:
+            self._adopt_compiled_circuit(circuit, circuit_parameters, wire_map)
+            circuit_layers = len(self._compiled_parameters) // 2
+            if n_layers is not None and _validate_n_layers(n_layers) != circuit_layers:
+                raise ValueError(
+                    f"n_layers ({n_layers}) does not match the {circuit_layers} "
+                    "layer(s) given by circuit_parameters."
+                )
+            n_layers = circuit_layers
+
         # Algorithm parameters
-        self.n_layers = n_layers
+        self.n_layers = 1 if n_layers is None else n_layers
         self.max_iterations = max_iterations
         self.current_iteration = 0
         self.trotterization_strategy = trotterization_strategy
+
+    def _adopt_compiled_circuit(
+        self,
+        circuit: QuantumCircuit,
+        circuit_parameters: Sequence[Parameter] | None,
+        wire_map: Sequence[int] | None,
+    ) -> None:
+        """Validate a pre-compiled circuit against the problem and store it."""
+        if circuit_parameters is None:
+            raise ValueError(
+                "circuit_parameters is required with a pre-compiled circuit: list "
+                "the circuit's parameters per layer, cost angle then mixer angle "
+                "([γ_0, β_0, γ_1, β_1, ...])."
+            )
+        if isinstance(circuit_parameters, (str, bytes)) or not isinstance(
+            circuit_parameters, Iterable
+        ):
+            raise TypeError(
+                "circuit_parameters must be a sequence of Parameters, "
+                f"got {type(circuit_parameters).__name__}."
+            )
+        parameters = tuple(circuit_parameters)
+        if not all(isinstance(p, Parameter) for p in parameters):
+            raise TypeError(
+                "circuit_parameters entries must be Qiskit Parameter instances."
+            )
+
+        stripped = dag_to_circuit(qiskit_to_meta(circuit).circuit_bodies[0][1])
+        if len(set(parameters)) != len(parameters) or set(parameters) != set(
+            stripped.parameters
+        ):
+            raise ValueError(
+                "circuit_parameters must contain each parameter of circuit "
+                "exactly once."
+            )
+        if not parameters or len(parameters) % 2:
+            raise ValueError(
+                "A pre-compiled QAOA circuit needs two parameters per layer "
+                f"(cost angle, mixer angle); got {len(parameters)}."
+            )
+
+        if wire_map is None:
+            if stripped.num_qubits != self.n_qubits:
+                raise ValueError(
+                    f"circuit has {stripped.num_qubits} qubits while "
+                    f"problem has {self.n_qubits} variables; pass wire_map "
+                    "to map problem variables onto circuit qubits."
+                )
+            wire_map = range(self.n_qubits)
+        resolved_wire_map = _normalize_wire_map(wire_map, stripped.num_qubits)
+        if len(resolved_wire_map) != self.n_qubits:
+            raise ValueError(
+                f"wire_map must name one circuit qubit per problem variable "
+                f"({self.n_qubits}); got {len(resolved_wire_map)}."
+            )
+
+        self._compiled_circuit = stripped
+        self._compiled_parameters = parameters
+        self._wire_map = resolved_wire_map
+
+    @property
+    def _serialized_ansatz_type(self) -> str | None:
+        """Fingerprint the pre-compiled circuit configuration when present."""
+        if self._compiled_circuit is None:
+            return None
+        qc = self._compiled_circuit
+        ops = tuple(
+            (
+                inst.operation.name,
+                tuple(str(p) for p in inst.operation.params),
+                tuple(qc.find_bit(q).index for q in inst.qubits),
+            )
+            for inst in qc.data
+        )
+        payload = repr(
+            (
+                qc.num_qubits,
+                ops,
+                tuple(p.name for p in self._compiled_parameters),
+                self._wire_map,
+            )
+        ).encode()
+        return f"precompiled_circuit:{hashlib.sha256(payload).hexdigest()}"
 
     @cached_property
     def _trotter_spec(self) -> TrotterSpec:
@@ -145,6 +320,10 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     @mixer_hamiltonian.setter
     def mixer_hamiltonian(self, hamiltonian: ObservableLike) -> None:
+        if self._compiled_circuit is not None:
+            raise ValueError(
+                _COMPILED_CIRCUIT_OWNS_ANSATZ.format(name="mixer_hamiltonian")
+            )
         self._mixer_override = self._check_width(
             "mixer_hamiltonian", to_spo(hamiltonian)
         )
@@ -157,10 +336,20 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     @n_layers.setter
     def n_layers(self, n_layers: int) -> None:
-        self._n_layers = n_layers
-        gammas = ParameterVector("γ", n_layers)
-        betas = ParameterVector("β", n_layers)
-        self._params = np.array([[g, b] for g, b in zip(gammas, betas)], dtype=object)
+        resolved = _validate_n_layers(n_layers)
+        if self._compiled_circuit is None:
+            gammas = ParameterVector("γ", resolved)
+            betas = ParameterVector("β", resolved)
+            self._params = np.array(
+                [[g, b] for g, b in zip(gammas, betas)], dtype=object
+            )
+        elif resolved == len(self._compiled_parameters) // 2:
+            self._params = np.asarray(self._compiled_parameters, dtype=object).reshape(
+                resolved, 2
+            )
+        else:
+            raise ValueError(_COMPILED_CIRCUIT_OWNS_ANSATZ.format(name="n_layers"))
+        self._n_layers = resolved
         self._drop_built_circuits()
 
     @property
@@ -170,6 +359,8 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     @initial_state.setter
     def initial_state(self, state: InitialState | None) -> None:
+        if state is not None and self._compiled_circuit is not None:
+            raise ValueError(_COMPILED_CIRCUIT_OWNS_ANSATZ.format(name="initial_state"))
         if state is None:
             state = self.problem.recommended_initial_state
         elif not isinstance(state, InitialState):
@@ -187,6 +378,10 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     @trotterization_strategy.setter
     def trotterization_strategy(self, strategy: TrotterizationStrategy | None) -> None:
+        if strategy is not None and self._compiled_circuit is not None:
+            raise ValueError(
+                _COMPILED_CIRCUIT_OWNS_ANSATZ.format(name="trotterization_strategy")
+            )
         self._trotterization_strategy = (
             ExactTrotterization() if strategy is None else strategy
         )
@@ -200,6 +395,8 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         """The circuit's derived frequencies, with the problem's mixer
         declaration if any; cost angles are unknown under non-exact
         trotterization."""
+        if self._compiled_circuit is not None:
+            return super()._build_parameter_space()
         frequencies = list(super()._build_parameter_space().frequencies)
         if not isinstance(self.trotterization_strategy, ExactTrotterization):
             frequencies[0::2] = [None] * self.n_layers
@@ -225,6 +422,8 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         return super()._grad_shift_rule
 
     def _spec_stage(self) -> Stage:
+        if self._compiled_circuit is not None:
+            return CircuitSpecStage()
         # QAOA trotterizes the cost Hamiltonian into the ansatz: seeded with
         # the Hamiltonian, not a pre-built MetaCircuit.
         return TrotterSpecStage(
@@ -246,7 +445,9 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             precision=self._precision,
         )
 
-    def _initial_spec(self) -> TrotterSpec:
+    def _initial_spec(self) -> TrotterSpec | MetaCircuit:
+        if self._compiled_circuit is not None:
+            return self.cost_circuit
         return self._trotter_spec
 
     def _save_subclass_state(self) -> dict[str, Any]:
@@ -339,10 +540,23 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     def _create_cost_circuit(self) -> MetaCircuit:
         """Generate the cost MetaCircuit for the QAOA problem.
 
-        Executed circuits come from the cost pipeline's cached spec-stage cohort.
-        This template supports callers that inspect ``cost_circuit`` without
-        driving a pipeline.
+        Executed circuits come from the cost pipeline's cached spec-stage cohort
+        unless a pre-compiled circuit was provided.
         """
+        if self._compiled_circuit is not None:
+            assert self._wire_map is not None
+            lifted = lift_observable(
+                self.cost_hamiltonian,
+                self._wire_map,
+                self._compiled_circuit.num_qubits,
+            )
+            return MetaCircuit(
+                circuit_bodies=(((), circuit_to_dag(self._compiled_circuit)),),
+                parameters=self._compiled_parameters,
+                observable=lifted,
+                wire_map=self._wire_map,
+                precision=self._precision,
+            )
         return self._build_meta_circuit(
             self.trotterization_strategy.process_hamiltonian(self._trotter_spec),
             ham_id=0,

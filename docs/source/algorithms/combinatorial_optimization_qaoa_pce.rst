@@ -105,6 +105,69 @@ subspace only if that mixer conserves it, e.g. an
 known parameters or continue from another run. See
 :ref:`variational-run-controls` for the shared run controls.
 
+.. _qaoa-precompiled-circuits:
+
+Pre-Compiled Circuits
+---------------------
+
+A QAOA circuit compiled outside Divi — routed for a device, lowered to its
+native gates, or carrying ancilla qubits — can replace the built-in ansatz.
+Pass it as ``circuit`` and describe it with two arguments:
+
+* ``circuit_parameters`` lists the circuit's parameters in the order of a
+  parameter set — per layer, cost angle then mixer angle. It is required,
+  because a circuit does not say which of its parameters plays which role.
+  ``n_layers`` follows from its length.
+* ``wire_map`` gives the circuit qubit that holds each problem variable, in the
+  problem's variable order. Circuit qubits it leaves out are ancillas and are
+  dropped from every result. Omit it when the circuit is exactly as wide as
+  the problem and variable ``k`` sits on qubit ``k``.
+
+The problem still supplies the cost Hamiltonian and decodes solutions, and
+results come back over the problem's variables, so optimisation, sampling,
+error mitigation and partitioning ensembles work as they do for the built-in
+ansatz. ``initial_state``, ``trotterization_strategy`` and
+``mixer_hamiltonian`` do not apply, since the circuit already fixes the ansatz.
+
+.. code-block:: python
+
+   import networkx as nx
+   from qiskit import QuantumCircuit
+   from qiskit.circuit import Parameter
+   from divi.backends import MaestroSimulator
+   from divi.qprog.algorithms import QAOA
+   from divi.qprog.problems import MaxCutProblem
+
+   problem = MaxCutProblem(nx.path_graph(3))
+
+   # Variables 0, 1, 2 sit on circuit qubits 2, 0, 3; qubit 1 is an ancilla.
+   wire_map = (2, 0, 3)
+   gamma, beta = Parameter("gamma"), Parameter("beta")
+
+   circuit = QuantumCircuit(4)
+   circuit.h(wire_map)
+   for u, v in problem.graph.edges:
+       circuit.rzz(gamma, wire_map[u], wire_map[v])
+   circuit.rx(2 * beta, wire_map)
+
+   program = QAOA(
+       problem,
+       circuit=circuit,
+       circuit_parameters=[gamma, beta],
+       wire_map=wire_map,
+       backend=MaestroSimulator(shots=5000),
+   )
+
+   # No optimizer was given, so score and sample angles found elsewhere.
+   print(f"Expected cost: {program.evaluate_cost([0.4, 0.3]):.3f}")
+   program.sample_solution([0.4, 0.3])
+   print(f"Most probable assignment: {program.solution_bitstring}")
+
+A program built without an ``optimizer`` cannot ``run()``, but
+:meth:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm.evaluate_cost`
+scores any parameter set and ``sample_solution`` samples it. Pass an optimizer
+to train the compiled circuit exactly as you would the built-in one.
+
 Trotterization Strategies
 -------------------------
 

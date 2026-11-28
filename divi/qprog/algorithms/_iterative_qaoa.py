@@ -273,6 +273,13 @@ class IterativeQAOA(QAOA):
                     f"IterativeQAOA sets {fixed} for each depth; "
                     f"pass {replacement} instead."
                 )
+        for unsupported in ("circuit", "circuit_parameters", "wire_map"):
+            if unsupported in kwargs:
+                raise TypeError(
+                    f"IterativeQAOA builds its own circuit at each depth and does "
+                    f"not accept {unsupported!r}; use QAOA directly for a "
+                    "pre-compiled circuit."
+                )
         self._max_depth = max_depth
         self._strategy = strategy
         self._n_basis_terms = n_basis_terms

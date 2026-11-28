@@ -4,23 +4,30 @@
 
 
 import warnings
+from collections.abc import Hashable, Mapping
 
 import networkx as nx
 import numpy as np
 import pytest
-from qiskit.circuit import ParameterExpression
+from qiskit import QuantumCircuit, transpile
+from qiskit.circuit import Clbit, Parameter, ParameterExpression, Qubit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits.zne import ZNE, LinearExtrapolator
+from divi.hamiltonians._term_ops import _spo_to_qiskit_basis_gates
 from divi.hamiltonians.trotterization import (
     ExactTrotterization,
     QDrift,
 )
-from divi.pipeline.stages import TrotterSpecStage, _trotter_spec_stage
+from divi.pipeline.stages import (
+    CircuitSpecStage,
+    TrotterSpecStage,
+    _trotter_spec_stage,
+)
 from divi.qprog.algorithms import QAOA
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.initial_states import SuperpositionState, ZerosState
-from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
+from divi.qprog.optimizers import MonteCarloOptimizer, ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import (
     BinaryOptimizationProblem,
     MaxCliqueProblem,
@@ -1289,6 +1296,739 @@ class TestObservableMeasuringContracts(ObservableMeasuringContractsBase):
         def _make(**kwargs):
             return QAOA(
                 MaxCliqueProblem(nx.bull_graph(), use_constrained_mixer=True),
+                backend=dummy_simulator,
+                optimizer=default_optimizer,
+                **kwargs,
+            )
+
+        return _make
+
+
+_ASYMMETRIC_3Q_QUBO: Mapping[tuple[Hashable, ...], float] = {
+    (0,): -1.2,
+    (1,): 0.7,
+    (2,): -0.5,
+    (0, 1): 1.8,
+    (1, 2): -1.4,
+    (): 0.35,
+}
+
+
+def _build_routed_ecr_qaoa_circuit(
+    problem: QAOAProblem,
+    wire_map: tuple[int, ...] = (3, 0, 2),
+    n_circuit_qubits: int = 4,
+) -> tuple[QuantumCircuit, tuple[Parameter, ...]]:
+    """Build a 2-layer routed QAOA circuit with custom param order, ancilla, and ecr."""
+    z1 = Parameter("Z_1")
+    x1 = Parameter("X_1")
+    z2 = Parameter("Z_2")
+    x2 = Parameter("X_2")
+    ordered_params = (z1, x1, z2, x2)
+
+    logical_qc = QuantumCircuit(len(wire_map))
+    logical_qc.compose(
+        problem.recommended_initial_state.build(range(len(wire_map))), inplace=True
+    )
+    cost_spo = problem.cost_hamiltonian
+    qubits = list(range(len(wire_map)))
+    for gamma, beta in ((z1, x1), (z2, x2)):
+        _spo_to_qiskit_basis_gates(logical_qc, cost_spo, gamma, qubits)
+        problem.apply_mixer(logical_qc, beta, qubits)
+
+    routed = QuantumCircuit(n_circuit_qubits, n_circuit_qubits)
+    ancillas = sorted(set(range(n_circuit_qubits)) - set(wire_map))
+    for anc in ancillas:
+        routed.h(anc)
+    routed.compose(logical_qc, qubits=list(wire_map), inplace=True)
+    compiled = transpile(
+        routed,
+        basis_gates=["ecr", "rz", "sx", "x", "rx", "h"],
+        optimization_level=0,
+    )
+    compiled.measure(range(n_circuit_qubits), range(n_circuit_qubits))
+    return compiled, ordered_params
+
+
+class TestPrecompiledCircuitQAOA:
+    """Tests for QAOA with an externally pre-compiled QuantumCircuit."""
+
+    def test_evaluate_cost_matches_trotterized_qaoa_without_optimizer(
+        self, default_test_simulator
+    ):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        assert "ecr" in {inst.operation.name for inst in circuit.data}
+        assert tuple(circuit.parameters) != ordered_params
+
+        stock = QAOA(problem, n_layers=2, backend=default_test_simulator)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            backend=default_test_simulator,
+        )
+
+        assert compiled.n_layers == 2
+        assert compiled.n_params == 4
+        assert compiled.n_qubits == 3
+        assert compiled.cost_circuit.n_qubits == 4
+        assert compiled.cost_circuit.wire_map == (3, 0, 2)
+        assert compiled.cost_circuit.parameters == ordered_params
+        assert isinstance(compiled._spec_stage(), CircuitSpecStage)
+        assert compiled._initial_spec() is compiled.cost_circuit
+
+        single_params = np.array([0.37, 0.61, -0.43, 0.29])
+        assert compiled.evaluate_cost(single_params) == pytest.approx(
+            stock.evaluate_cost(single_params), rel=1e-7
+        )
+
+        batch_params = np.array(
+            [
+                [0.37, 0.61, -0.43, 0.29],
+                [-0.21, 0.84, 0.55, -0.17],
+            ]
+        )
+        np.testing.assert_allclose(
+            compiled.evaluate_cost(batch_params),
+            stock.evaluate_cost(batch_params),
+            rtol=1e-7,
+        )
+
+    def test_sample_solution_projects_wire_map_and_drops_ancillas(
+        self, make_maestro_simulator
+    ):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        params = np.array([0.45, 0.35, 0.75, 0.25])
+
+        sim_stock = make_maestro_simulator(shots=20_000)
+        sim_stock.set_seed(1234)
+        stock = QAOA(problem, n_layers=2, backend=sim_stock)
+        stock.sample_solution(params)
+
+        sim_compiled = make_maestro_simulator(shots=20_000)
+        sim_compiled.set_seed(1234)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            backend=sim_compiled,
+        )
+        compiled.sample_solution(params)
+
+        assert len(compiled.solution_bitstring) == 3
+        assert compiled.solution_bitstring == stock.solution_bitstring
+        assert list(compiled.solution) == list(stock.solution)
+
+        compiled_probs = compiled.best_probs[0]
+        stock_probs = stock.best_probs[0]
+        assert all(len(bs) == 3 for bs in compiled_probs)
+        assert sum(compiled_probs.values()) == pytest.approx(1.0)
+        for bs, prob in stock_probs.items():
+            assert compiled_probs.get(bs, 0.0) == pytest.approx(prob, abs=0.025)
+
+        top = compiled.get_top_solutions(n=3, include_decoded=True)
+        assert len(top) == 3
+        assert all(len(entry.bitstring) == 3 for entry in top)
+
+    def test_dry_run_reports_routed_circuit_and_sample_routine(self, dummy_simulator):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            backend=dummy_simulator,
+        )
+
+        reports = compiled.dry_run()
+
+        assert set(reports) == {"cost", "sample"}
+        spec_info = reports["cost"].stages[0]
+        assert spec_info.name == "CircuitSpecStage"
+        assert spec_info.metadata["n_qubits"] == 4
+        assert reports["cost"].total_circuits >= 1
+        assert reports["sample"].total_circuits == 1
+
+    def test_cobyla_optimization_matches_trotterized_qaoa(self, default_test_simulator):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        init_params = np.array([[0.25, 0.4, 0.5, 0.3]])
+
+        default_test_simulator.set_seed(99)
+        stock = QAOA(
+            problem,
+            n_layers=2,
+            max_iterations=8,
+            optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
+            backend=default_test_simulator,
+        ).run(initial_params=init_params)
+
+        default_test_simulator.set_seed(99)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            max_iterations=8,
+            optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
+            backend=default_test_simulator,
+        ).run(initial_params=init_params)
+
+        assert compiled.best_loss == pytest.approx(stock.best_loss, rel=1e-7)
+        np.testing.assert_allclose(compiled.best_params, stock.best_params, atol=1e-6)
+        assert len(compiled.solution_bitstring) == 3
+        assert set(compiled.solution_bitstring) <= {"0", "1"}
+
+    def test_l_bfgs_b_optimization_matches_trotterized_qaoa_via_vjp(
+        self, default_test_simulator
+    ):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        init_params = np.array([[0.3, 0.4, 0.2, 0.5]])
+
+        stock = QAOA(
+            problem,
+            n_layers=2,
+            max_iterations=5,
+            optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
+            backend=default_test_simulator,
+        )
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            max_iterations=5,
+            optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
+            backend=default_test_simulator,
+        )
+
+        np.testing.assert_allclose(
+            compiled._evaluate_gradients(init_params),
+            stock._evaluate_gradients(init_params),
+            rtol=1e-7,
+            atol=1e-9,
+        )
+
+        default_test_simulator.set_seed(77)
+        stock.run(initial_params=init_params)
+        default_test_simulator.set_seed(77)
+        compiled.run(initial_params=init_params)
+
+        assert compiled.best_loss == pytest.approx(stock.best_loss, rel=1e-6)
+        np.testing.assert_allclose(compiled.best_params, stock.best_params, atol=1e-5)
+        assert len(compiled.solution_bitstring) == 3
+
+    def test_l_bfgs_b_on_sampling_backend_uses_circuit_derived_parameter_space(
+        self, sampling_test_simulator
+    ):
+        # MaxCliqueProblem with constrained mixer declares mixer_parameter_frequency=(1.0, 6);
+        # a pre-compiled circuit with plain RX/RZ gates must derive frequencies from its own
+        # gates rather than inheriting the problem's mixer frequency.
+        problem = MaxCliqueProblem(nx.path_graph(3), use_constrained_mixer=True)
+        p0, p1 = Parameter("a0"), Parameter("a1")
+        qc = QuantumCircuit(3)
+        qc.h([0, 1, 2])
+        qc.rz(p0, 0)
+        qc.rx(p1, 1)
+
+        sampling_test_simulator.set_seed(42)
+        compiled = QAOA(
+            problem,
+            circuit=qc,
+            circuit_parameters=(p0, p1),
+            max_iterations=2,
+            optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
+            backend=sampling_test_simulator,
+            seed=42,
+        )
+
+        assert compiled.parameter_space.frequencies == ((1.0, 1), (1.0, 1))
+        shifts, _ = compiled._grad_shift_rule
+        assert shifts.shape == (4, 2)
+
+        compiled.run(initial_params=np.array([[0.2, 0.3]]))
+        assert len(compiled.solution_bitstring) == 3
+
+    def test_identity_wire_map_is_the_default(self, default_test_simulator):
+        problem = MaxCutProblem(nx.path_graph(3))
+        p0, p1 = Parameter("p0"), Parameter("p1")
+        qc = QuantumCircuit(3)
+        qc.h([0, 1, 2])
+        qc.rzz(2 * p0, 0, 1)
+        qc.rzz(2 * p0, 1, 2)
+        qc.rx(2 * p1, [0, 1, 2])
+
+        compiled = QAOA(
+            problem,
+            circuit=qc,
+            circuit_parameters=(p0, p1),
+            backend=default_test_simulator,
+        )
+        assert compiled.n_layers == 1
+        assert compiled.cost_circuit.parameters == (p0, p1)
+        assert compiled.cost_circuit.wire_map == (0, 1, 2)
+
+        loss = compiled.evaluate_cost(np.array([0.3, 0.4]))
+        assert np.isfinite(loss)
+
+    def test_zne_mitigation_works_with_precompiled_routed_circuit(
+        self, sampling_test_simulator
+    ):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        sampling_test_simulator.set_seed(123)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            qem_protocol=ZNE(
+                scale_factors=[1.0, 3.0], extrapolator=LinearExtrapolator()
+            ),
+            backend=sampling_test_simulator,
+        )
+
+        loss = compiled.evaluate_cost(np.array([0.2, 0.3, 0.4, 0.1]))
+        assert np.isfinite(loss)
+
+    def test_checkpoint_round_trip_and_ansatz_mismatch_guard(
+        self, dummy_simulator, tmp_path
+    ):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+
+        source = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            max_iterations=1,
+            optimizer=MonteCarloOptimizer(population_size=3, n_best_sets=1),
+            backend=dummy_simulator,
+            seed=7,
+        )
+        source.run(
+            perform_final_computation=False,
+            checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path),
+        )
+
+        loaded = QAOA.load_state(
+            tmp_path,
+            backend=dummy_simulator,
+            problem=problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+        )
+        assert loaded.current_iteration == 1
+        np.testing.assert_allclose(loaded.best_params, source.best_params)
+
+        with pytest.raises(ValueError, match="ansatz"):
+            QAOA.load_state(
+                tmp_path,
+                backend=dummy_simulator,
+                problem=problem,
+                n_layers=2,
+            )
+
+        with pytest.raises(ValueError, match="ansatz"):
+            QAOA.load_state(
+                tmp_path,
+                backend=dummy_simulator,
+                problem=problem,
+                circuit=circuit,
+                circuit_parameters=ordered_params,
+                wire_map=(0, 3, 2),
+            )
+
+    @pytest.mark.parametrize(
+        "extra_kwargs",
+        [
+            {"circuit_parameters": [Parameter("p0"), Parameter("p1")]},
+            {"wire_map": [0, 1, 2]},
+        ],
+        ids=["circuit_parameters-only", "wire_map-only"],
+    )
+    def test_rejects_circuit_parameters_or_wire_map_without_circuit(
+        self, dummy_simulator, extra_kwargs
+    ):
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "circuit_parameters and wire_map require a pre-compiled circuit."
+            ),
+        ):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                backend=dummy_simulator,
+                **extra_kwargs,
+            )
+
+    def test_rejects_non_quantum_circuit(self, dummy_simulator):
+        with pytest.raises(TypeError, match="QuantumCircuit"):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit="not-a-circuit",  # type: ignore[arg-type]
+                backend=dummy_simulator,
+            )
+
+    @pytest.mark.parametrize(
+        "extra_kwargs",
+        [
+            {"initial_state": ZerosState()},
+            {"trotterization_strategy": ExactTrotterization()},
+        ],
+        ids=["initial_state", "trotterization_strategy"],
+    )
+    def test_rejects_initial_state_or_trotterization_strategy_with_circuit(
+        self, dummy_simulator, extra_kwargs
+    ):
+        p0, p1 = Parameter("p0"), Parameter("p1")
+        qc = QuantumCircuit(3)
+        qc.rx(p0, 0)
+        qc.rz(p1, 1)
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "initial_state and trotterization_strategy cannot be combined "
+                "with a pre-compiled circuit; the circuit already fixes the ansatz."
+            ),
+        ):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc,
+                circuit_parameters=(p0, p1),
+                backend=dummy_simulator,
+                **extra_kwargs,
+            )
+
+    @pytest.mark.parametrize("n_params", [0, 1, 3], ids=["zero", "one", "three"])
+    def test_rejects_zero_or_odd_parameter_counts(self, dummy_simulator, n_params):
+        params = [Parameter(f"p{idx}") for idx in range(n_params)]
+        qc = QuantumCircuit(3)
+        for idx, param in enumerate(params):
+            qc.rx(param, idx % 3)
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "A pre-compiled QAOA circuit needs two parameters per layer "
+                f"(cost angle, mixer angle); got {n_params}."
+            ),
+        ):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc,
+                circuit_parameters=params,
+                backend=dummy_simulator,
+            )
+
+    def test_requires_circuit_parameters_with_circuit(self, dummy_simulator):
+        gamma, beta = Parameter("gamma"), Parameter("beta")
+        qc = QuantumCircuit(3)
+        qc.rz(gamma, 0)
+        qc.rx(beta, 0)
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "circuit_parameters is required with a pre-compiled circuit: list "
+                "the circuit's parameters per layer, cost angle then mixer angle "
+                "([γ_0, β_0, γ_1, β_1, ...])."
+            ),
+        ):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc,
+                backend=dummy_simulator,
+            )
+
+    def test_parameter_sets_follow_circuit_parameters_not_parameter_names(
+        self, default_test_simulator
+    ):
+        """Names that sort mixer-before-cost must not reorder a parameter set."""
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        gammas = [Parameter(f"gamma_{layer}") for layer in range(2)]
+        betas = [Parameter(f"beta_{layer}") for layer in range(2)]
+        qubits = list(range(3))
+        qc = QuantumCircuit(3)
+        qc.compose(problem.recommended_initial_state.build(qubits), inplace=True)
+        for gamma, beta in zip(gammas, betas):
+            _spo_to_qiskit_basis_gates(qc, problem.cost_hamiltonian, gamma, qubits)
+            problem.apply_mixer(qc, beta, qubits)
+
+        compiled = QAOA(
+            problem,
+            circuit=qc,
+            circuit_parameters=(gammas[0], betas[0], gammas[1], betas[1]),
+            backend=default_test_simulator,
+        )
+        stock = QAOA(problem, n_layers=2, backend=default_test_simulator)
+
+        params = np.array([0.37, 0.61, -0.43, 0.29])
+        assert compiled.evaluate_cost(params) == pytest.approx(
+            stock.evaluate_cost(params), rel=1e-7
+        )
+
+    @pytest.mark.parametrize(
+        "names, exc_type",
+        [
+            pytest.param(["p0", "p0"], ValueError, id="duplicate"),
+            pytest.param(["p0"], ValueError, id="missing-one"),
+            pytest.param(["p0", "p1", "unknown"], ValueError, id="extra"),
+            pytest.param(["p0", "unknown"], ValueError, id="foreign"),
+            pytest.param("p0p1", TypeError, id="str"),
+            pytest.param(["p0", 1.5], TypeError, id="non-parameter-entry"),
+        ],
+    )
+    def test_rejects_invalid_circuit_parameters(self, dummy_simulator, names, exc_type):
+        by_name = {name: Parameter(name) for name in ("p0", "p1", "unknown")}
+        qc = QuantumCircuit(3)
+        qc.rx(by_name["p0"], 0)
+        qc.rz(by_name["p1"], 1)
+        bad_params = (
+            names
+            if isinstance(names, str)
+            else [by_name.get(name, name) for name in names]
+        )
+
+        with pytest.raises(exc_type, match="circuit_parameters"):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc,
+                circuit_parameters=bad_params,
+                backend=dummy_simulator,
+            )
+
+    def test_rejects_n_layers_that_disagrees_with_circuit_parameters(
+        self, dummy_simulator
+    ):
+        params = [Parameter(f"p{i}") for i in range(4)]
+        qc = QuantumCircuit(3)
+        for idx, param in enumerate(params):
+            qc.rx(param, idx % 3)
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "n_layers (1) does not match the 2 layer(s) given by "
+                "circuit_parameters."
+            ),
+        ):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc,
+                circuit_parameters=params,
+                n_layers=1,
+                backend=dummy_simulator,
+            )
+
+    @pytest.mark.parametrize("with_circuit", [False, True], ids=["stock", "compiled"])
+    @pytest.mark.parametrize(
+        "bad_n_layers, exc_type",
+        [
+            pytest.param(True, TypeError, id="bool"),
+            pytest.param(1.5, TypeError, id="float"),
+            pytest.param("2", TypeError, id="str"),
+            pytest.param(0, ValueError, id="zero"),
+            pytest.param(-2, ValueError, id="negative"),
+        ],
+    )
+    def test_rejects_invalid_n_layers(
+        self, dummy_simulator, with_circuit, bad_n_layers, exc_type
+    ):
+        circuit_kwargs = {}
+        if with_circuit:
+            params = [Parameter(f"p{i}") for i in range(4)]
+            qc = QuantumCircuit(3)
+            for idx, param in enumerate(params):
+                qc.rx(param, idx % 3)
+            circuit_kwargs = {"circuit": qc, "circuit_parameters": params}
+
+        with pytest.raises(exc_type, match="n_layers"):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                n_layers=bad_n_layers,
+                backend=dummy_simulator,
+                **circuit_kwargs,
+            )
+
+    def test_accepts_a_circuit_built_on_bits_without_registers(
+        self, default_test_simulator
+    ):
+        """Circuit exporters often emit circuits on bare bits, measurements
+        included; they run like any other compiled circuit."""
+        gamma, beta = Parameter("gamma"), Parameter("beta")
+        circuit = QuantumCircuit(
+            [Qubit() for _ in range(3)], [Clbit() for _ in range(3)]
+        )
+        circuit.x(1)
+        circuit.rz(gamma, 0)
+        circuit.rx(beta, 2)
+        circuit.measure(range(3), range(3))
+
+        compiled = QAOA(
+            MaxCutProblem(nx.path_graph(3)),
+            circuit=circuit,
+            circuit_parameters=[gamma, beta],
+            backend=default_test_simulator,
+        )
+        compiled.sample_solution([0.0, 0.0])
+
+        assert compiled.solution_bitstring == "010"
+
+    def test_ignores_the_problem_mixer(self, dummy_simulator):
+        """The compiled circuit fixes the ansatz, so a mixer the built-in ansatz
+        would reject does not stop the program from being built."""
+        problem = _make_problem(
+            cost=SparsePauliOp.from_list([("IZZ", 1.0), ("ZZI", 1.0)]),
+            mixer=SparsePauliOp.from_list([("IIIX", 1.0)]),
+        )
+        gamma, beta = Parameter("gamma"), Parameter("beta")
+        circuit = QuantumCircuit(3)
+        circuit.rzz(gamma, 0, 1)
+        circuit.rx(beta, 2)
+
+        with pytest.raises(ValueError, match="mixer_hamiltonian.num_qubits is 4"):
+            QAOA(problem, backend=dummy_simulator)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=[gamma, beta],
+            backend=dummy_simulator,
+        )
+
+        assert compiled.n_qubits == 3
+
+    def test_rejects_wider_circuit_without_wire_map(self, dummy_simulator):
+        p0, p1 = Parameter("p0"), Parameter("p1")
+        qc_4q = QuantumCircuit(4)
+        qc_4q.rx(p0, 0)
+        qc_4q.rz(p1, 2)
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "circuit has 4 qubits while problem has 3 variables; pass "
+                "wire_map to map problem variables onto circuit qubits."
+            ),
+        ):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc_4q,
+                circuit_parameters=(p0, p1),
+                backend=dummy_simulator,
+            )
+
+    @pytest.mark.parametrize(
+        "bad_wire_map, exc_type, match",
+        [
+            pytest.param([0, 1], ValueError, "one circuit qubit per", id="too-few"),
+            pytest.param(
+                [0, 1, 2, 3], ValueError, "one circuit qubit per", id="too-many"
+            ),
+            pytest.param([0, 0, 2], ValueError, "duplicate", id="duplicate"),
+            pytest.param([0, 1, 4], ValueError, "out of range", id="too-large"),
+            pytest.param([-1, 0, 1], ValueError, "out of range", id="negative"),
+            pytest.param("012", TypeError, "sequence of ints", id="str"),
+            pytest.param([True, 0, 1], TypeError, "must be ints", id="bool"),
+            pytest.param([0.5, 1, 2], TypeError, "must be ints", id="float"),
+        ],
+    )
+    def test_rejects_invalid_wire_map(
+        self, dummy_simulator, bad_wire_map, exc_type, match
+    ):
+        p0, p1 = Parameter("p0"), Parameter("p1")
+        qc_4q = QuantumCircuit(4)
+        qc_4q.rx(p0, 0)
+        qc_4q.rz(p1, 2)
+
+        with pytest.raises(exc_type, match=match):
+            QAOA(
+                MaxCutProblem(nx.path_graph(3)),
+                circuit=qc_4q,
+                circuit_parameters=(p0, p1),
+                wire_map=bad_wire_map,
+                backend=dummy_simulator,
+            )
+
+    def test_rejects_mutating_n_layers_initial_state_or_trotterization_after_init(
+        self, dummy_simulator
+    ):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=(3, 0, 2),
+            backend=dummy_simulator,
+        )
+
+        # Re-assigning the circuit's own depth is harmless.
+        compiled.n_layers = 2
+        assert compiled.n_layers == 2
+
+        def _owned_by_circuit(name: str) -> str:
+            return exact_match(
+                f"{name} cannot be set on a QAOA built from a pre-compiled "
+                "circuit; the circuit already fixes the ansatz."
+            )
+
+        with pytest.raises(ValueError, match=_owned_by_circuit("n_layers")):
+            compiled.n_layers = 3
+
+        with pytest.raises(ValueError, match=_owned_by_circuit("initial_state")):
+            compiled.initial_state = ZerosState()
+
+        with pytest.raises(
+            ValueError, match=_owned_by_circuit("trotterization_strategy")
+        ):
+            compiled.trotterization_strategy = ExactTrotterization()
+
+        with pytest.raises(ValueError, match=_owned_by_circuit("mixer_hamiltonian")):
+            compiled.mixer_hamiltonian = SparsePauliOp.from_list(
+                [("IIX", 1.0), ("IXI", 1.0), ("XII", 1.0)]
+            )
+
+    def test_accepts_single_pass_iterable_wire_map(self, default_test_simulator):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+        compiled = QAOA(
+            problem,
+            circuit=circuit,
+            circuit_parameters=ordered_params,
+            wire_map=reversed([2, 0, 3]),
+            backend=default_test_simulator,
+        )
+
+        assert compiled.cost_circuit.wire_map == (3, 0, 2)
+        stock = QAOA(problem, n_layers=2, backend=default_test_simulator)
+        params = np.array([0.37, 0.61, -0.43, 0.29])
+        assert compiled.evaluate_cost(params) == pytest.approx(
+            stock.evaluate_cost(params), rel=1e-7
+        )
+
+
+class TestPrecompiledObservableMeasuringContracts(ObservableMeasuringContractsBase):
+    @pytest.fixture
+    def make_program(self, dummy_simulator, default_optimizer):
+        problem = BinaryOptimizationProblem(_ASYMMETRIC_3Q_QUBO)
+        circuit, ordered_params = _build_routed_ecr_qaoa_circuit(problem)
+
+        def _make(**kwargs):
+            return QAOA(
+                problem,
+                circuit=circuit,
+                circuit_parameters=ordered_params,
+                wire_map=(3, 0, 2),
                 backend=dummy_simulator,
                 optimizer=default_optimizer,
                 **kwargs,
