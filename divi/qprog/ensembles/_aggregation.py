@@ -118,10 +118,16 @@ class BeamSearchStrategy(AggregationStrategy):
             partitions it can hold up to ``n_partition_candidates ** P`` entries.
             Pinning this below a wide beam is the cheap way to widen the search,
             since it keeps the branching factor small.
+        allow_skip: Also keep each partial solution unchanged at every partition
+            step, so a partition may stay at its value in ``initial_solution``
+            instead of taking one of its candidates. Useful when leaving a
+            partition untouched is often best (e.g. an all-zero portfolio
+            partition). Defaults to False.
     """
 
     beam_width: int | None = 256
     n_partition_candidates: int | None = 6
+    allow_skip: bool = False
 
     def __post_init__(self):
         if self.beam_width is not None and self.beam_width < 1:
@@ -154,7 +160,9 @@ class BeamSearchStrategy(AggregationStrategy):
                 continue
 
             def extensions():
-                for _, partial_solution, partial_prob in beam:
+                for score, partial_solution, partial_prob in beam:
+                    if self.allow_skip:
+                        yield score, partial_solution, partial_prob
                     for candidate in candidates:
                         extended = extend_fn(partial_solution, prog_id, candidate)
                         yield (

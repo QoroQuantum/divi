@@ -512,6 +512,26 @@ class TestBeamSearchAggregateEdgeCases:
 
         assert result == [0, 0, 0]
 
+    def test_allow_skip_keeps_initial_value(self):
+        """With allow_skip, a partition whose candidates all raise the score stays put."""
+        programs = _mock_programs(
+            {
+                "A": [SolutionEntry(bitstring="1", prob=1.0, decoded=[1])],
+                "B": [SolutionEntry(bitstring="1", prob=1.0, decoded=[1])],
+            }
+        )
+        extend = _write_extend({"A": [0], "B": [1]})
+
+        forced = BeamSearchStrategy(beam_width=4).aggregate(
+            programs, [0, 0], extend, _sum_evaluate
+        )
+        skipped = BeamSearchStrategy(beam_width=4, allow_skip=True).aggregate(
+            programs, [0, 0], extend, _sum_evaluate
+        )
+
+        assert [entry[:2] for entry in forced] == [(2, [1, 1])]
+        assert skipped[0][:2] == (0, [0, 0])
+
     def test_program_with_no_candidates_skipped(self):
         """A program returning no candidates is skipped with a warning."""
         programs = _mock_programs({"A": []})
