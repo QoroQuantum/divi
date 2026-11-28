@@ -107,11 +107,18 @@ def _warn_unconverged(result, quantity: str) -> None:
         )
 
 
+_MISSING_OPTIMIZER_MESSAGE = (
+    "A VariationalQuantumAlgorithm requires an explicit optimizer; "
+    "pass one (e.g. optimizer=MonteCarloOptimizer())."
+)
+
+
 def _with_optimisation_progress(run_method):
     """Bind one direct session around an otherwise unbound VQA run."""
 
     @wraps(run_method)
     def wrapped(self, *args, **kwargs):
+        self._require_optimizer()
         max_iterations = kwargs.get("max_iterations", self.max_iterations)
         total = max(0, max_iterations - self.current_iteration)
         with self._ensure_progress_session(label="Optimising", total=total):
@@ -250,14 +257,17 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         starting parameters for a fresh optimisation run.
 
         Args:
-            backend (CircuitRunner): Quantum circuit execution backend.
-            optimizer (Optimizer): The optimizer to use for parameter optimisation.
-                Required — passing ``None`` (or omitting it) raises ``ValueError``.
-            seed (int | None): Random seed for parameter initialisation. Defaults to None.
-            early_stopping (EarlyStopping | None): Early stopping controller. When
-                provided, the optimisation loop will be halted if any of the
-                configured criteria are met (e.g. patience exceeded, gradient
-                below threshold, cost variance settled). Defaults to None.
+            backend: Quantum circuit execution backend.
+            optimizer: Classical optimizer for parameter optimisation, or ``None``
+                for optimizer-free workflows (such as :meth:`evaluate_cost`,
+                :meth:`~divi.qprog.QuantumProgram.evaluate`, or
+                :meth:`~divi.qprog.QuantumProgram.dry_run`). Calling :meth:`run`
+                while ``optimizer`` is ``None`` raises ``ValueError``.
+            seed: Random seed for parameter initialisation. Defaults to ``None``.
+            early_stopping: Early stopping controller. When provided, the
+                optimisation loop will be halted if any of the configured
+                criteria are met (e.g. patience exceeded, gradient below
+                threshold, cost variance settled). Defaults to ``None``.
 
         Keyword Args:
             grouping_strategy (str): Strategy for partitioning Hamiltonian terms
@@ -342,12 +352,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self._optimizer_rng = self._rng.spawn(1)[0]
 
         # --- Optimizer Configuration ---
-        if optimizer is None:
-            raise ValueError(
-                "A VariationalQuantumAlgorithm requires an explicit optimizer; "
-                "pass one (e.g. optimizer=MonteCarloOptimizer())."
-            )
-        self.optimizer = optimizer
+        self.optimizer: Optimizer | None = optimizer
 
         # --- Early Stopping ---
         self._early_stopping = early_stopping
@@ -355,6 +360,17 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         # --- Circuit Factory & Templates ---
         self._cost_circuit = None
+
+    def _require_optimizer(self) -> Optimizer:
+        """Return the configured optimizer, or raise if none was supplied."""
+        if self.optimizer is None:
+            raise ValueError(_MISSING_OPTIMIZER_MESSAGE)
+        return self.optimizer
+
+    @property
+    def _n_param_sets(self) -> int:
+        """Parameter sets evaluated per iteration; one without an optimizer."""
+        return 1 if self.optimizer is None else self.optimizer.n_param_sets
 
     def _has_run_optimization(self) -> bool:
         """Check if optimisation has been run at least once, even one that
@@ -601,7 +617,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         return hashlib.sha256(repr(terms).encode()).hexdigest()
 
     @property
-    def _serialized_optimizer_config(self) -> OptimizerConfig:
+    def _serialized_optimizer_config(self) -> OptimizerConfig | None:
+        if self.optimizer is None:
+            return None
         config_dict = self.optimizer.get_config()
         return OptimizerConfig(type=config_dict.pop("type"), config=config_dict)
 
@@ -703,12 +721,15 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self.current_iteration = 0
         self.optimize_result = None
         self._stop_reason = None
-        self.optimizer.reset()
+        if self.optimizer is not None:
+            self.optimizer.reset()
 
     def save_state(self, checkpoint_config: CheckpointConfig) -> Path:
         """Save the program state to a checkpoint directory."""
         if self.current_iteration == 0 and len(self._losses_history) == 0:
             raise RuntimeError("Cannot save checkpoint: optimisation has not been run.")
+        if self.optimizer is None:
+            raise RuntimeError("Cannot save iterative checkpoint without an optimizer.")
 
         if checkpoint_config.checkpoint_dir is None:
             raise ValueError(
@@ -885,7 +906,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             tuple[int, int]: Shape (n_param_sets, n_layers * n_params_per_layer) of
                 a full set of initial parameters; ``run`` also accepts one 1-D set.
         """
-        return (self.optimizer.n_param_sets, self.n_params)
+        return (self._n_param_sets, self.n_params)
 
     def _validate_initial_params(self, params: npt.NDArray[np.float64]):
         """
@@ -910,7 +931,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         return self._rng.uniform(
             0.0,
             self.parameter_space.search_widths,
-            (self.optimizer.n_param_sets, self.n_params),
+            (self._n_param_sets, self.n_params),
         )
 
     def _resolve_initial_param_sets(
@@ -918,7 +939,10 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     ) -> npt.NDArray[np.float64] | None:
         """Resolve the initial parameter sets for a fresh or resumed run; a
         single 1-D set seeds a population around it."""
-        if initial_params is not None and self.optimizer.has_resume_state:
+        has_resume_state = (
+            self.optimizer is not None and self.optimizer.has_resume_state
+        )
+        if initial_params is not None and has_resume_state:
             raise ValueError(
                 "initial_params cannot be provided when resuming from optimizer state. "
                 "Load a fresh program instance or reset the optimizer first."
@@ -928,12 +952,12 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             params = np.asarray(initial_params, dtype=np.float64)
             if params.shape == (self.n_params,):
                 return self.parameter_space.build_population(
-                    params, self.optimizer.n_param_sets, self._rng
+                    params, self._n_param_sets, self._rng
                 )
             self._validate_initial_params(params)
             return params.copy()
 
-        if self.optimizer.has_resume_state:
+        if has_resume_state:
             return None
 
         return self._initialize_param_sets()
@@ -952,9 +976,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         these values).
         """
         if "param_sets" not in overrides:
-            overrides["param_sets"] = np.zeros(
-                (self.optimizer.n_param_sets, self.n_params)
-            )
+            overrides["param_sets"] = np.zeros((self._n_param_sets, self.n_params))
         return super()._build_pipeline_env(**overrides)
 
     @property
@@ -992,9 +1014,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         # A Hamiltonian-seeded program declares no width on its seed, so fall back
         # to the program's own.
         n_rows = (
-            1
-            if preprocessor.cadence is PipelineCadence.ONCE
-            else self.optimizer.n_param_sets
+            1 if preprocessor.cadence is PipelineCadence.ONCE else self._n_param_sets
         )
         n_params = self._routine_parameter_count(preprocessor) or self.n_params
         return self._build_pipeline_env(
@@ -1012,11 +1032,12 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         :class:`~divi.pipeline.ContractViolation` from here — the same refusal
         ``run()`` makes, reached without submitting anything.
         """
-        self.optimizer.validate_program(self)
+        if self.optimizer is not None:
+            self.optimizer.validate_program(self)
         return (
             *super()._preprocessors(),
             self.cost_preprocessor(),
-            *self.optimizer.preprocessors(self),
+            *(() if self.optimizer is None else self.optimizer.preprocessors(self)),
         )
 
     def cost_preprocessor(self) -> CircuitPreprocessor:
@@ -1048,6 +1069,66 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     # ------------------------------------------------------------------ #
     # Execution
     # ------------------------------------------------------------------ #
+
+    def evaluate_cost(
+        self,
+        params: npt.ArrayLike,
+        *,
+        shots: int | None = None,
+        estimator_samples: int | Sequence[int] | None = None,
+    ) -> float | npt.NDArray[np.float64]:
+        """Evaluate the cost objective at one or more parameter vectors.
+
+        Convenience wrapper around :meth:`_evaluate_cost_param_sets` for
+        evaluating pre-computed parameters without running an optimisation loop
+        (including when ``optimizer=None``).
+
+        Args:
+            params: Parameter vector of shape ``(n_params,)`` or 2D batch of
+                shape ``(n_sets, n_params)``.
+            shots: Optional per-evaluation shot-count override. Mutually
+                exclusive with ``estimator_samples``.
+            estimator_samples: Optional weighted-random-sampling budget, either
+                one positive integer shared across parameter sets or one per
+                set. Mutually exclusive with ``shots``.
+
+        Returns:
+            Scalar loss as a Python ``float`` when ``params`` is 1D, or a 1D
+            ``float64`` array of shape ``(n_sets,)`` when ``params`` is 2D.
+
+        Raises:
+            ValueError: If ``params`` is not 1D or 2D, has an empty batch axis,
+                or its last axis does not match :attr:`n_params`.
+        """
+        params_arr = np.asarray(params, dtype=np.float64)
+        if params_arr.ndim not in (1, 2):
+            raise ValueError(
+                f"params must be a 1D or 2D array with {self.n_params} parameters, "
+                f"got shape {params_arr.shape}."
+            )
+        if params_arr.ndim == 2 and params_arr.shape[0] < 1:
+            raise ValueError(
+                f"params must contain at least one parameter set, "
+                f"got shape {params_arr.shape}."
+            )
+        if params_arr.shape[-1] != self.n_params:
+            raise ValueError(
+                f"Expected {self.n_params} parameters on the last axis, "
+                f"got shape {params_arr.shape}."
+            )
+
+        values_map = self._evaluate_cost_param_sets(
+            np.atleast_2d(params_arr),
+            shots=shots,
+            estimator_samples=estimator_samples,
+        )
+        losses = np.array(
+            [values_map[idx] for idx in range(len(values_map))],
+            dtype=np.float64,
+        )
+        if params_arr.ndim == 1:
+            return float(losses[0])
+        return losses
 
     def _evaluate_cost_param_sets(
         self,
@@ -1567,20 +1648,22 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         resumption. ``optimizer_kwargs`` reach :meth:`Optimizer.optimize` as
         extra keyword arguments.
         """
+        optimizer = self._require_optimizer()
+
         if checkpoint_config.checkpoint_dir:
             logger.info(
                 f"Using checkpoint directory: {checkpoint_config.checkpoint_dir}"
             )
 
         self._validate_state()
-        self.optimizer.validate_program(self)
+        optimizer.validate_program(self)
 
         if (
             checkpoint_config.checkpoint_dir is not None
-            and not self.optimizer.supports_checkpointing
+            and not optimizer.supports_checkpointing
         ):
             raise ValueError(
-                f"{type(self.optimizer).__name__} does not support checkpointing, "
+                f"{type(optimizer).__name__} does not support checkpointing, "
                 "but checkpoint_config.checkpoint_dir was set. Remove the "
                 "checkpoint directory or use an optimizer whose "
                 "supports_checkpointing is True."
@@ -1638,7 +1721,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         # Let the optimizer contribute any extra evaluators it needs (e.g. a
         # metric-based optimizer binds its metric estimator to this program and
         # returns a fused gradient + ``metric_fn``).
-        extra_evaluators = self.optimizer.build_evaluators(self)
+        extra_evaluators = optimizer.build_evaluators(self)
         jac_fn = extra_evaluators.get("jac")
 
         last_grad_norm: float | None = None
@@ -1778,7 +1861,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         try:
             with self._install_cancellation_handler():
                 try:
-                    self.optimize_result = self.optimizer.optimize(**optimize_kwargs)
+                    self.optimize_result = optimizer.optimize(**optimize_kwargs)
                 except StopIteration:
                     reason = self._stop_reason.value if self._stop_reason else "Stopped"
                     self.optimize_result = OptimizeResult(

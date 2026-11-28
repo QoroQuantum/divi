@@ -1046,6 +1046,7 @@ class AdaptVQE(VQE):
         Raises:
             ValueError: If ``initial_params`` or a checkpoint directory is given.
         """
+        self._require_optimizer()
         if initial_params is not None:
             raise ValueError(
                 "AdaptVQE starts from the reference state; initial_params is not "

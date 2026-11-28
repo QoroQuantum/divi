@@ -423,6 +423,7 @@ class IterativeQAOA(QAOA):
         Returns:
             IterativeQAOA: Returns ``self`` for method chaining.
         """
+        self._require_optimizer()
         with self._ensure_progress_session(
             label="Iterative QAOA",
             total=self._expected_total_iterations,

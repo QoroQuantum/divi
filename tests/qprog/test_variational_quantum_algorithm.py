@@ -27,9 +27,14 @@ from divi.qprog import EarlyStopping, ParameterSpace, StopReason
 from divi.qprog._program_checkpoint import VQACheckpoint
 from divi.qprog.algorithms import (
     QAOA,
+    VQE,
+    AdaptVQE,
+    IterativeQAOA,
+    ProgressivePCE,
 )
 from divi.qprog.checkpointing import CheckpointConfig, list_checkpoints
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
+from divi.qprog.ensembles._base import _RoundCheckpointSession
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.optimizers import (
     GridSearchOptimizer,
@@ -39,7 +44,11 @@ from divi.qprog.optimizers import (
     ScipyOptimizer,
     SPSAOptimizer,
 )
-from divi.qprog.problems import MaxCutProblem
+from divi.qprog.problems import (
+    BinaryOptimizationProblem,
+    HamiltonianProblem,
+    MaxCutProblem,
+)
 from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 from divi.reporting._events import ProgressEvent, TerminalStatus
@@ -388,6 +397,75 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         assert evaluate.call_args.kwargs["estimator_samples"] == [2, 8]
         assert evaluate.call_args.kwargs["return_variance"] is True
         assert losses == {0: 1.0, 1: 2.0}
+
+    def test_evaluate_cost_returns_float_for_1d_and_ndarray_for_2d(
+        self, default_test_simulator
+    ):
+        """evaluate_cost returns a Python float for 1D params and a 1D float64 array
+        for 2D params."""
+        program = SampleVQAProgram(
+            circ_count=0,
+            run_time=0.0,
+            backend=default_test_simulator,
+        )
+        p0 = np.array([0.1, 0.2, 0.3, 0.4])
+        p1 = np.array([0.5, 0.6, 0.7, 0.8])
+
+        single = program.evaluate_cost(p0)
+        batch = program.evaluate_cost(np.vstack([p0, p1]))
+
+        assert type(single) is float
+        assert isinstance(batch, np.ndarray)
+        assert batch.dtype == np.float64
+        assert batch.shape == (2,)
+        np.testing.assert_allclose(batch[0], single)
+        np.testing.assert_allclose(batch[1], program.evaluate_cost(p1))
+
+    def test_evaluate_cost_preserves_batch_order_and_forwards_options(self, mocker):
+        """evaluate_cost orders losses by row index and forwards shots and estimator_samples."""
+        program = self._create_sample_program(mocker)
+        evaluator = mocker.patch.object(
+            program,
+            "_evaluate_cost_param_sets",
+            return_value={2: 30.0, 0: 10.0, 1: 20.0},
+        )
+        params = np.zeros((3, 4))
+
+        losses = program.evaluate_cost(params, shots=256, estimator_samples=[1, 2, 4])
+
+        np.testing.assert_array_equal(losses, [10.0, 20.0, 30.0])
+        assert evaluator.call_args.kwargs == {
+            "shots": 256,
+            "estimator_samples": [1, 2, 4],
+        }
+
+    @pytest.mark.parametrize(
+        ("bad_params", "match"),
+        [
+            (0.5, r"\(\)"),
+            (np.array(0.5), r"\(\)"),
+            ([0.1, 0.2], r"4.*\(2,\)"),
+            (np.zeros((2, 3)), r"4.*\(2, 3\)"),
+            (np.zeros((1, 2, 4)), r"\(1, 2, 4\)"),
+            (np.zeros((0, 4)), r"\(0, 4\)"),
+        ],
+        ids=[
+            "scalar",
+            "0d-array",
+            "wrong-1d-len",
+            "wrong-2d-len",
+            "3d-array",
+            "empty-batch",
+        ],
+    )
+    def test_evaluate_cost_rejects_invalid_param_shapes(
+        self, mocker, bad_params, match
+    ):
+        """evaluate_cost raises ValueError on wrong parameter counts or dimensions."""
+        program = self._create_sample_program(mocker)
+
+        with pytest.raises(ValueError, match=match):
+            program.evaluate_cost(bad_params)
 
     def test_evaluate_routes_initial_spec_and_params_to_execute(self, mocker):
         """``evaluate`` itself (not only ``_evaluate_cost_param_sets``) wires the
@@ -810,13 +888,124 @@ class TestParametersBehavior(BaseVariationalQuantumAlgorithmTest):
 class TestOptimizerBehavior(BaseVariationalQuantumAlgorithmTest):
     """Test suite for optimizer initialization behavior."""
 
-    def test_optimizer_required_raises_value_error(self, mock_backend):
-        """Test that omitting optimizer raises ValueError."""
+    def test_optimizer_required_raises_value_error(self, mock_backend, mocker):
+        """Constructing with optimizer=None succeeds; run() raises ValueError before progress."""
+        direct = mocker.patch("divi.qprog.quantum_program.ProgressSession.direct")
+        program = SampleVQAProgram(circ_count=1, run_time=0.1, backend=mock_backend)
+
+        assert program.optimizer is None
         with pytest.raises(
             ValueError,
             match="A VariationalQuantumAlgorithm requires an explicit optimizer",
         ):
-            SampleVQAProgram(circ_count=1, run_time=0.1, backend=mock_backend)
+            program.run()
+        direct.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "build_program",
+        [
+            lambda backend: IterativeQAOA(
+                MaxCutProblem(nx.path_graph(2)),
+                max_depth=2,
+                backend=backend,
+            ),
+            lambda backend: ProgressivePCE(
+                BinaryOptimizationProblem(np.array([[1.0, -2.0], [0.0, 1.0]])),
+                backend=backend,
+            ),
+            lambda backend: AdaptVQE(
+                HamiltonianProblem(
+                    SparsePauliOp.from_list([("ZZII", 1.0), ("XXYY", 0.5)]),
+                    n_electrons=2,
+                ),
+                backend=backend,
+            ),
+        ],
+        ids=["IterativeQAOA", "ProgressivePCE", "AdaptVQE"],
+    )
+    def test_subclass_run_overrides_fail_fast_without_optimizer(
+        self, mock_backend, mocker, build_program
+    ):
+        """Subclasses overriding run() directly reject optimizer=None before progress or circuits."""
+        direct = mocker.patch("divi.qprog.quantum_program.ProgressSession.direct")
+        submit = mocker.spy(mock_backend, "submit_circuits")
+        program = build_program(mock_backend)
+
+        assert program.optimizer is None
+        with pytest.raises(
+            ValueError,
+            match="A VariationalQuantumAlgorithm requires an explicit optimizer",
+        ):
+            program.run()
+
+        direct.assert_not_called()
+        submit.assert_not_called()
+
+    def test_optimizer_none_supports_optimizer_free_workflows_and_late_assignment(
+        self, default_test_simulator
+    ):
+        """A VQA constructed with optimizer=None supports evaluate_cost, dry_run,
+        and sample_solution, and can later run once an optimizer is assigned."""
+        problem = MaxCutProblem(nx.path_graph(2))
+        qaoa = QAOA(problem, n_layers=1, backend=default_test_simulator, seed=42)
+
+        assert qaoa.optimizer is None
+        assert qaoa.get_expected_param_shape() == (1, 2)
+
+        reports = qaoa.dry_run()
+        assert "cost" in reports
+        assert "sample" in reports
+
+        params = np.array([0.3, 0.4])
+        loss = qaoa.evaluate_cost(params)
+        assert type(loss) is float
+        assert np.isfinite(loss)
+
+        qaoa.sample_solution(params=params)
+        assert qaoa.best_probs
+        assert qaoa.get_top_solutions(n=1)
+
+        qaoa.optimizer = MonteCarloOptimizer(population_size=2, n_best_sets=1)
+        qaoa.run(max_iterations=1, perform_final_computation=False)
+        assert qaoa.current_iteration == 1
+        assert np.isfinite(qaoa.best_loss)
+
+    def test_optimizer_none_internal_helpers_and_checkpoint_guards(
+        self, mock_backend, tmp_path
+    ):
+        """Internal state helpers and ensemble iterative checks tolerate optimizer=None."""
+        program = SampleVQAProgram(
+            circ_count=1, run_time=0.1, backend=mock_backend, seed=7
+        )
+        program.max_iterations = 2
+
+        assert program._serialized_optimizer_config is None
+        assert _RoundCheckpointSession._supports_iterative(program) is False
+
+        program._reset_optimization_state()
+        assert program._initialize_param_sets().shape == (1, 4)
+        assert program._resolve_initial_param_sets(None).shape == (1, 4)
+        assert program._resolve_initial_param_sets(
+            np.array([0.1, 0.2, 0.3, 0.4])
+        ).shape == (1, 4)
+        assert program._build_pipeline_env().param_sets.shape == (1, 4)
+
+        completed = VQACheckpoint.from_program(program, kind="program_completion")
+        assert completed.optimizer_config is None
+
+        program.current_iteration = 1
+        with pytest.raises(
+            RuntimeError,
+            match=exact_match("Cannot save iterative checkpoint without an optimizer."),
+        ):
+            program.save_state(CheckpointConfig(checkpoint_dir=tmp_path))
+
+        vqe = VQE(
+            HamiltonianProblem(SparsePauliOp("ZZZZ"), n_electrons=2),
+            backend=mock_backend,
+        )
+        assert vqe.optimizer is None
+        assert vqe._initialize_param_sets().shape == (1, vqe.n_params)
 
     def test_optimizer_can_be_passed_via_kwargs(self, mocker, mock_backend):
         """Test that optimizer can be passed via kwargs."""

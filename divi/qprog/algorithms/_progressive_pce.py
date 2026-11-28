@@ -330,6 +330,7 @@ class ProgressivePCE(PCE):
         Returns:
             ProgressivePCE: ``self``, for method chaining.
         """
+        self._require_optimizer()
         with self._ensure_progress_session(
             label="Progressive PCE", total=self._expected_total_iterations
         ):

@@ -202,6 +202,7 @@ class _RoundCheckpointSession:
     def _supports_iterative(program: QuantumProgram) -> bool:
         return (
             isinstance(program, VariationalQuantumAlgorithm)
+            and program.optimizer is not None
             and program.optimizer.supports_checkpointing
             and program._early_stopping is None
         )
@@ -988,6 +989,19 @@ class ProgramEnsemble(ABC):
         """
         session = checkpoint_session or _RoundCheckpointSession.inactive()
 
+        if self._sampling_backend is not None:
+            _validate_sampling_programs(
+                self._programs, action="sampling_backend workflow"
+            )
+
+        for program in self._programs.values():
+            if (
+                isinstance(program, VariationalQuantumAlgorithm)
+                and program not in session.completed_programs
+                and program not in session.unfinalised_programs
+            ):
+                program._require_optimizer()
+
         if self._sampling_backend is None:
 
             def task_fn(program: QuantumProgram):
@@ -1013,8 +1027,6 @@ class ProgramEnsemble(ABC):
                 blocking=blocking,
                 batch_config=batch_config,
             )
-
-        _validate_sampling_programs(self._programs, action="sampling_backend workflow")
 
         def _train_without_sampling(program: QuantumProgram):
             if (

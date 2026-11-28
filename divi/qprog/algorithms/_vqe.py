@@ -151,7 +151,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             and self.ansatz.starts_at_reference_state
         ):
             return self.parameter_space.build_population(
-                np.zeros(self.n_params), self.optimizer.n_param_sets, self._rng
+                np.zeros(self.n_params), self._n_param_sets, self._rng
             )
         return super()._initialize_param_sets()
 

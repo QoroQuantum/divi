@@ -75,7 +75,7 @@ class _FragmentVQE(VQE):
         if self._seed_params is None:
             return super()._initialize_param_sets()
         return self.parameter_space.build_population(
-            self._seed_params, self.optimizer.n_param_sets, self._rng
+            self._seed_params, self._n_param_sets, self._rng
         )
 
     @property
