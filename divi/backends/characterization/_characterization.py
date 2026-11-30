@@ -11,7 +11,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from numbers import Integral
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import numpy as np
 import requests
@@ -36,9 +36,7 @@ from divi.exceptions import (
     CharacterizationFailedError,
     ExecutionCancelledError,
 )
-
-if TYPE_CHECKING:
-    from divi.qprog.problems import BinaryOptimizationProblem
+from divi.qprog.problems import BinaryOptimizationProblem, QAOAProblem
 
 logger = logging.getLogger(__name__)
 
@@ -428,8 +426,18 @@ class CharacterizationResult:
 
     @property
     def recommended_layers(self) -> int | None:
-        """The recommended QAOA layer count; ``None`` when no layer count was computed."""
+        """The recommended QAOA layer count, for the lowest mean energy; ``None`` when no layer count was computed."""
         return self.qaoa.get("recommended_layers")
+
+    @property
+    def recommended_layers_for_sampling(self) -> int | None:
+        """The layer count to run when taking the best of QAOA's sampled bitstrings.
+
+        It is :attr:`recommended_layers` unless another layer count draws an
+        optimal assignment markedly more often. ``None`` when no layer count
+        was sampled, or the report predates the field.
+        """
+        return self.qaoa.get("recommended_layers_for_sampling")
 
     @property
     def gap_closed(self) -> float | None:
@@ -467,10 +475,20 @@ class CharacterizationResult:
             qaoa = QAOA(problem, n_layers=result.recommended_layers)
             qaoa.run(initial_params=result.qaoa_initial_params())
 
+        :attr:`recommended_layers` minimises QAOA's mean energy, and that
+        layer count can draw an optimal assignment rarely. To take the best of
+        the sampled bitstrings instead, warm-start at
+        :attr:`recommended_layers_for_sampling`::
+
+            layers = result.recommended_layers_for_sampling or result.recommended_layers
+            qaoa = QAOA(problem, n_layers=layers)
+            qaoa.run(initial_params=result.qaoa_initial_params(layers))
+
         Args:
             layers: Layer count to warm-start; defaults to
-                :attr:`recommended_layers`, else the requested layers. Must
-                match the ``n_layers`` of the ``QAOA`` you feed it into.
+                :attr:`recommended_layers` (the mean-energy pick), else the
+                requested layers. Must match the ``n_layers`` of the ``QAOA``
+                you feed it into.
 
         Returns:
             The angles, or ``None`` when the report carries none.
@@ -552,18 +570,34 @@ class CharacterizationResult:
                 "Method",
             ):
                 table.add_column(column)
+            sampling = self.recommended_layers_for_sampling
             for e in curve:
-                marker = " ★" if e.get("layers") == self.recommended_layers else ""
+                layers = e.get("layers")
+                markers = [
+                    symbol
+                    for symbol, shown in (
+                        ("★", layers == self.recommended_layers),
+                        ("◆", sampling is not None and layers == sampling),
+                        ("†", e.get("optimized") is False),
+                    )
+                    if shown
+                ]
                 table.add_row(
-                    f"{e.get('layers')}{marker}",
+                    " ".join([str(layers), *markers]),
                     _number(e.get("gap_closed"), ".1%"),
-                    _number(e.get("p_ground"), ".4f"),
+                    _number(e.get("p_ground"), ".3g"),
                     _number(e.get("shots_for_confidence"), ","),
                     escape(e.get("method_label") or "—"),
                 )
             parts.append(table)
             if reason := self.qaoa.get("recommended_reason"):
                 parts.append(f"★ recommended: {escape(reason)}")
+            if sampling is not None and any(e.get("layers") == sampling for e in curve):
+                parts.append("◆ recommended to take the best of sampled bitstrings")
+            if any(e.get("optimized") is False for e in curve):
+                parts.append(
+                    "† grown from shallower optima, not optimised at this layer count"
+                )
         if self.angles.get("gammas"):
             note = "; ".join(
                 filter(
@@ -820,7 +854,7 @@ def _validate_reference_states(
 
 
 def characterize_and_validate(
-    problem: "BinaryOptimizationProblem",
+    problem: QAOAProblem,
     reference_states: Sequence[str],
     *,
     service: QoroService,
@@ -836,9 +870,9 @@ def characterize_and_validate(
     gains a ``penalty`` section.
 
     Args:
-        problem: A :class:`~divi.qprog.problems.BinaryOptimizationProblem`.
-            Wrap raw inputs (ndarray, sparse, BQM, HUBO dict, etc.) in this
-            class before calling.
+        problem: A :class:`~divi.qprog.problems.QAOAProblem` with a diagonal
+            cost, such as a :class:`~divi.qprog.problems.BinaryOptimizationProblem`
+            wrapping a raw QUBO/HUBO.
         reference_states: One or more candidate solution bitstrings the report
             covers. They are not constraints or a warm start and do not have
             to be proven optima. Each value must be binary and match the
@@ -852,8 +886,9 @@ def characterize_and_validate(
         rendered HTML report.
 
     Raises:
-        ValueError: If reference states are empty, non-binary, or the wrong
-            width, or if ``options.n_qubits`` is too small for the problem.
+        ValueError: If ``problem``'s cost is not diagonal, if reference states
+            are empty, non-binary, or the wrong width, or if
+            ``options.n_qubits`` is too small for the problem.
         requests.exceptions.HTTPError: On definite API rejections.
         ~divi.exceptions.CharacterizationSubmitError: If a job was created but
             submission, status polling (including exhausting the service's
@@ -887,6 +922,7 @@ def characterize_and_validate(
     .. note::
         Credit cost scales with QUBO size.
     """
+    problem = BinaryOptimizationProblem.from_problem(problem)
     options = options or CharacterizationOptions()
     reference_states = list(reference_states)
     _validate_reference_states(problem, reference_states, options.n_qubits)

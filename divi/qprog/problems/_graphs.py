@@ -258,11 +258,6 @@ class GraphProblemBase(QAOAProblem):
         bits[self._isolated_positions] = self._isolated_values
         return bits
 
-    @property
-    def _scoring_hamiltonian(self) -> SparsePauliOp:
-        """The diagonal Hamiltonian that scores global solutions."""
-        return self.cost_hamiltonian
-
     @cached_property
     def _node_positions(self) -> dict:
         """Global solution position of each node id used by the partitioner."""

@@ -39,6 +39,10 @@ The helper creates a cloud job, waits for it to finish, and returns a
 
 Set ``QORO_API_KEY`` in the environment or a ``.env`` file first.
 
+``problem`` may also be any :class:`~divi.qprog.problems.QAOAProblem` with a
+diagonal cost, such as a :class:`~divi.qprog.problems.MaxCutProblem` or one of
+its partitions. Its reference states are bitstrings over its qubits, in order.
+
 ``reference_states`` is required and must contain at least one binary
 candidate with one bit per problem variable. The report covers them; they are
 not constraints, do not configure a warm start, and do not need to be proven
@@ -68,7 +72,11 @@ Shortcuts read individual values:
    * - Shortcut
      - Meaning
    * - ``recommended_layers``
-     - The recommended QAOA layer count.
+     - The recommended QAOA layer count, for the lowest mean energy.
+   * - ``recommended_layers_for_sampling``
+     - The layer count to run when taking the best of QAOA's sampled
+       bitstrings: ``recommended_layers`` unless another layer count draws an
+       optimal assignment markedly more often.
    * - ``gap_closed``
      - Share of the gap from random guessing to the optimum that QAOA's mean
        energy closes at the requested layers: 0 is no better than guessing,
@@ -92,6 +100,19 @@ Starting QAOA from the service's angles:
 
    qaoa = QAOA(problem, n_layers=result.recommended_layers)
    qaoa.run(initial_params=result.qaoa_initial_params())
+
+The recommended layer count minimises QAOA's mean energy, and it can draw an
+optimal assignment rarely. To take the best of the sampled bitstrings instead,
+start from the sampling layer count; reports from before the service added it
+leave it ``None``:
+
+.. skip: next
+
+.. code-block:: python
+
+   layers = result.recommended_layers_for_sampling or result.recommended_layers
+   qaoa = QAOA(problem, n_layers=layers)
+   qaoa.run(initial_params=result.qaoa_initial_params(layers))
 
 Each recommendation is a dict with ``level`` (``"warning"``, ``"action"`` or
 ``"info"``, in that order), ``topic`` and plain ``text``:
