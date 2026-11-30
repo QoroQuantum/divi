@@ -373,7 +373,7 @@ def test_fs_blocks_emits_one_entry_per_gate_for_a_shared_parameter():
         circuit_bodies=(((), circuit_to_dag(circuit)),), parameters=(theta,)
     )
 
-    _, blocks, full_params, _ = _fs_blocks(meta)
+    blocks, full_params = _fs_blocks(meta)
 
     assert len(full_params) == 1
     assert len(blocks) == 1

@@ -24,6 +24,7 @@ import numpy.typing as npt
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter, ParameterExpression
 from qiskit.converters import circuit_to_dag
+from qiskit.dagcircuit import DAGOpNode
 from qiskit.quantum_info import PauliList, SparsePauliOp
 
 from divi.circuits import MetaCircuit, build_overlap_meta
@@ -494,7 +495,8 @@ class FubiniStudyMetricEstimator(MetricEstimator):
 
     For each block of mutually-commuting parametric gates with Hermitian
     generators ``K_i``, the metric on the pre-block state is
-    ``g_ij = 1/2 <{K_i, K_j}> - <K_i><K_j>``. The blocks are stacked block-
+    ``g_ij = 1/2 <{K_i, K_j}> - <K_i><K_j>``, a block being the parametric gates
+    at one dependency depth. The blocks are stacked block-
     diagonally and pulled back to the parameter basis, so a parameter driving
     several gates collects the contribution of each of its generators. Unlike
     the pullback metric this is independent of the loss
@@ -506,7 +508,7 @@ class FubiniStudyMetricEstimator(MetricEstimator):
 
     def check_compatible(self, program: "VariationalQuantumAlgorithm") -> None:
         # Generator extraction raises ContractViolation on any unsupported gate.
-        _fs_blocks(program.cost_circuit)
+        self._layouts_for(program.cost_circuit)
         _reject_data_bound(program, "Fubini–Study")
 
     @cached_property
@@ -627,41 +629,26 @@ class StochasticFidelityMetricEstimator(MetricEstimator):
 
 def _fs_blocks(
     cost_circuit: MetaCircuit,
-) -> tuple[tuple[tuple, ...], list[tuple[int, list]], list[Parameter], int]:
-    """Layer the ansatz into blocks of commuting parametric gates.
+) -> tuple[
+    list[tuple[QuantumCircuit, list[tuple[int, SparsePauliOp]]]], list[Parameter]
+]:
+    """Layer the ansatz into blocks of commuting parametric gates by dependency depth.
 
-    Returns ``(tape, blocks, full_params, n_qubits)``: ``tape`` is every
-    ``(operation, wire_indices)`` in order, and each block is
-    ``(prefix_end, [(param_index, generator)])`` where ``tape[:prefix_end]`` is
-    applied before the block (its pre-state) and each generator is the
-    ``SparsePauliOp`` of the corresponding parametric gate.
-    A block closes on a non-parametric gate or a wire conflict, so within a block
-    the generators act on disjoint wires and therefore commute.
+    Returns ``(blocks, full_params)``; each block is ``(pre_state, entries)``,
+    with ``pre_state`` the block gates' ancestors and ``entries`` pairing each
+    gate's parameter index with its generator.
     """
     dag = cost_circuit.circuit_bodies[0][1]
     full_params = list(cost_circuit.parameters)
     param_indices = {param: index for index, param in enumerate(full_params)}
     n = dag.num_qubits()
+    nodes = list(dag.topological_op_nodes())
 
-    blocks: list[tuple[int, list]] = []
-    prefix_ops: list[tuple] = []
-    cur: list[tuple[int, SparsePauliOp]] = []
-    cur_wires: set[int] = set()
-    cur_prefix_end = 0
-
-    def close() -> None:
-        nonlocal cur, cur_wires
-        if cur:
-            blocks.append((cur_prefix_end, cur))
-        cur, cur_wires = [], set()
-
-    # Walk in original circuit insertion order: ``dag.op_nodes()`` yields nodes in
-    # insertion order, whereas ``topological_op_nodes()`` ASAP-reschedules and would
-    # split a layer's parallel rotations across the entangler staircase before them.
-    for node in dag.op_nodes():
+    depth: dict[DAGOpNode, int] = {}
+    layers: dict[int, list[tuple[DAGOpNode, int, SparsePauliOp]]] = {}
+    for node in nodes:
+        layer = max((depth[pred] for pred in dag.op_predecessors(node)), default=0)
         parametric = [p for p in node.op.params if isinstance(p, ParameterExpression)]
-        wires = [dag.find_bit(q).index for q in node.qargs]
-        wire_set = set(wires)
         if parametric:
             pauli = _GATE_GENERATORS.get(node.op.name)
             angle = node.op.params[0]
@@ -674,20 +661,26 @@ def _fs_blocks(
                 raise ContractViolation(
                     _FS_UNSUPPORTED_GATE.format(gate=node.op.name, detail=detail)
                 )
+            wires = [dag.find_bit(q).index for q in node.qargs]
             generator = SparsePauliOp.from_sparse_list(
                 [(pauli, wires, 0.5)], num_qubits=n
             )
-            if cur and wire_set & cur_wires:
-                close()
-            if not cur:
-                cur_prefix_end = len(prefix_ops)
-            cur.append((param_indices[angle], generator))
-            cur_wires |= wire_set
-        else:
-            close()
-        prefix_ops.append((node.op, wires))
-    close()
-    return tuple(prefix_ops), blocks, full_params, n
+            layer += 1
+            layers.setdefault(layer, []).append((node, param_indices[angle], generator))
+        depth[node] = layer
+
+    blocks: list[tuple[QuantumCircuit, list[tuple[int, SparsePauliOp]]]] = []
+    for layer in sorted(layers):
+        gates = layers[layer]
+        ancestors = set().union(*(dag.ancestors(node) for node, _, _ in gates))
+        pre_state = QuantumCircuit(n)
+        for node in nodes:
+            if node in ancestors:
+                pre_state.append(node.op, [dag.find_bit(q).index for q in node.qargs])
+        blocks.append(
+            (pre_state, [(index, generator) for _, index, generator in gates])
+        )
+    return blocks, full_params
 
 
 #: Per Fubini–Study block: the pre-state measurement circuit (every needed
@@ -766,20 +759,15 @@ def _fs_needed_labels(generators: Sequence[SparsePauliOp]) -> tuple[str, ...]:
 
 
 def _build_fs_block_layouts(meta: MetaCircuit) -> list[_FSBlockLayout]:
-    """Every block's layout, from one walk of the ansatz."""
-    tape, blocks, full_params, n_qubits = _fs_blocks(meta)
-    prefix = QuantumCircuit(n_qubits)
-    position = 0
+    """Every block's layout, from one layering of the ansatz."""
+    blocks, full_params = _fs_blocks(meta)
     layouts: list[_FSBlockLayout] = []
-    for prefix_end, entries in blocks:
-        for op, wires in tape[position:prefix_end]:
-            prefix.append(op, wires)
-        position = prefix_end
-        present = set(prefix.parameters)
+    for pre_state, entries in blocks:
+        present = set(pre_state.parameters)
         generators = tuple(generator for _, generator in entries)
         labels = _fs_needed_labels(generators)
         prefix_meta = MetaCircuit(
-            circuit_bodies=(((), circuit_to_dag(prefix)),),
+            circuit_bodies=(((), circuit_to_dag(pre_state)),),
             parameters=tuple(p for p in full_params if p in present),
             observable=tuple(SparsePauliOp(label) for label in labels),
             _was_multi_obs=True,

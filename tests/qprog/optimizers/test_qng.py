@@ -13,7 +13,7 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.circuit.library import CXGate, RYGate, RZGate
-from qiskit.converters import circuit_to_dag
+from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
@@ -630,41 +630,85 @@ def _apply_qiskit_tape(qc, tape, weights):
         getattr(qc, gate)(*args, *wires)
 
 
+#: A fixed gate on wires 2-3 written between the commuting rotations w2 and w3.
+_UNRELATED_GATE_BETWEEN = (
+    ("ry", (0,), 0),
+    ("ry", (1,), 1),
+    ("cx", (0, 1), None),
+    ("h", (2,), None),
+    ("ry", (0,), 2),
+    ("cx", (2, 3), None),
+    ("ry", (1,), 3),
+)
+#: The same circuit with the fixed gate written after w3.
+_UNRELATED_GATE_AFTER = (
+    *_UNRELATED_GATE_BETWEEN[:5],
+    *_UNRELATED_GATE_BETWEEN[6:],
+    _UNRELATED_GATE_BETWEEN[5],
+)
+
+
 def _apply_pennylane_tape(qp, tape, weights):
     gates = {
         "rx": qp.RX,
         "ry": qp.RY,
         "rz": qp.RZ,
         "cx": qp.CNOT,
+        "h": qp.Hadamard,
     }
     for gate, wires, index in tape:
         args = () if index is None else (weights[index],)
         gates[gate](*args, wires=list(wires))
 
 
+def _rebuild(qc):
+    """The same circuit, rewritten in the DAG's dependency order."""
+    return dag_to_circuit(circuit_to_dag(qc))
+
+
 @pytest.mark.parametrize(
-    "tape, n_qubits",
-    [(_RY_CNOT_LAYERS, 3), (_MIXED_ROTATIONS, 2)],
-    ids=["ry-cnot-layers", "mixed-rotations"],
+    "tape, n_qubits, rewrite, expected_blocks",
+    [
+        (_RY_CNOT_LAYERS, 3, None, [[0, 1, 2], [3, 4, 5]]),
+        (_RY_CNOT_LAYERS, 3, _rebuild, [[0, 1, 2], [3, 4, 5]]),
+        (_MIXED_ROTATIONS, 2, None, [[0, 1], [2, 3], [4], [5, 6]]),
+        (_MIXED_ROTATIONS, 2, _rebuild, [[0, 1], [2, 3], [4], [5, 6]]),
+        (_UNRELATED_GATE_BETWEEN, 4, None, [[0, 1], [2, 3]]),
+        (_UNRELATED_GATE_AFTER, 4, None, [[0, 1], [2, 3]]),
+    ],
+    ids=[
+        "ry-cnot-layers",
+        "ry-cnot-layers-rebuilt",
+        "mixed-rotations",
+        "mixed-rotations-rebuilt",
+        "unrelated-gate-between",
+        "unrelated-gate-after",
+    ],
 )
-def test_fubini_study_matches_pennylane_block_diag(
-    qp, default_test_simulator, default_optimizer, tape, n_qubits
+def test_fubini_study_blocks_match_the_exact_metric(
+    qp,
+    default_test_simulator,
+    default_optimizer,
+    tape,
+    n_qubits,
+    rewrite,
+    expected_blocks,
 ):
-    """The block-diagonal FS metric agrees with PennyLane's reference, including
-    off-diagonal blocks from an entangled prefix and the covariance term of
-    pre-states with non-zero generator expectations."""
+    """Blocks are dependency layers whatever the gate order; in-block entries equal
+    the full metric and the rest are zero."""
     m = 1 + max(index for _, _, index in tape if index is not None)
     weights = [Parameter(f"w{i}") for i in range(m)]
     qc = QuantumCircuit(n_qubits, n_qubits)
     _apply_qiskit_tape(qc, tape, weights)
     qc.measure(range(n_qubits), range(n_qubits))
+    if rewrite is not None:
+        qc = rewrite(qc)
 
     program = CustomVQA(
         qscript=qc, backend=default_test_simulator, optimizer=default_optimizer
     )
-    program.backend.set_seed(1997)
 
-    dev = qp.device("default.qubit", wires=n_qubits)
+    dev = qp.device("default.qubit", wires=n_qubits + 1)
 
     @qp.qnode(dev)
     def circuit(w):
@@ -672,18 +716,28 @@ def test_fubini_study_matches_pennylane_block_diag(
         return qp.expval(qp.Z(0))
 
     values = np.linspace(0.2, 1.5, m)
-    pl_metric = np.array(
-        qp.metric_tensor(circuit, approx="block-diag")(
+    exact = np.array(
+        qp.metric_tensor(circuit, approx=None)(
             qp.numpy.array(values, requires_grad=True)
         )
     )
 
     # Align divi's parameter order to the logical weight index before comparing.
-    full_params = program.cost_circuit.parameters
-    order = [int(p.name[1:]) for p in full_params]
+    order = [int(p.name[1:]) for p in program.cost_circuit.parameters]
     divi_metric = FubiniStudyMetricEstimator().bind(program)["metric_fn"](values[order])
+    blocks = [
+        sorted(order[index] for index in layout[1])
+        for layout in _build_fs_block_layouts(program.cost_circuit)
+    ]
 
-    np.testing.assert_allclose(divi_metric, pl_metric[np.ix_(order, order)], atol=1e-10)
+    assert sorted(blocks) == expected_blocks
+    in_block = np.zeros((m, m), dtype=bool)
+    for block in blocks:
+        in_block[np.ix_(block, block)] = True
+    exact = exact[np.ix_(order, order)]
+    in_block = in_block[np.ix_(order, order)]
+    np.testing.assert_allclose(divi_metric[in_block], exact[in_block], atol=1e-8)
+    assert np.all(divi_metric[~in_block] == 0.0)
 
 
 def test_fubini_study_prefix_preprocessor_uses_incoming_branch_meta():
