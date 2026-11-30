@@ -8,6 +8,7 @@ import pytest
 
 from divi.qprog import EarlyStopping, VariationalQuantumAlgorithm
 from divi.qprog.algorithms import PCE, QAOA, VQE, IterativeQAOA
+from divi.qprog.algorithms import _qaoa as _qaoa_module
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.ensembles import (
     BeamSearchStrategy,
@@ -24,6 +25,7 @@ from divi.qprog.problems import (
     is_valid_matching,
 )
 from tests.qprog._program_contracts import verify_basic_program_ensemble_behaviour
+from tests.qprog.algorithms._helpers import TWO_LAYER_REPORT, make_characterization
 
 _DEFAULT_OPTIMIZER = ScipyOptimizer(method=ScipyMethod.NELDER_MEAD)
 
@@ -391,6 +393,28 @@ class TestPartitioningProgramEnsemble:
 
         with pytest.raises(RuntimeError, match="Some/All programs have no results"):
             ensemble.get_top_solutions(n=1)
+
+    def test_characterize_characterises_every_partition(self, mocker, dummy_simulator):
+        characterize = mocker.patch.object(
+            _qaoa_module,
+            "characterize_and_validate",
+            return_value=make_characterization(TWO_LAYER_REPORT),
+        )
+        problem = _make_two_partition_problem(mocker)
+        ensemble = _make_ensemble(problem, dummy_simulator)
+        ensemble.create_programs()
+
+        results = ensemble.characterize("service", lambda _: ["00"])
+
+        assert results == {
+            prog_id: program.characterization
+            for prog_id, program in ensemble.programs.items()
+        }
+        assert {id(call.args[0]) for call in characterize.call_args_list} == {
+            id(sub_problem) for sub_problem in problem.decompose.return_value.values()
+        }
+        assert all(call.args[1] == ["00"] for call in characterize.call_args_list)
+        assert [program.n_layers for program in ensemble.programs.values()] == [2, 2]
 
     def test_verify_basic_behaviour(self, mocker, dummy_simulator):
         problem = _make_stub_problem(mocker)

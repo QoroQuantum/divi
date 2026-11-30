@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 from qiskit.circuit import QuantumCircuit
 
+from divi.backends.characterization import CharacterizationResult
+
 needs_qiskit_nature = pytest.mark.skipif(
     importlib.util.find_spec("qiskit_nature") is None,
     reason="requires the 'chem' extra",
@@ -40,6 +42,24 @@ def one_pair_amplitudes(double, single=0.0):
         np.full((1, 1), single),
         np.full((1, 1), -single),
         np.full((1, 1, 1, 1), double),
+    )
+
+
+#: Two layers recommended for sampling, three for the lowest energy.
+TWO_LAYER_REPORT = {
+    "recommended_layers": 3,
+    "recommended_layers_for_sampling": 2,
+    "curve": [
+        {"layers": 2, "gammas": [0.1, 0.2], "betas": [0.3, 0.4]},
+        {"layers": 3, "gammas": [0.1, 0.2, 0.3], "betas": [0.4, 0.5, 0.6]},
+    ],
+}
+
+
+def make_characterization(qaoa_section: dict) -> CharacterizationResult:
+    """A completed characterisation whose ``qaoa`` section is ``qaoa_section``."""
+    return CharacterizationResult(
+        job_id="job-1", status="COMPLETED", report={"qaoa": qaoa_section}
     )
 
 

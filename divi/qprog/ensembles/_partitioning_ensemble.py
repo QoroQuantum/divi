@@ -4,10 +4,15 @@
 
 import copy
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
-from divi.backends import CircuitRunner
+from divi.backends import CircuitRunner, QoroService
+from divi.backends.characterization import (
+    CharacterizationOptions,
+    CharacterizationResult,
+)
 from divi.qprog.mixins import SolutionSamplingMixin
 from divi.qprog.optimizers import Optimizer
 from divi.qprog.problems import QAOAProblem
@@ -110,6 +115,32 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
                 )
             programs[prog_id] = program
         self._programs.update(programs)
+
+    def characterize(
+        self,
+        service: QoroService,
+        reference_states: Callable[[QAOAProblem], Sequence[str]],
+        *,
+        options: CharacterizationOptions | None = None,
+    ) -> dict[Hashable, CharacterizationResult]:
+        """Run :meth:`~divi.qprog.algorithms.QAOA.characterize` on every partition in parallel.
+
+        Args:
+            service: Service that runs the characterisations.
+            reference_states: Builds a sub-problem's reference states.
+            options: Options shared by every partition.
+
+        Returns:
+            Each partition's result, by program ID.
+        """
+        with ThreadPoolExecutor() as pool:
+            results = pool.map(
+                lambda program: program.characterize(
+                    service, reference_states(program.problem), options=options
+                ),
+                self._programs.values(),
+            )
+            return dict(zip(self._programs, results))
 
     def _child_recovery_states(self):
         if not self._problem._has_reproducible_decomposition():

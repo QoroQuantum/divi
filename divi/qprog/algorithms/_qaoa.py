@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from functools import cached_property
 from typing import Any, Literal, Self
 
@@ -13,7 +14,14 @@ from qiskit.circuit import ParameterVector, QuantumCircuit
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
+from divi.backends import QoroService
+from divi.backends.characterization import (
+    CharacterizationOptions,
+    CharacterizationResult,
+    characterize_and_validate,
+)
 from divi.circuits import MetaCircuit
+from divi.hamiltonians import x_mixer
 from divi.hamiltonians._term_ops import (
     ObservableLike,
     _spo_to_qiskit_basis_gates,
@@ -38,6 +46,14 @@ from divi.reporting._events import ProgressEvent
 logger = logging.getLogger(__name__)
 
 
+def _pick_characterized_layers(result: CharacterizationResult) -> int:
+    """The layer count recommended for sampling, else for the lowest energy."""
+    layers = result.recommended_layers_for_sampling or result.recommended_layers
+    if layers is None or result.qaoa_initial_params(layers) is None:
+        raise ValueError("The characterisation report recommends no depth with angles.")
+    return layers
+
+
 class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     """Quantum Approximate Optimisation Algorithm (QAOA) implementation.
 
@@ -52,15 +68,8 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     flat row of length ``2 * n_layers``, ordered **per layer, cost angle then
     mixer angle**: ``[γ_0, β_0, γ_1, β_1, ..., γ_{p-1}, β_{p-1}]`` (``γ`` drives
     the cost layer, ``β`` the mixer). Shape is ``(n_param_sets, 2 * n_layers)``;
-    a single set may be passed as a 1-D array of length ``2 * n_layers``. To
-    warm-start from a characterisation result's ``ar_vs_depth[p]`` entry, zip its
-    ``gammas`` and ``betas`` in this interleaved order — e.g. for ``p`` layers::
-
-        pt = result.ar_vs_depth[p - 1]
-        initial_params = [x for g, b in zip(pt["gammas"], pt["betas"]) for x in (g, b)]
-
-    Only the shape is validated; an interleave in the wrong order starts the
-    optimizer from silently wrong angles, so match this layout exactly.
+    a single set may be passed as a 1-D array of length ``2 * n_layers``. Only
+    the shape is validated, so match this layout exactly.
 
     Args:
         problem: A :class:`~divi.qprog.problems.QAOAProblem` instance providing the QAOA ingredients.
@@ -100,6 +109,8 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         """
         super().__init__(**kwargs)
 
+        self.characterization: CharacterizationResult | None = None
+        """The result of :meth:`characterize`, or ``None``."""
         self.problem = problem
         cost_hamiltonian = to_spo(problem.cost_hamiltonian)
         self._decode_solution_fn = problem.decode_fn
@@ -249,6 +260,55 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     def _initial_spec(self) -> TrotterSpec:
         return self._trotter_spec
 
+    def characterize(
+        self,
+        service: QoroService,
+        reference_states: Sequence[str],
+        *,
+        options: CharacterizationOptions | None = None,
+    ) -> CharacterizationResult:
+        """Characterise the problem and start from the recommended depth and angles.
+
+        Args and the result are those of
+        :func:`~divi.backends.characterization.characterize_and_validate`; the
+        result is also stored as ``characterization``.
+
+        Raises:
+            RuntimeError: If the program has already been trained.
+            ValueError: If the mixer is not the X mixer, or the report has no
+                depth or angles.
+        """
+        if len(self._best_params) or self.optimizer.has_resume_state:
+            raise RuntimeError("characterize() must run before the program is trained.")
+        self._require_x_mixer()
+        result = characterize_and_validate(
+            self.problem, reference_states, service=service, options=options
+        )
+        self.n_layers = _pick_characterized_layers(result)
+        self.characterization = result
+        return result
+
+    def _require_x_mixer(self) -> None:
+        """Raise unless the mixer is the X mixer the service characterises."""
+        gate_mixer = (
+            self._mixer_override is None and self.problem._applies_mixer_as_gates
+        )
+        if gate_mixer or not self.mixer_hamiltonian.equiv(x_mixer(self.n_qubits)):
+            raise ValueError(
+                "Characterisation models the X mixer; this program uses another."
+            )
+
+    def _initialize_param_sets(self) -> npt.NDArray[np.float64]:
+        if (
+            self.characterization is None
+            or (angles := self.characterization.qaoa_initial_params(self.n_layers))
+            is None
+        ):
+            return super()._initialize_param_sets()
+        return self.parameter_space.build_population(
+            angles, self.optimizer.n_param_sets, self._rng
+        )
+
     def _save_subclass_state(self) -> dict[str, Any]:
         """Save QAOA-specific runtime state."""
         state = {
@@ -257,6 +317,8 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         }
         if "solution_bitstring" in self._results:
             state["solution_bitstring"] = self._results["solution_bitstring"]
+        if self.characterization is not None:
+            state["characterization"] = asdict(self.characterization)
         return state
 
     def _load_subclass_state(self, state: Mapping[str, Any]) -> None:
@@ -274,6 +336,9 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             )
 
         self.problem_metadata = state["problem_metadata"]
+        if "characterization" in state:
+            self.characterization = CharacterizationResult(**state["characterization"])
+            self.n_layers = _pick_characterized_layers(self.characterization)
         if "solution_bitstring" in state:
             bitstring = state["solution_bitstring"]
             self._results["solution_bitstring"] = bitstring

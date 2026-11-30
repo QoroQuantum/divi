@@ -90,30 +90,6 @@ Shortcuts read individual values:
      - The angles at a layer count (default: the recommended one), as one
        parameter set for :class:`~divi.qprog.algorithms.QAOA`'s ``run``.
 
-Starting QAOA from the service's angles:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.algorithms import QAOA
-
-   qaoa = QAOA(problem, n_layers=result.recommended_layers)
-   qaoa.run(initial_params=result.qaoa_initial_params())
-
-The recommended layer count minimises QAOA's mean energy, and it can draw an
-optimal assignment rarely. To take the best of the sampled bitstrings instead,
-start from the sampling layer count; reports from before the service added it
-leave it ``None``:
-
-.. skip: next
-
-.. code-block:: python
-
-   layers = result.recommended_layers_for_sampling or result.recommended_layers
-   qaoa = QAOA(problem, n_layers=layers)
-   qaoa.run(initial_params=result.qaoa_initial_params(layers))
-
 Each recommendation is a dict with ``level`` (``"warning"``, ``"action"`` or
 ``"info"``, in that order), ``topic`` and plain ``text``:
 
@@ -124,6 +100,25 @@ Each recommendation is a dict with ``level`` (``"warning"``, ``"action"`` or
    for rec in result.recommendations:
        if rec["level"] == "action":
            print(f'{rec["topic"]}: {rec["text"]}')
+
+Characterising a QAOA Program
+-----------------------------
+
+:meth:`QAOA.characterize <divi.qprog.algorithms.QAOA.characterize>` moves
+the program to ``recommended_layers_for_sampling`` (else
+``recommended_layers``) and starts ``run`` from the report's angles:
+
+.. skip: next
+
+.. code-block:: python
+
+   qaoa = QAOA(problem, backend=backend, optimizer=optimizer)
+   qaoa.characterize(QoroService(), reference_states=["01", "10"])
+   qaoa.run()
+
+:meth:`PartitioningProgramEnsemble.characterize
+<divi.qprog.ensembles.PartitioningProgramEnsemble.characterize>` does this for
+every partition.
 
 Configuring the Run
 -------------------

@@ -18,6 +18,7 @@ from divi.hamiltonians.trotterization import (
 )
 from divi.pipeline.stages import TrotterSpecStage, _trotter_spec_stage
 from divi.qprog.algorithms import QAOA
+from divi.qprog.algorithms import _qaoa as _qaoa_module
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.initial_states import SuperpositionState, ZerosState
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
@@ -36,7 +37,11 @@ from tests.qprog._program_contracts import (
     verify_correct_circuit_count,
     verify_load_state_rejects_missing_state_key,
 )
-from tests.qprog.algorithms._helpers import seed_best_probs
+from tests.qprog.algorithms._helpers import (
+    TWO_LAYER_REPORT,
+    make_characterization,
+    seed_best_probs,
+)
 from tests.qprog.problems._helpers import QUBO_MATRIX, make_bull_graph
 
 _INCOMMENSURATE_MESSAGE = exact_match(
@@ -859,6 +864,144 @@ class TestFinalComputationDecode:
             RuntimeError, match=r"not available yet.*sample_solution\(\)"
         ):
             _ = qaoa.solution_bitstring
+
+
+class TestCharacterize:
+    """``characterize`` adopts the report's depth and angles until trained."""
+
+    def _make_qaoa(self, backend, optimizer, problem=None, **kwargs):
+        return QAOA(
+            problem or MaxCutProblem(nx.path_graph(3)),
+            backend=backend,
+            optimizer=optimizer,
+            max_iterations=1,
+            **kwargs,
+        )
+
+    @pytest.mark.parametrize(
+        "report, layers, angles",
+        [
+            (TWO_LAYER_REPORT, 2, [0.1, 0.3, 0.2, 0.4]),
+            (
+                {
+                    "recommended_layers": 3,
+                    "curve": TWO_LAYER_REPORT["curve"],
+                },
+                3,
+                [0.1, 0.4, 0.2, 0.5, 0.3, 0.6],
+            ),
+        ],
+        ids=["sampling-recommendation", "energy-recommendation-fallback"],
+    )
+    def test_run_starts_from_the_recommended_depth_and_angles(
+        self, mocker, default_test_simulator, default_optimizer, report, layers, angles
+    ):
+        characterize = mocker.patch.object(
+            _qaoa_module,
+            "characterize_and_validate",
+            return_value=make_characterization(report),
+        )
+        qaoa = self._make_qaoa(default_test_simulator, default_optimizer)
+        optimize = mocker.spy(qaoa.optimizer, "optimize")
+
+        result = qaoa.characterize("service", ["010"])
+        qaoa.run(perform_final_computation=False)
+
+        assert characterize.call_args.args == (qaoa.problem, ["010"])
+        assert qaoa.characterization is result
+        assert qaoa.n_layers == layers
+        np.testing.assert_allclose(
+            optimize.call_args.kwargs["initial_params"][0], angles
+        )
+
+    @pytest.mark.parametrize(
+        "report",
+        [
+            {},
+            {
+                "recommended_layers": 2,
+                "curve": [{"layers": 2, "gammas": [], "betas": []}],
+            },
+        ],
+        ids=["no-depth", "no-angles"],
+    )
+    def test_a_report_without_depth_or_angles_raises(
+        self, mocker, default_test_simulator, default_optimizer, report
+    ):
+        mocker.patch.object(
+            _qaoa_module,
+            "characterize_and_validate",
+            return_value=make_characterization(report),
+        )
+        qaoa = self._make_qaoa(default_test_simulator, default_optimizer)
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "The characterisation report recommends no depth with angles."
+            ),
+        ):
+            qaoa.characterize("service", ["010"])
+
+        assert qaoa.characterization is None
+        assert qaoa.n_layers == 1
+
+    def test_refuses_a_mixer_other_than_x(
+        self, mocker, default_test_simulator, default_optimizer
+    ):
+        characterize = mocker.patch.object(_qaoa_module, "characterize_and_validate")
+        qaoa = self._make_qaoa(
+            default_test_simulator,
+            default_optimizer,
+            problem=MaxCliqueProblem(nx.path_graph(3)),
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Characterisation models the X mixer; this program uses another."
+            ),
+        ):
+            qaoa.characterize("service", ["010"])
+
+        characterize.assert_not_called()
+
+    def test_refuses_a_trained_program(
+        self, mocker, default_test_simulator, default_optimizer
+    ):
+        characterize = mocker.patch.object(_qaoa_module, "characterize_and_validate")
+        qaoa = self._make_qaoa(default_test_simulator, default_optimizer)
+        qaoa.run(perform_final_computation=False)
+
+        with pytest.raises(
+            RuntimeError,
+            match=exact_match("characterize() must run before the program is trained."),
+        ):
+            qaoa.characterize("service", ["010"])
+
+        characterize.assert_not_called()
+
+    def test_checkpoint_restores_the_characterisation_and_its_depth(
+        self, mocker, dummy_simulator, default_optimizer, tmp_path
+    ):
+        mocker.patch.object(
+            _qaoa_module,
+            "characterize_and_validate",
+            return_value=make_characterization(TWO_LAYER_REPORT),
+        )
+        source = self._make_qaoa(dummy_simulator, default_optimizer)
+        source.characterize("service", ["010"])
+        source.run(
+            perform_final_computation=False,
+            checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path),
+        )
+
+        target = QAOA.load_state(
+            tmp_path, backend=dummy_simulator, problem=MaxCutProblem(nx.path_graph(3))
+        )
+
+        assert target.characterization == source.characterization
+        assert target.n_layers == 2
 
 
 class TestSampleSolution:
