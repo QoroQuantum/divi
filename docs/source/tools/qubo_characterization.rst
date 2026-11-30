@@ -39,6 +39,10 @@ The helper creates a cloud job, waits for it to finish, and returns a
 
 Set ``QORO_API_KEY`` in the environment or a ``.env`` file first.
 
+``problem`` may also be any :class:`~divi.qprog.problems.QAOAProblem` with a
+diagonal cost, such as a :class:`~divi.qprog.problems.MaxCutProblem` or one of
+its partitions. Its reference states are bitstrings over its qubits, in order.
+
 ``reference_states`` is required and must contain at least one binary
 candidate with one bit per problem variable. The report covers them; they are
 not constraints, do not configure a warm start, and do not need to be proven

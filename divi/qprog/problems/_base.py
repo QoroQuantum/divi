@@ -207,6 +207,11 @@ class QAOAProblem(ABC):
         """
         return None
 
+    @property
+    def _scoring_hamiltonian(self) -> SparsePauliOp:
+        """The diagonal Hamiltonian that scores solutions."""
+        return self.cost_hamiltonian
+
     # ------------------------------------------------------------------
     # Decomposition hooks (override to enable partitioned workflows)
     # ------------------------------------------------------------------

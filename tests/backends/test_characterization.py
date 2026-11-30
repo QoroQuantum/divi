@@ -15,9 +15,11 @@ import io
 import json
 import logging
 import re
+import warnings
 from http import HTTPStatus
 
 import dimod
+import networkx as nx
 import numpy as np
 import pytest
 import requests
@@ -54,7 +56,7 @@ from divi.exceptions import (
     CharacterizationSubmitError,
     ExecutionCancelledError,
 )
-from divi.qprog.problems import BinaryOptimizationProblem
+from divi.qprog.problems import BinaryOptimizationProblem, MaxCutProblem
 from tests._helpers import exact_match
 from tests.backends._helpers import (
     http_response,
@@ -1255,17 +1257,55 @@ class TestQoroServiceCharacterize:
 class TestTopLevelCharacterize:
     """Tests for the divi.backends.characterize_and_validate convenience function."""
 
-    def test_characterize_with_ndarray(self, mocker, qoro_service_factory):
+    @pytest.mark.parametrize(
+        "problem, reference, qubo_terms",
+        [
+            (
+                BinaryOptimizationProblem(np.array([[-1.0, 2.0], [0.0, -1.0]])),
+                "01",
+                {(0,): -1.0, (1,): -1.0, (0, 1): 2.0},
+            ),
+            # Unsorted labels; weights that drift in floating point.
+            (
+                MaxCutProblem(
+                    nx.Graph(
+                        [
+                            ("v9", "v0", {"weight": 0.1}),
+                            ("v0", "v2", {"weight": 0.2}),
+                            ("v9", "v2", {"weight": 0.3}),
+                        ]
+                    )
+                ),
+                "101",
+                {
+                    (0,): -0.4,
+                    (1,): -0.3,
+                    (2,): -0.5,
+                    (0, 1): 0.2,
+                    (1, 2): 0.4,
+                    (0, 2): 0.6,
+                },
+            ),
+        ],
+        ids=["binary-problem", "maxcut-problem"],
+    )
+    def test_characterize_submits_the_problem_qubo(
+        self, mocker, qoro_service_factory, problem, reference, qubo_terms
+    ):
         service = qoro_service_factory()
-        _mock_characterization_requests(mocker, service, "top-123")
+        mock_req = _mock_characterization_requests(mocker, service, "top-123")
 
-        problem = BinaryOptimizationProblem(np.array([[-1.0, 2.0], [0.0, -1.0]]))
-        result = characterize_and_validate(
-            problem, reference_states=["01", "10"], service=service
-        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = characterize_and_validate(
+                problem, reference_states=[reference], service=service
+            )
 
         assert isinstance(result, CharacterizationResult)
         assert result.summary == REPORT["summary"]
+        submitted = mock_req.call_args_list[1].kwargs["json"]["qubo"]
+        expected = _serialize_qubo_for_wire(BinaryOptimizationProblem(qubo_terms))
+        assert submitted == pytest.approx(expected, abs=1e-12)
 
     @pytest.mark.parametrize("kwargs, match", _INVALID_OPTIONS)
     def test_invalid_options_rejected(self, kwargs, match):

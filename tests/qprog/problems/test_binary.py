@@ -2,7 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import itertools
+
 import dimod
+import networkx as nx
 import numpy as np
 import pytest
 import scipy.sparse as sps
@@ -11,6 +14,7 @@ hybrid = pytest.importorskip("hybrid")
 
 from hybrid.exceptions import EndOfStream
 from qiskit.circuit.library import RYGate, RZGate
+from qiskit.quantum_info import SparsePauliOp
 
 import divi.qprog.problems._binary as binary_module
 from divi.backends import CircuitRunner
@@ -40,6 +44,9 @@ from divi.qprog.problems import (
     BinaryOptimizationProblem,
     CommunityDecomposer,
     GraphPartitioningConfig,
+    MaxCliqueProblem,
+    MaxCutProblem,
+    QAOAProblem,
     QUBOPartitioningConfig,
 )
 from divi.qprog.problems._binary import _merge_substates, _sanitize_problem_input
@@ -58,6 +65,26 @@ from tests.qprog.problems._helpers import (
     make_zero_offset_bqm,
     seed_zero_one_best_probs,
 )
+
+
+class _OffDiagonalProblem(QAOAProblem):
+    """A problem whose cost Hamiltonian has an ``X`` term."""
+
+    @property
+    def cost_hamiltonian(self) -> SparsePauliOp:
+        return SparsePauliOp.from_list([("ZI", 1.0), ("IX", 0.5)])
+
+    @property
+    def decode_fn(self):
+        return str
+
+
+class _ConstantOffsetProblem(_OffDiagonalProblem):
+    """A one-qubit problem whose ``Z`` term sits beside a huge constant."""
+
+    @property
+    def cost_hamiltonian(self) -> SparsePauliOp:
+        return SparsePauliOp.from_list([("I", 1e13), ("Z", 1.0)])
 
 
 @pytest.fixture
@@ -148,6 +175,62 @@ class TestBinaryOptimizationProblem:
             match=r"BinaryQuadraticModel must have vartype='BINARY', got Vartype\.SPIN",
         ):
             BinaryOptimizationProblem(bqm)
+
+    @pytest.mark.parametrize(
+        "problem",
+        [
+            MaxCutProblem(
+                nx.Graph(
+                    [
+                        ("v9", "v0", {"weight": 0.1}),
+                        ("v0", "v2", {"weight": 0.2}),
+                        ("v9", "v2", {"weight": 0.3}),
+                        ("v2", "v5", {"weight": 1.7}),
+                    ]
+                )
+            ),
+            # Weights 12 orders apart: the light edge must survive.
+            MaxCutProblem(
+                nx.Graph(
+                    [
+                        (0, 1, {"weight": 6e6}),
+                        (1, 2, {"weight": 6e-6}),
+                        (2, 3, {"weight": 1.0}),
+                    ]
+                )
+            ),
+            # Its cost omits the penalties; its scoring Hamiltonian keeps them.
+            MaxCliqueProblem(nx.path_graph(4), use_constrained_mixer=True),
+        ],
+        ids=["maxcut", "maxcut-mixed-weights", "constrained-max-clique"],
+    )
+    def test_from_problem_scores_every_bitstring_like_the_problem(self, problem):
+        converted = BinaryOptimizationProblem.from_problem(problem)
+
+        for bits in itertools.product((0, 1), repeat=4):
+            assert converted.compute_energy("".join(map(str, bits))) == pytest.approx(
+                problem.evaluate_global_solution(bits), rel=0, abs=1e-7
+            )
+
+    def test_from_problem_keeps_terms_beside_a_large_constant(self):
+        converted = BinaryOptimizationProblem.from_problem(_ConstantOffsetProblem())
+
+        assert converted.compute_energy("0") - converted.compute_energy("1") == 2.0
+
+    def test_from_problem_returns_a_binary_problem_unchanged(self):
+        problem = BinaryOptimizationProblem({(0,): -1.0}, penalty={(0, 1): 0.5})
+
+        assert BinaryOptimizationProblem.from_problem(problem) is problem
+
+    def test_from_problem_rejects_an_off_diagonal_hamiltonian(self):
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Only a diagonal Hamiltonian converts to a binary problem; got the "
+                "term 'IX'."
+            ),
+        ):
+            BinaryOptimizationProblem.from_problem(_OffDiagonalProblem())
 
 
 class TestLazyIsingInit:

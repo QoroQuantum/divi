@@ -32,6 +32,7 @@ from divi.hamiltonians._polynomial import (
     _binary_polynomial_gradient,
     _evaluate_binary_polynomial,
 )
+from divi.hamiltonians._term_ops import _require_qiskit_num_qubits
 
 from ._base import QAOAProblem, place_by_coupling
 from ._constraints import (
@@ -566,6 +567,40 @@ class BinaryOptimizationProblem(QAOAProblem):
         the combined penalised objective.
         """
         return self._raw_problem
+
+    @classmethod
+    def from_problem(cls, problem: QAOAProblem) -> "BinaryOptimizationProblem":
+        """``problem`` as a binary problem over its qubits, built from its diagonal
+        scoring Hamiltonian unless it already is one.
+
+        Raises:
+            ValueError: If that Hamiltonian is not diagonal.
+        """
+        if isinstance(problem, cls):
+            return problem
+        hamiltonian = problem._scoring_hamiltonian.simplify(atol=0)
+        off_diagonal = np.flatnonzero(hamiltonian.paulis.x.any(axis=1))
+        if off_diagonal.size:
+            raise ValueError(
+                "Only a diagonal Hamiltonian converts to a binary problem; got "
+                f"the term {hamiltonian.paulis.to_labels()[int(off_diagonal[0])]!r}."
+            )
+        # Z_q = 1 - 2 x_q, whereas dimod's spin is 2 x_q - 1.
+        spin: dict[frozenset[int], float] = {}
+        for z, coeff in zip(hamiltonian.paulis.z, hamiltonian.coeffs.real):
+            term = frozenset(np.flatnonzero(z).tolist())
+            spin[term] = spin.get(term, 0.0) + (-1) ** len(term) * float(coeff)
+        binary = dimod.BinaryPolynomial(spin, dimod.SPIN).to_binary()
+        terms: dict[tuple[Hashable, ...], float] = {
+            (qubit,): 0.0
+            for qubit in range(_require_qiskit_num_qubits(hamiltonian.num_qubits))
+        }
+        terms.update(
+            (tuple(sorted(term)), float(bias))
+            for term, bias in binary.items()
+            if bias != 0.0
+        )
+        return cls(terms)
 
     def decompose(self) -> dict[Hashable, QAOAProblem]:
         """Partition the problem using the configured ``hybrid`` decomposer.

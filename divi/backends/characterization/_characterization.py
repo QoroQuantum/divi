@@ -11,7 +11,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from numbers import Integral
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import numpy as np
 import requests
@@ -36,9 +36,7 @@ from divi.exceptions import (
     CharacterizationFailedError,
     ExecutionCancelledError,
 )
-
-if TYPE_CHECKING:
-    from divi.qprog.problems import BinaryOptimizationProblem
+from divi.qprog.problems import BinaryOptimizationProblem, QAOAProblem
 
 logger = logging.getLogger(__name__)
 
@@ -587,7 +585,6 @@ class CharacterizationResult:
                 table.add_row(
                     " ".join([str(layers), *markers]),
                     _number(e.get("gap_closed"), ".1%"),
-                    # Significant figures, as the advice quotes it: four decimals print 5.85e-6 as 0.0000.
                     _number(e.get("p_ground"), ".3g"),
                     _number(e.get("shots_for_confidence"), ","),
                     escape(e.get("method_label") or "—"),
@@ -857,7 +854,7 @@ def _validate_reference_states(
 
 
 def characterize_and_validate(
-    problem: "BinaryOptimizationProblem",
+    problem: QAOAProblem,
     reference_states: Sequence[str],
     *,
     service: QoroService,
@@ -873,9 +870,9 @@ def characterize_and_validate(
     gains a ``penalty`` section.
 
     Args:
-        problem: A :class:`~divi.qprog.problems.BinaryOptimizationProblem`.
-            Wrap raw inputs (ndarray, sparse, BQM, HUBO dict, etc.) in this
-            class before calling.
+        problem: A :class:`~divi.qprog.problems.QAOAProblem` with a diagonal
+            cost, such as a :class:`~divi.qprog.problems.BinaryOptimizationProblem`
+            wrapping a raw QUBO/HUBO.
         reference_states: One or more candidate solution bitstrings the report
             covers. They are not constraints or a warm start and do not have
             to be proven optima. Each value must be binary and match the
@@ -889,8 +886,9 @@ def characterize_and_validate(
         rendered HTML report.
 
     Raises:
-        ValueError: If reference states are empty, non-binary, or the wrong
-            width, or if ``options.n_qubits`` is too small for the problem.
+        ValueError: If ``problem``'s cost is not diagonal, if reference states
+            are empty, non-binary, or the wrong width, or if
+            ``options.n_qubits`` is too small for the problem.
         requests.exceptions.HTTPError: On definite API rejections.
         ~divi.exceptions.CharacterizationSubmitError: If a job was created but
             submission, status polling (including exhausting the service's
@@ -924,6 +922,7 @@ def characterize_and_validate(
     .. note::
         Credit cost scales with QUBO size.
     """
+    problem = BinaryOptimizationProblem.from_problem(problem)
     options = options or CharacterizationOptions()
     reference_states = list(reference_states)
     _validate_reference_states(problem, reference_states, options.n_qubits)
