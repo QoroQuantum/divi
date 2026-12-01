@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from scipy.optimize import OptimizeResult
 
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
-from divi.qprog.checkpointing.read import load_and_validate_pydantic_model
+from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
 from ._base import Optimizer
@@ -386,15 +386,12 @@ class MonteCarloOptimizer(Optimizer):
             MonteCarloOptimizer: A new optimizer instance with restored state.
 
         Raises:
-            FileNotFoundError: If the checkpoint file does not exist.
+            CheckpointNotFoundError: If the checkpoint file does not exist.
+            CheckpointCorruptedError: If the checkpoint file is invalid.
         """
-        checkpoint_path = Path(checkpoint_dir)
-        state_file = checkpoint_path / OPTIMIZER_STATE_FILE
-
-        state = load_and_validate_pydantic_model(
-            state_file,
+        state = load_checkpoint_model(
+            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
             MonteCarloState,
-            required_fields=["population_size", "curr_iteration", "rng_state_b64"],
             error_context="Monte Carlo optimizer",
         )
 

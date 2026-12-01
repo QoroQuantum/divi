@@ -20,9 +20,9 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
-from divi.qprog.checkpointing import CheckpointConfig, CheckpointNotFoundError
+from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
-from divi.qprog.checkpointing.read import find_latest_checkpoint_subdir
+from divi.qprog.checkpointing.read import get_latest_checkpoint
 from divi.qprog.checkpointing.write import write_program_completion
 from divi.qprog.problems import BinaryOptimizationProblem
 from divi.reporting._events import ProgressEvent, TerminalStatus
@@ -280,13 +280,11 @@ class ProgressivePCE(PCE):
                 for path in main_dir.iterdir()
                 if (step := _step_of(path)) is not None
             }
-            for step_dir in sorted(steps, key=steps.__getitem__, reverse=True):
-                try:
-                    find_latest_checkpoint_subdir(step_dir)
-                except CheckpointNotFoundError:
-                    continue
-                main_dir = step_dir
-                break
+            step_dirs = sorted(steps, key=steps.__getitem__, reverse=True)
+            main_dir = next(
+                (d for d in step_dirs if get_latest_checkpoint(d) is not None),
+                main_dir,
+            )
         return super()._resolve_checkpoint_path(main_dir, subdirectory)
 
     @staticmethod

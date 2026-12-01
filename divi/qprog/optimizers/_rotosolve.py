@@ -4,18 +4,19 @@
 
 """Sequential minimisation along one parameter at a time."""
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self, cast
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BaseModel, ConfigDict
 from scipy.optimize import OptimizeResult
 
 from divi.pipeline import ContractViolation
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
+from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
 from ._base import Optimizer
@@ -60,6 +61,19 @@ def _require_known_frequencies(
             "optimizer or SPSA."
         )
     return cast(tuple[tuple[float, int], ...], space.frequencies)
+
+
+class RotosolveState(BaseModel):
+    """Rotosolve optimizer state as saved in a checkpoint."""
+
+    model_config = ConfigDict(ser_json_inf_nan="constants")
+
+    shuffle: bool
+    x: list[float]
+    fun: float
+    best_x: list[float]
+    best_fun: float
+    nit: int
 
 
 class RotosolveOptimizer(Optimizer):
@@ -218,30 +232,32 @@ class RotosolveOptimizer(Optimizer):
             )
         checkpoint_path = Path(checkpoint_dir)
         checkpoint_path.mkdir(parents=True, exist_ok=True)
-        state = {
-            "shuffle": self.shuffle,
-            "x": self._x.tolist(),
-            "fun": self._fun,
-            "best_x": self._best_x.tolist(),
-            "best_fun": self._best_fun,
-            "nit": self._nit,
-        }
+        state = RotosolveState(
+            shuffle=self.shuffle,
+            x=self._x.tolist(),
+            fun=self._fun,
+            best_x=self._best_x.tolist(),
+            best_fun=self._best_fun,
+            nit=self._nit,
+        )
         atomic_write(
-            checkpoint_path / OPTIMIZER_STATE_FILE, json.dumps(state, indent=2)
+            checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json(indent=2)
         )
 
     @classmethod
     def load_state(cls, checkpoint_dir: Path | str) -> Self:
         """Restore a Rotosolve optimizer from a checkpoint directory."""
-        with open(Path(checkpoint_dir) / OPTIMIZER_STATE_FILE) as file:
-            state = json.load(file)
-
-        optimizer = cls(shuffle=state["shuffle"])
-        optimizer._x = np.asarray(state["x"], dtype=np.float64)
-        optimizer._fun = float(state["fun"])
-        optimizer._best_x = np.asarray(state["best_x"], dtype=np.float64)
-        optimizer._best_fun = float(state["best_fun"])
-        optimizer._nit = int(state["nit"])
+        state = load_checkpoint_model(
+            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
+            RotosolveState,
+            error_context="Rotosolve optimizer",
+        )
+        optimizer = cls(shuffle=state.shuffle)
+        optimizer._x = np.asarray(state.x, dtype=np.float64)
+        optimizer._fun = state.fun
+        optimizer._best_x = np.asarray(state.best_x, dtype=np.float64)
+        optimizer._best_fun = state.best_fun
+        optimizer._nit = state.nit
         return optimizer
 
     def reset(self) -> None:

@@ -10,15 +10,14 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from divi.qprog.checkpointing import CheckpointNotFoundError
 from divi.qprog.ensembles._checkpoint import (
     ROUND_COMPLETION_FILE,
     ROUND_START_FILE,
     ProgramRoundRecord,
     RoundCheckpoint,
     _encode_program_id,
+    _find_ensemble_checkpoint,
     _program_checkpoint_path,
-    _resolve_ensemble_checkpoint,
     _round_dir,
 )
 
@@ -201,7 +200,7 @@ class TestRoundResolution:
         _write_json(round_dir / ROUND_START_FILE, _interrupted_payload(2))
         _write_json(round_dir / ROUND_COMPLETION_FILE, _completed_payload(2))
 
-        checkpoint = _resolve_ensemble_checkpoint(tmp_path)
+        checkpoint = _find_ensemble_checkpoint(tmp_path)
 
         assert checkpoint.round_index == 2
         assert checkpoint.kind == "round_completion"
@@ -216,7 +215,7 @@ class TestRoundResolution:
             _interrupted_payload(2),
         )
 
-        checkpoint = _resolve_ensemble_checkpoint(tmp_path)
+        checkpoint = _find_ensemble_checkpoint(tmp_path)
 
         assert checkpoint.round_index == 2
         assert checkpoint.kind == "round_start"
@@ -230,7 +229,7 @@ class TestRoundResolution:
         invalid.parent.mkdir(parents=True)
         invalid.write_text("not-json")
 
-        resolved = _resolve_ensemble_checkpoint(tmp_path)
+        resolved = _find_ensemble_checkpoint(tmp_path)
 
         assert resolved.round_index == 1
         assert resolved.kind == "round_completion"
@@ -241,7 +240,7 @@ class TestRoundResolution:
             _completed_payload(3),
         )
 
-        resolved = _resolve_ensemble_checkpoint(tmp_path, "round_003")
+        resolved = _find_ensemble_checkpoint(tmp_path, "round_003")
 
         assert resolved.round_index == 3
 
@@ -251,7 +250,7 @@ class TestRoundResolution:
             _completed_payload(1),
         )
 
-        resolved = _resolve_ensemble_checkpoint(tmp_path)
+        resolved = _find_ensemble_checkpoint(tmp_path)
 
         assert resolved.kind == "round_completion"
 
@@ -267,17 +266,15 @@ class TestRoundResolution:
             _completed_payload(1),
         )
 
-        resolved = _resolve_ensemble_checkpoint(tmp_path)
+        resolved = _find_ensemble_checkpoint(tmp_path)
 
         assert resolved.round_index == 1
 
-    def test_no_valid_round_raises(self, tmp_path):
-        with pytest.raises(CheckpointNotFoundError, match="ensemble checkpoint"):
-            _resolve_ensemble_checkpoint(tmp_path)
+    def test_no_valid_round_finds_nothing(self, tmp_path):
+        assert _find_ensemble_checkpoint(tmp_path) is None
 
-    def test_missing_root_raises(self, tmp_path):
-        with pytest.raises(CheckpointNotFoundError, match="ensemble checkpoint"):
-            _resolve_ensemble_checkpoint(tmp_path / "missing")
+    def test_missing_root_finds_nothing(self, tmp_path):
+        assert _find_ensemble_checkpoint(tmp_path / "missing") is None
 
     def test_orders_rounds_by_number(self, tmp_path):
         for round_index in (999, 1000):
@@ -286,7 +283,7 @@ class TestRoundResolution:
                 _completed_payload(round_index),
             )
 
-        assert _resolve_ensemble_checkpoint(tmp_path).round_index == 1000
+        assert _find_ensemble_checkpoint(tmp_path).round_index == 1000
 
     def test_ignores_entries_without_a_round_name(self, tmp_path):
         _write_json(
@@ -295,31 +292,18 @@ class TestRoundResolution:
         (tmp_path / "other").mkdir()
         (tmp_path / "round_005").write_text("a file, not a round")
 
-        assert _resolve_ensemble_checkpoint(tmp_path).round_index == 1
+        assert _find_ensemble_checkpoint(tmp_path).round_index == 1
 
-    def test_error_lists_only_round_directories(self, tmp_path):
-        invalid = _round_dir(tmp_path, 3) / ROUND_START_FILE
-        invalid.parent.mkdir()
-        invalid.write_text("not-json")
+    def test_explicit_subdirectory_without_a_round_name_finds_nothing(self, tmp_path):
         (tmp_path / "other").mkdir()
-        (tmp_path / "round_002").write_text("a file, not a round")
-
-        with pytest.raises(CheckpointNotFoundError) as exc_info:
-            _resolve_ensemble_checkpoint(tmp_path)
-
-        assert exc_info.value.available_directories == ["round_003"]
-
-    def test_explicit_subdirectory_without_a_round_name_raises(self, tmp_path):
-        (tmp_path / "other").mkdir()
-        with pytest.raises(CheckpointNotFoundError, match="ensemble checkpoint"):
-            _resolve_ensemble_checkpoint(tmp_path, "other")
+        assert _find_ensemble_checkpoint(tmp_path, "other") is None
 
     def test_corrupt_completion_falls_back_to_round_start(self, tmp_path):
         round_dir = _round_dir(tmp_path, 2)
         _write_json(round_dir / ROUND_START_FILE, _interrupted_payload(2))
         (round_dir / ROUND_COMPLETION_FILE).write_text("not-json")
 
-        resolved = _resolve_ensemble_checkpoint(tmp_path)
+        resolved = _find_ensemble_checkpoint(tmp_path)
 
         assert (resolved.round_index, resolved.kind) == (2, "round_start")
 
@@ -334,7 +318,7 @@ def _resolved_round_for_state(tmp_path, ensemble_state):
     payload["ensemble_state"] = ensemble_state
     _write_json(round_dir / ROUND_COMPLETION_FILE, payload)
     _write_json(_round_dir(tmp_path, 1) / ROUND_COMPLETION_FILE, _completed_payload(1))
-    return _resolve_ensemble_checkpoint(tmp_path).round_index
+    return _find_ensemble_checkpoint(tmp_path).round_index
 
 
 @pytest.mark.parametrize(

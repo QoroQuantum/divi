@@ -27,7 +27,7 @@ from scipy.optimize import OptimizeResult
 
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
-from divi.qprog.checkpointing.read import load_and_validate_pydantic_model
+from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
 from ._base import Optimizer
@@ -398,15 +398,12 @@ class PymooOptimizer(Optimizer):
             PymooOptimizer: A new optimizer instance with restored state.
 
         Raises:
-            FileNotFoundError: If the checkpoint file does not exist.
+            CheckpointNotFoundError: If the checkpoint file does not exist.
+            CheckpointCorruptedError: If the checkpoint file is invalid.
         """
-        checkpoint_path = Path(checkpoint_dir)
-        state_file = checkpoint_path / OPTIMIZER_STATE_FILE
-
-        state = load_and_validate_pydantic_model(
-            state_file,
+        state = load_checkpoint_model(
+            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
             PymooState,
-            required_fields=["method_value", "algorithm_obj_b64"],
             error_context="Pymoo optimizer",
         )
 

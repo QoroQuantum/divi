@@ -697,20 +697,17 @@ def test_checkpoint_predating_best_ever_tracking_seeds_it_from_the_last_evaluati
 
 
 @pytest.mark.parametrize(
-    ("state", "message_prefix"),
+    "state",
     [
-        (
-            {"population_size": 4, "curr_iteration": 0},
-            "Checkpoint file is missing required fields: ",
-        ),
-        (
-            {"population_size": "four", "curr_iteration": 0, "rng_state_b64": ""},
-            "Failed to validate Monte Carlo optimizer checkpoint state: ",
-        ),
+        {"population_size": 4, "curr_iteration": 0},
+        {"population_size": "four", "curr_iteration": 0, "rng_state_b64": ""},
     ],
     ids=["missing-field", "invalid-field"],
 )
-def test_load_state_rejects_a_corrupted_checkpoint(tmp_path, state, message_prefix):
+def test_load_state_rejects_a_corrupted_checkpoint(tmp_path, state):
     verify_load_state_rejects_corrupted_state(
-        MonteCarloOptimizer.load_state, tmp_path, state, message_prefix
+        MonteCarloOptimizer.load_state,
+        tmp_path,
+        state,
+        "Failed to validate Monte Carlo optimizer checkpoint state: ",
     )

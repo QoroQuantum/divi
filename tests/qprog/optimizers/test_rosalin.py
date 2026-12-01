@@ -24,6 +24,7 @@ from divi.qprog.optimizers._rosalin import (
 from divi.qprog.problems import HamiltonianProblem
 from tests._helpers import exact_match
 from tests.qprog.optimizers._checkpointing_contracts import (
+    verify_load_state_rejects_corrupted_state,
     verify_save_creates_directory_if_needed,
 )
 from tests.qprog.optimizers._helpers import small_vqe
@@ -691,6 +692,15 @@ def test_rosalin_rejects_checkpoint_before_first_iteration(tmp_path):
         ),
     ):
         optimizer.save_state(tmp_path)
+
+
+def test_rosalin_load_state_rejects_a_corrupted_checkpoint(tmp_path):
+    verify_load_state_rejects_corrupted_state(
+        RosalinOptimizer.load_state,
+        tmp_path,
+        {"theta": [0.0]},
+        "Failed to validate ROSALIN optimizer checkpoint state: ",
+    )
 
 
 def test_rosalin_vqe_checkpoint_loads_and_resumes(

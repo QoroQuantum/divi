@@ -20,7 +20,7 @@ import pytest
 
 import divi.qprog.ensembles._base as ensemble_module
 from divi.qprog._program_checkpoint import ProgramCheckpoint
-from divi.qprog.checkpointing import CheckpointConfig
+from divi.qprog.checkpointing import CheckpointConfig, CheckpointNotFoundError
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.ensembles import (
     BatchConfig,
@@ -668,6 +668,28 @@ class TestEnsembleCheckpointing:
 
         with pytest.raises(ValueError, match="earlier completed round"):
             lifecycle_ensemble(n_rounds=2).restore_state(tmp_path)
+
+    @pytest.mark.parametrize(
+        "subdirectory, listed",
+        [(None, ["round_003"]), ("other", ["other"])],
+        ids=["latest", "explicit"],
+    )
+    def test_restore_without_a_valid_round_lists_the_round_directories(
+        self, lifecycle_ensemble, tmp_path, subdirectory, listed
+    ):
+        invalid = tmp_path / "round_003" / "round_start.json"
+        invalid.parent.mkdir()
+        invalid.write_text("not-json")
+        (tmp_path / "other").mkdir()
+        (tmp_path / "round_002").write_text("a file, not a round")
+
+        with pytest.raises(
+            CheckpointNotFoundError, match="No valid ensemble checkpoint"
+        ) as exc_info:
+            lifecycle_ensemble(n_rounds=1).restore_state(tmp_path, subdirectory)
+
+        assert exc_info.value.main_dir == tmp_path
+        assert exc_info.value.available_directories == listed
 
     def test_restore_rejects_pre_materialized_programs(
         self, lifecycle_ensemble, tmp_path

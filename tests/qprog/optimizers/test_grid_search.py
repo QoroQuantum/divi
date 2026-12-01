@@ -12,6 +12,9 @@ from divi.qprog.optimizers import (
     GridSearchOptimizer,
 )
 from tests._helpers import exact_match
+from tests.qprog.optimizers._checkpointing_contracts import (
+    verify_load_state_rejects_corrupted_state,
+)
 from tests.qprog.optimizers._helpers import (
     sphere_cost_fn_population,
 )
@@ -211,6 +214,14 @@ class TestGridSearchOptimizer:
         assert loaded._best_params is None
         assert loaded._best_loss is None
         assert loaded._all_losses is None
+
+    def test_load_state_rejects_a_corrupted_checkpoint(self, tmp_path):
+        verify_load_state_rejects_corrupted_state(
+            GridSearchOptimizer.load_state,
+            tmp_path,
+            {"param_grid": [[0.0]]},
+            "Failed to validate Grid search optimizer checkpoint state: ",
+        )
 
     def test_save_state_creates_missing_directories(self, tmp_path):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=3)

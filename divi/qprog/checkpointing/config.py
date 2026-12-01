@@ -18,31 +18,31 @@ class CheckpointConfig:
         checkpoint_dir: Directory path for saving checkpoints.
             - If None: No checkpointing.
             - If a path (``Path`` or ``str``): Uses that directory.
-        checkpoint_interval: Save checkpoint every N iterations (N ≥ 1).
-            If None, saves every iteration (if checkpoint_dir is set).
+        checkpoint_interval: Save a checkpoint every N iterations (N ≥ 1).
+            Defaults to 1, every iteration.
 
     Raises:
         ValueError: If ``checkpoint_interval`` is below 1.
     """
 
     checkpoint_dir: Path | None = None
-    checkpoint_interval: int | None = None
+    checkpoint_interval: int = 1
 
     def __post_init__(self) -> None:
         if self.checkpoint_dir is not None:
             object.__setattr__(self, "checkpoint_dir", Path(self.checkpoint_dir))
-        if self.checkpoint_interval is not None and self.checkpoint_interval < 1:
+        if self.checkpoint_interval < 1:
             raise ValueError(
                 f"checkpoint_interval must be positive; got {self.checkpoint_interval}."
             )
 
     @classmethod
-    def with_timestamped_dir(cls, checkpoint_interval: int | None = None) -> Self:
+    def with_timestamped_dir(cls, checkpoint_interval: int = 1) -> Self:
         """Create CheckpointConfig with auto-generated directory name.
 
         Args:
-            checkpoint_interval (int | None): Save checkpoint every N iterations.
-                If None, saves every iteration (default).
+            checkpoint_interval (int): Save a checkpoint every N iterations.
+                Defaults to 1, every iteration.
 
         Returns:
             CheckpointConfig: A new CheckpointConfig with auto-generated directory.
@@ -54,18 +54,8 @@ class CheckpointConfig:
         )
 
     def _should_checkpoint(self, iteration: int) -> bool:
-        """Determine if a checkpoint should be saved at the given iteration.
-
-        Args:
-            iteration (int): Current iteration number.
-
-        Returns:
-            bool: True if checkpointing is enabled and should occur at this iteration.
-        """
-        if self.checkpoint_dir is None:
-            return False
-
-        if self.checkpoint_interval is None:
-            return True
-
-        return iteration % self.checkpoint_interval == 0
+        """Whether checkpointing is enabled and due at ``iteration``."""
+        return (
+            self.checkpoint_dir is not None
+            and iteration % self.checkpoint_interval == 0
+        )

@@ -16,6 +16,7 @@ from divi.qprog.problems import HamiltonianProblem, MolecularProblem
 from tests._helpers import H2_ATOM, exact_match, run_mean_field
 from tests.qprog.algorithms._helpers import needs_qiskit_nature
 from tests.qprog.optimizers._checkpointing_contracts import (
+    verify_load_state_rejects_corrupted_state,
     verify_save_creates_directory_if_needed,
 )
 from tests.qprog.optimizers._helpers import periodic_cost_fn_batch_aware, small_vqe
@@ -365,6 +366,15 @@ def test_save_state_creates_missing_directories(tmp_path):
         _compute_coupled_cost,
         np.random.default_rng(0),
         tmp_path,
+    )
+
+
+def test_load_state_rejects_a_corrupted_checkpoint(tmp_path):
+    verify_load_state_rejects_corrupted_state(
+        RotosolveOptimizer.load_state,
+        tmp_path,
+        {"shuffle": False},
+        "Failed to validate Rotosolve optimizer checkpoint state: ",
     )
 
 

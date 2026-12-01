@@ -38,19 +38,17 @@ from divi.qprog.checkpointing import (
     CheckpointNotFoundError,
 )
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
-from divi.qprog.checkpointing.write import (
-    atomic_write,
-    ensure_checkpoint_dir,
-    write_program_completion,
-)
+from divi.qprog.checkpointing.write import atomic_write, write_program_completion
 from divi.qprog.ensembles._checkpoint import (
     ROUND_COMPLETION_FILE,
     ROUND_START_FILE,
     ProgramRoundRecord,
     RoundCheckpoint,
     _encode_program_id,
+    _find_ensemble_checkpoint,
+    _list_round_candidates,
+    _load_round,
     _program_checkpoint_path,
-    _resolve_ensemble_checkpoint,
     _round_dir,
 )
 from divi.qprog.mixins import SolutionSamplingMixin
@@ -1116,16 +1114,15 @@ class ProgramEnsemble(ABC):
             state = self._workflow_state
             self._resumed_from_checkpoint = False
         else:
-            if checkpoint_config.checkpoint_dir is not None:
-                try:
-                    _resolve_ensemble_checkpoint(checkpoint_config.checkpoint_dir)
-                except CheckpointNotFoundError:
-                    pass
-                else:
-                    raise RuntimeError(
-                        "Checkpoint directory already contains an ensemble "
-                        "checkpoint. Restore it or use a fresh directory."
-                    )
+            if (
+                checkpoint_config.checkpoint_dir is not None
+                and _find_ensemble_checkpoint(checkpoint_config.checkpoint_dir)
+                is not None
+            ):
+                raise RuntimeError(
+                    "Checkpoint directory already contains an ensemble "
+                    "checkpoint. Restore it or use a fresh directory."
+                )
             self._reset_workflow_state()
             state = self.initial_state()
             self._workflow_state = state
@@ -1277,8 +1274,7 @@ class ProgramEnsemble(ABC):
         self, state: Any, checkpoint_root: Path
     ) -> tuple[Path, dict[str, Any]]:
         """Snapshot round input before program construction consumes RNG state."""
-        root = ensure_checkpoint_dir(checkpoint_root)
-        round_path = _round_dir(root, self._round_index)
+        round_path = _round_dir(checkpoint_root, self._round_index)
         round_path.mkdir(parents=True, exist_ok=True)
         ensemble_state_payload = self._save_workflow_checkpoint_state(
             state, round_path, "input_state"
@@ -1297,8 +1293,7 @@ class ProgramEnsemble(ABC):
         state: Any,
         history: Sequence[RoundRecord],
     ) -> Path:
-        root = ensure_checkpoint_dir(checkpoint_root)
-        round_path = _round_dir(root, self._round_index)
+        round_path = _round_dir(checkpoint_root, self._round_index)
         round_path.mkdir(parents=True, exist_ok=True)
         ensemble_state_payload = self._save_workflow_checkpoint_state(
             state, round_path, "output_state"
@@ -1351,7 +1346,15 @@ class ProgramEnsemble(ABC):
             raise RuntimeError(
                 "Cannot restore onto an ensemble with pre-materialized programs."
             )
-        checkpoint = _resolve_ensemble_checkpoint(checkpoint_dir, subdirectory)
+        checkpoint = _find_ensemble_checkpoint(checkpoint_dir, subdirectory)
+        if checkpoint is None:
+            main_dir = Path(checkpoint_dir)
+            candidates = _list_round_candidates(main_dir, subdirectory)
+            raise CheckpointNotFoundError(
+                f"No valid ensemble checkpoint found in {main_dir}.",
+                main_dir=main_dir,
+                available_directories=[path.name for path in candidates],
+            )
         round_path = _round_dir(Path(checkpoint_dir), checkpoint.round_index)
         expected_type = type(self).__name__
         if checkpoint.ensemble_type != expected_type:
@@ -1371,14 +1374,13 @@ class ProgramEnsemble(ABC):
             total_circuit_count = 0
             total_run_time = 0.0
             for candidate_index in range(interrupted_checkpoint.round_index - 1, 0, -1):
-                try:
-                    completed_checkpoint = _resolve_ensemble_checkpoint(
-                        checkpoint_dir,
-                        _round_dir(Path(checkpoint_dir), candidate_index).name,
-                    )
-                except CheckpointNotFoundError:
-                    continue
-                if completed_checkpoint.kind == "round_completion":
+                completed_checkpoint = _load_round(
+                    _round_dir(Path(checkpoint_dir), candidate_index)
+                )
+                if (
+                    completed_checkpoint is not None
+                    and completed_checkpoint.kind == "round_completion"
+                ):
                     if completed_checkpoint.ensemble_type != expected_type:
                         raise ValueError(
                             "Checkpoint history contains an earlier completed round "

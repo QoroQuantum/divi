@@ -22,7 +22,6 @@ import pennylane as qp
 from divi.qprog.algorithms import VQE, HartreeFockAnsatz
 from divi.qprog.checkpointing import (
     CheckpointConfig,
-    get_checkpoint_info,
     get_latest_checkpoint,
     list_checkpoints,
 )
@@ -74,15 +73,15 @@ if __name__ == "__main__":
                 f"  Iteration {cp.iteration}: {cp.path.name} ({cp.size_bytes / 1024:.2f} KB)"
             )
 
-        # Get latest checkpoint info
-        latest = get_latest_checkpoint(checkpoint_dir)
-        if latest:
-            info = get_checkpoint_info(latest)
-            print("\nLatest checkpoint details:")
-            print(f"  Iteration: {info.iteration}")
-            print(f"  Path: {info.path.name}")
-            print(f"  Size: {info.size_bytes / 1024:.2f} KB")
-            print(f"  Valid: {info.is_valid}")
+        # Get latest checkpoint details
+        latest = checkpoints[-1]
+        print("\nLatest checkpoint details:")
+        print(f"  Iteration: {latest.iteration}")
+        print(f"  Path: {latest.path.name}")
+        print(f"  Saved: {latest.timestamp:%Y-%m-%d %H:%M:%S}")
+        print(f"  Size: {latest.size_bytes / 1024:.2f} KB")
+        print(f"  Valid: {latest.is_valid}")
+        print(f"  Resumes from: {get_latest_checkpoint(checkpoint_dir).name}")
 
         # Resume from checkpoint
         print("\n" + "=" * 60)

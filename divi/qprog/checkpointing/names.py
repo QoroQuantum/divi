@@ -15,18 +15,6 @@ SUBDIR_PREFIX = "checkpoint_"
 _MAX_ITERATION_NUMBER = 1_000_000
 
 
-def _get_checkpoint_subdir_name(iteration: int) -> str:
-    """Generate checkpoint subdirectory name for a given iteration.
-
-    Args:
-        iteration (int): Iteration number.
-
-    Returns:
-        str: Subdirectory name (e.g., "checkpoint_001").
-    """
-    return f"{SUBDIR_PREFIX}{iteration:03d}"
-
-
 def _extract_iteration_from_subdir(subdir_name: str) -> int | None:
     """Extract iteration number from checkpoint subdirectory name.
 
@@ -48,14 +36,5 @@ def _extract_iteration_from_subdir(subdir_name: str) -> int | None:
 
 
 def get_checkpoint_subdir_path(main_dir: Path, iteration: int) -> Path:
-    """Get the path to a checkpoint subdirectory for a given iteration.
-
-    Args:
-        main_dir (Path): Main checkpoint directory.
-        iteration (int): Iteration number.
-
-    Returns:
-        Path: Path to the checkpoint subdirectory.
-    """
-    subdir_name = _get_checkpoint_subdir_name(iteration)
-    return main_dir / subdir_name
+    """Subdirectory of ``iteration``'s checkpoint, e.g. ``checkpoint_001``."""
+    return main_dir / f"{SUBDIR_PREFIX}{iteration:03d}"

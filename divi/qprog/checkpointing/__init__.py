@@ -10,13 +10,7 @@ from .errors import (
     CheckpointError,
     CheckpointNotFoundError,
 )
-from .read import (
-    CheckpointInfo,
-    get_checkpoint_info,
-    get_latest_checkpoint,
-    list_checkpoints,
-    resolve_checkpoint_path,
-)
+from .read import CheckpointInfo, get_latest_checkpoint, list_checkpoints
 from .write import cleanup_old_checkpoints
 
 __all__ = [
@@ -26,8 +20,6 @@ __all__ = [
     "CheckpointInfo",
     "CheckpointNotFoundError",
     "cleanup_old_checkpoints",
-    "get_checkpoint_info",
     "get_latest_checkpoint",
     "list_checkpoints",
-    "resolve_checkpoint_path",
 ]

@@ -572,22 +572,22 @@ def test_fresh_run_with_zero_iterations_raises(method):
 
 
 @pytest.mark.parametrize(
-    ("state", "message_prefix"),
+    "state",
     [
-        ({"method_value": "DE"}, "Checkpoint file is missing required fields: "),
-        (
-            {
-                "method_value": "DE",
-                "population_size": "four",
-                "algorithm_kwargs": {},
-                "algorithm_obj_b64": "",
-            },
-            "Failed to validate Pymoo optimizer checkpoint state: ",
-        ),
+        {"method_value": "DE"},
+        {
+            "method_value": "DE",
+            "population_size": "four",
+            "algorithm_kwargs": {},
+            "algorithm_obj_b64": "",
+        },
     ],
     ids=["missing-field", "invalid-field"],
 )
-def test_load_state_rejects_a_corrupted_checkpoint(tmp_path, state, message_prefix):
+def test_load_state_rejects_a_corrupted_checkpoint(tmp_path, state):
     verify_load_state_rejects_corrupted_state(
-        PymooOptimizer.load_state, tmp_path, state, message_prefix
+        PymooOptimizer.load_state,
+        tmp_path,
+        state,
+        "Failed to validate Pymoo optimizer checkpoint state: ",
     )

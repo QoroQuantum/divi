@@ -16,19 +16,6 @@ if TYPE_CHECKING:
     from divi.qprog.quantum_program import QuantumProgram
 
 
-def ensure_checkpoint_dir(checkpoint_dir: Path) -> Path:
-    """Ensure checkpoint directory exists.
-
-    Args:
-        checkpoint_dir (Path): Directory path.
-
-    Returns:
-        Path: The checkpoint directory path.
-    """
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    return checkpoint_dir
-
-
 def fsync_directory(path: Path) -> None:
     """Persist directory-entry changes where the platform supports it."""
     if os.name != "posix":
@@ -83,33 +70,23 @@ def write_program_completion(
     checkpoint = program._make_checkpoint(directory)
     if checkpoint is None:
         return
+    directory.mkdir(parents=True, exist_ok=True)
     atomic_write(
-        ensure_checkpoint_dir(directory) / PROGRAM_COMPLETION_FILE,
-        checkpoint.model_dump_json(indent=2),
+        directory / PROGRAM_COMPLETION_FILE, checkpoint.model_dump_json(indent=2)
     )
 
 
-def cleanup_old_checkpoints(main_dir: Path, keep_last_n: int) -> None:
+def cleanup_old_checkpoints(main_dir: Path | str, keep_last_n: int) -> None:
     """Remove old checkpoints, keeping only the most recent N.
 
     Args:
-        main_dir (Path): Main checkpoint directory.
+        main_dir (Path | str): Main checkpoint directory.
         keep_last_n (int): Number of most recent checkpoints to keep.
 
     Raises:
         ValueError: If keep_last_n is less than 1.
-        CheckpointNotFoundError: If the main directory does not exist.
     """
     if keep_last_n < 1:
         raise ValueError("keep_last_n must be at least 1")
-
-    checkpoints = list_checkpoints(main_dir)
-
-    if len(checkpoints) <= keep_last_n:
-        return
-
-    checkpoints.sort(key=lambda x: x.iteration, reverse=True)
-    to_remove = checkpoints[keep_last_n:]
-
-    for checkpoint_info in to_remove:
+    for checkpoint_info in list_checkpoints(main_dir)[:-keep_last_n]:
         shutil.rmtree(checkpoint_info.path)

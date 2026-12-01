@@ -39,22 +39,14 @@ from divi.qprog._program_checkpoint import (
     SubclassState,
     VQACheckpoint,
 )
-from divi.qprog.checkpointing import (
-    CheckpointConfig,
-    list_checkpoints,
-    resolve_checkpoint_path,
-)
+from divi.qprog.checkpointing import CheckpointConfig, list_checkpoints
 from divi.qprog.checkpointing.names import (
     PROGRAM_COMPLETION_FILE,
     PROGRAM_STATE_FILE,
     get_checkpoint_subdir_path,
 )
-from divi.qprog.checkpointing.read import load_and_validate_pydantic_model
-from divi.qprog.checkpointing.write import (
-    atomic_write,
-    ensure_checkpoint_dir,
-    write_program_completion,
-)
+from divi.qprog.checkpointing.read import _locate_checkpoint, load_checkpoint_model
+from divi.qprog.checkpointing.write import atomic_write, write_program_completion
 from divi.qprog.mixins import ObservableMeasuringMixin, SolutionSamplingMixin
 from divi.qprog.optimizers import (
     GridSearchOptimizer,
@@ -718,7 +710,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "checkpoint_config.checkpoint_dir must be a non-None Path."
             )
 
-        main_dir = ensure_checkpoint_dir(checkpoint_config.checkpoint_dir)
+        main_dir = checkpoint_config.checkpoint_dir
         checkpoint_path = get_checkpoint_subdir_path(main_dir, self.current_iteration)
         checkpoint_path.mkdir(parents=True, exist_ok=True)
 
@@ -742,7 +734,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         subdirectory: str | None = None,
     ) -> Path:
         """Resolve a program checkpoint, allowing subclasses to add nesting."""
-        return resolve_checkpoint_path(checkpoint_dir, subdirectory)
+        return _locate_checkpoint(checkpoint_dir, subdirectory)
 
     @classmethod
     def _load_checkpoint_state(
@@ -752,7 +744,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     ) -> tuple[Path, VQACheckpoint]:
         """Read and validate the program portion of a checkpoint."""
         checkpoint_path = cls._resolve_checkpoint_path(checkpoint_dir, subdirectory)
-        state = load_and_validate_pydantic_model(
+        state = load_checkpoint_model(
             checkpoint_path / PROGRAM_STATE_FILE, VQACheckpoint
         )
         if state.kind != "iteration":
@@ -1512,11 +1504,11 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     ) -> None:
         """Refuse a directory holding checkpoints past ``iteration``: another
         run's, or the later ones of the run this program was loaded from."""
-        if checkpoint_dir is None or not Path(checkpoint_dir).is_dir():
+        if checkpoint_dir is None:
             return
         later = [
             info.iteration
-            for info in list_checkpoints(Path(checkpoint_dir))
+            for info in list_checkpoints(checkpoint_dir)
             if info.iteration > iteration
         ]
         if later and iteration == 0:

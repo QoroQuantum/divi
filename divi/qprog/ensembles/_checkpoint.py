@@ -13,7 +13,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from divi.qprog.checkpointing import CheckpointCorruptedError, CheckpointNotFoundError
-from divi.qprog.checkpointing.read import load_and_validate_pydantic_model
+from divi.qprog.checkpointing.read import load_checkpoint_model
 
 ROUND_PREFIX = "round_"
 ROUND_START_FILE = "round_start.json"
@@ -162,7 +162,7 @@ def _load_round(path: Path) -> RoundCheckpoint | None:
         if not checkpoint_path.is_file():
             continue
         try:
-            state = load_and_validate_pydantic_model(
+            state = load_checkpoint_model(
                 checkpoint_path,
                 RoundCheckpoint,
                 error_context=error_context,
@@ -179,32 +179,32 @@ def _load_round(path: Path) -> RoundCheckpoint | None:
     return None
 
 
-def _resolve_ensemble_checkpoint(
+def _list_round_candidates(
     root: Path | str, subdirectory: str | None = None
-) -> RoundCheckpoint:
-    """Resolve the latest valid ensemble round or an explicit subdirectory."""
+) -> list[Path]:
+    """Round directories under ``root``, latest first, or just ``subdirectory``."""
     main_dir = Path(root)
     if subdirectory is not None:
-        candidates = [main_dir / subdirectory]
-    elif main_dir.is_dir():
-        index_by_child = {
-            child: index
-            for child in main_dir.iterdir()
-            if child.is_dir() and (index := _round_index(child)) is not None
-        }
-        candidates = sorted(
-            index_by_child, key=index_by_child.__getitem__, reverse=True
-        )
-    else:
-        candidates = []
+        return [main_dir / subdirectory]
+    if not main_dir.is_dir():
+        return []
+    index_by_child = {
+        child: index
+        for child in main_dir.iterdir()
+        if child.is_dir() and (index := _round_index(child)) is not None
+    }
+    return sorted(index_by_child, key=index_by_child.__getitem__, reverse=True)
 
-    for candidate in candidates:
-        resolved = _load_round(candidate)
-        if resolved is not None:
-            return resolved
 
-    raise CheckpointNotFoundError(
-        f"No valid ensemble checkpoint found in {main_dir}.",
-        main_dir=main_dir,
-        available_directories=[path.name for path in candidates],
+def _find_ensemble_checkpoint(
+    root: Path | str, subdirectory: str | None = None
+) -> RoundCheckpoint | None:
+    """Latest valid round, or the one in ``subdirectory``; ``None`` if absent."""
+    return next(
+        (
+            checkpoint
+            for candidate in _list_round_candidates(root, subdirectory)
+            if (checkpoint := _load_round(candidate)) is not None
+        ),
+        None,
     )

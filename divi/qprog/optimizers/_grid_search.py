@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import json
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -10,12 +9,25 @@ from typing import Any, Self
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BaseModel, ConfigDict
 from scipy.optimize import OptimizeResult
 
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
+from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
 from ._base import Optimizer, argmin_finite
+
+
+class GridSearchState(BaseModel):
+    """Grid search optimizer state as saved in a checkpoint."""
+
+    model_config = ConfigDict(ser_json_inf_nan="constants")
+
+    param_grid: list[list[float]]
+    all_losses: list[float] | None
+    best_params: list[float] | None
+    best_loss: float | None
 
 
 class GridSearchOptimizer(Optimizer):
@@ -148,32 +160,34 @@ class GridSearchOptimizer(Optimizer):
         """Save grid search state (grid + results)."""
         checkpoint_path = Path(checkpoint_dir)
         checkpoint_path.mkdir(parents=True, exist_ok=True)
-        state = {
-            "param_grid": self._param_grid.tolist(),
-            "all_losses": (
+        state = GridSearchState(
+            param_grid=self._param_grid.tolist(),
+            all_losses=(
                 self._all_losses.tolist() if self._all_losses is not None else None
             ),
-            "best_params": (
+            best_params=(
                 self._best_params.tolist() if self._best_params is not None else None
             ),
-            "best_loss": self._best_loss,
-        }
-        state_file = checkpoint_path / OPTIMIZER_STATE_FILE
-        atomic_write(state_file, json.dumps(state, indent=2))
+            best_loss=self._best_loss,
+        )
+        atomic_write(
+            checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json(indent=2)
+        )
 
     @classmethod
     def load_state(cls, checkpoint_dir: Path | str) -> Self:
         """Load grid search state from checkpoint."""
-        state_file = Path(checkpoint_dir) / OPTIMIZER_STATE_FILE
-        with open(state_file) as f:
-            state = json.load(f)
-
-        opt = cls(param_grid=np.array(state["param_grid"]))
-        if state["all_losses"] is not None:
-            opt._all_losses = np.array(state["all_losses"])
-        if state["best_params"] is not None:
-            opt._best_params = np.array(state["best_params"])
-        opt._best_loss = state["best_loss"]
+        state = load_checkpoint_model(
+            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
+            GridSearchState,
+            error_context="Grid search optimizer",
+        )
+        opt = cls(param_grid=np.array(state.param_grid))
+        if state.all_losses is not None:
+            opt._all_losses = np.array(state.all_losses)
+        if state.best_params is not None:
+            opt._best_params = np.array(state.best_params)
+        opt._best_loss = state.best_loss
         return opt
 
     def reset(self) -> None:

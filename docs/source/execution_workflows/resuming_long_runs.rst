@@ -250,7 +250,8 @@ Managing Checkpoints
 Listing Checkpoints
 ^^^^^^^^^^^^^^^^^^^
 
-You can list all checkpoints in a directory:
+You can list all checkpoints in a directory, sorted by iteration. A directory
+that does not exist holds no checkpoints:
 
 .. skip: next
 
@@ -261,30 +262,17 @@ You can list all checkpoints in a directory:
    checkpoints = list_checkpoints(Path("my_checkpoints"))
    for checkpoint in checkpoints:
        print(f"Iteration {checkpoint.iteration}: {checkpoint.path}")
+       print(f"  Saved: {checkpoint.timestamp}")
        print(f"  Size: {checkpoint.size_bytes / 1024:.2f} KB")
        print(f"  Valid: {checkpoint.is_valid}")
 
-Getting Checkpoint Information
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Get detailed information about a specific checkpoint:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.checkpointing import get_checkpoint_info
-
-   info = get_checkpoint_info(Path("my_checkpoints/checkpoint_005"))
-   print(f"Iteration: {info.iteration}")
-   print(f"Timestamp: {info.timestamp}")
-   print(f"Size: {info.size_bytes} bytes")
-   print(f"Valid: {info.is_valid}")
+A checkpoint is valid when it holds both state files; a write interrupted
+midway can leave one missing.
 
 Finding the Latest Checkpoint
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Get the path to the latest checkpoint:
+Get the path to the latest valid checkpoint, or ``None`` when there is none:
 
 .. skip: next
 
