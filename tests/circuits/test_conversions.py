@@ -247,28 +247,25 @@ class TestDagToQasmBody:
         circuit.cx(0, 1)
         assert "cx q[0],q[1];" in dag_to_qasm_body(circuit_to_dag(circuit))
 
-    @pytest.mark.parametrize(
-        "add_instruction,expected",
-        [
-            pytest.param(
-                lambda circuit: circuit.barrier(),
-                "Instruction 'barrier' not supported by the QASM body emitter. "
-                "`barrier` is emitted by QuantumCircuit.measure_all(); use explicit "
-                "`measure(i, i)` on a circuit with a classical register instead.",
-                id="barrier",
-            ),
-            pytest.param(
-                lambda circuit: circuit.ryy(0.1, 0, 1),
-                "Instruction 'ryy' not supported by the QASM body emitter. "
-                "Decompose to basis gates before calling dag_to_qasm_body.",
-                id="non-basis-gate",
-            ),
-        ],
-    )
-    def test_unsupported_instruction_raises_with_hint(self, add_instruction, expected):
+    def test_barrier_is_emitted(self):
+        circuit = QuantumCircuit(3)
+        circuit.h(0)
+        circuit.barrier([0, 2])
+        circuit.cx(0, 2)
+        assert dag_to_qasm_body(circuit_to_dag(circuit)) == (
+            "h q[0];\nbarrier q[0],q[2];\ncx q[0],q[2];\n"
+        )
+
+    def test_unsupported_instruction_raises_with_hint(self):
         circuit = QuantumCircuit(2)
-        add_instruction(circuit)
-        with pytest.raises(ValueError, match=exact_match(expected)):
+        circuit.ryy(0.1, 0, 1)
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Instruction 'ryy' not supported by the QASM body emitter. "
+                "Decompose to basis gates before calling dag_to_qasm_body."
+            ),
+        ):
             dag_to_qasm_body(circuit_to_dag(circuit))
 
 

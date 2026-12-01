@@ -63,6 +63,9 @@ _QISKIT_TO_QASM2 = {
     "cswap": "cswap",
 }
 
+# Every instruction the body emitter writes: the basis gates plus barriers.
+_QASM2_EMITTED = {**_QISKIT_TO_QASM2, "barrier": "barrier"}
+
 
 @lru_cache(maxsize=None)
 def _basis_target(basis_gates: frozenset[str]) -> tuple[list[str], Target]:
@@ -141,7 +144,7 @@ def qiskit_to_meta(
         )
 
     if not all(
-        instruction.operation.name in _QISKIT_TO_QASM2 for instruction in body.data
+        instruction.operation.name in _QASM2_EMITTED for instruction in body.data
     ):
         body = lower_to_basis_gates(body)
 
@@ -319,31 +322,23 @@ def dag_to_qasm_body(dag: DAGCircuit, precision: int = DEFAULT_PRECISION) -> str
     parameters render at *precision*.
 
     Args:
-        dag: Qiskit DAG containing only gates from the internal
+        dag: Qiskit DAG containing only barriers and gates from the internal
             ``_QISKIT_TO_QASM2`` whitelist (single quantum register assumed).
         precision: See :attr:`~divi.circuits.MetaCircuit.precision`.
 
     Raises:
-        ValueError: if *dag* contains an instruction outside the
-            ``_QISKIT_TO_QASM2`` whitelist.
+        ValueError: if *dag* contains any other instruction.
     """
     qubit_index = {q: i for i, q in enumerate(dag.qubits)}
     parts: list[str] = []
     for node in dag.topological_op_nodes():
         inst_name = node.op.name
         try:
-            gate = _QISKIT_TO_QASM2[inst_name]
+            gate = _QASM2_EMITTED[inst_name]
         except KeyError as e:
-            hint = (
-                " `barrier` is emitted by QuantumCircuit.measure_all(); use "
-                "explicit `measure(i, i)` on a circuit with a classical register "
-                "instead."
-                if inst_name == "barrier"
-                else " Decompose to basis gates before calling dag_to_qasm_body."
-            )
             raise ValueError(
                 f"Instruction {inst_name!r} not supported by the QASM body "
-                f"emitter.{hint}"
+                "emitter. Decompose to basis gates before calling dag_to_qasm_body."
             ) from e
         if node.op.params:
             args = (
