@@ -605,6 +605,22 @@ class TestQuboToIsing:
         decoded = result.encoding.decode_fn("11")
         assert all(b in (0, 1) for b in decoded)
 
+    @pytest.mark.parametrize("hamiltonian_builder", ["native", "quadratized"])
+    def test_decode_matches_decode_fn_on_every_bitstring(self, hamiltonian_builder):
+        hubo = {(0, 1, 2): 1.0, (1, 3): -2.0, (2,): 0.5}
+        encoding = qubo_to_ising(hubo, hamiltonian_builder=hamiltonian_builder).encoding
+        n_qubits = encoding.operator.num_qubits
+        bitstrings = ["".join(bits) for bits in iterproduct("01", repeat=n_qubits)]
+
+        np.testing.assert_array_equal(
+            encoding.decode(bitstrings), [encoding.decode_fn(b) for b in bitstrings]
+        )
+
+    def test_decode_rejects_a_bitstring_of_the_wrong_width(self):
+        encoding = qubo_to_ising({(0, 1): 1.0}).encoding
+        with pytest.raises(ValueError, match="Expected bitstrings of 2 bits"):
+            encoding.decode(["01", "0"])
+
     @pytest.mark.parametrize(
         "hamiltonian_builder, kwargs",
         [

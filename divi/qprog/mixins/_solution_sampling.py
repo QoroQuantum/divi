@@ -283,7 +283,11 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         return _spin_moments(self._single_distribution())[0]
 
     def get_top_solutions(
-        self, n: int = 10, *, min_prob: float = 0.0, include_decoded: bool = False
+        self,
+        n: int | None = 10,
+        *,
+        min_prob: float = 0.0,
+        include_decoded: bool = False,
     ) -> list[SolutionEntry]:
         """Get the top-N solutions sorted by probability.
 
@@ -292,10 +296,9 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         with deterministic tie-breaking using lexicographic ordering of bitstrings.
 
         Args:
-            n (int): Maximum number of solutions to return. Must be non-negative.
-                If n is 0 or negative, returns an empty list. If n exceeds the
-                number of available solutions (after filtering), returns all
-                available solutions. Defaults to 10.
+            n (int | None): Maximum number of solutions to return. ``None``
+                returns every solution that passes ``min_prob``; ``0`` returns
+                an empty list. Must be non-negative. Defaults to 10.
             min_prob (float): Minimum probability threshold for including solutions.
                 Only solutions with probability >= min_prob will be included.
                 Must be in range [0.0, 1.0]. Defaults to 0.0 (no filtering).
@@ -307,8 +310,7 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         Returns:
             list[SolutionEntry]: List of solution entries sorted by probability
                 (descending), then by bitstring (lexicographically ascending)
-                for deterministic tie-breaking. Returns an empty list if no
-                probability distribution is available or n <= 0.
+                for deterministic tie-breaking.
 
         Raises:
             RuntimeError: If probability distribution is not available because
@@ -347,36 +349,60 @@ class SolutionSamplingMixin(_SamplingMixinBase):
             0101 -> [1, 3]
             ...
         """
-        # Validate inputs
-        if n < 0:
+        self._check_top_solution_args(n, min_prob)
+        samples = self._select_solutions(self._single_distribution(), min_prob)
+        decode = self._decode_solution_fn if include_decoded else None
+        return self._rank_solutions(samples, n, decode)
+
+    @staticmethod
+    def _check_top_solution_args(
+        n: int | None, min_prob: float, feasibility: str = "ignore"
+    ) -> None:
+        """Validate the arguments every ``get_top_solutions`` shares."""
+        if n is not None and n < 0:
             raise ValueError(f"n must be non-negative, got {n}")
         if not (0.0 <= min_prob <= 1.0):
             raise ValueError(f"min_prob must be in range [0.0, 1.0], got {min_prob}")
-
-        # Handle edge case: n == 0
-        if n == 0:
-            return []
-
-        probs_dict = self._single_distribution()
-
-        # Filter by minimum probability and get top n sorted by probability (descending),
-        # then bitstring (ascending) for deterministic tie-breaking
-        top_items = nsmallest(
-            n,
-            (item for item in probs_dict.items() if item[1] >= min_prob),
-            key=lambda bitstring_prob: (-bitstring_prob[1], bitstring_prob[0]),
-        )
-
-        # Build result list (decode on demand)
-        return [
-            SolutionEntry(
-                bitstring=bitstring,
-                prob=prob,
-                decoded=(
-                    self._decode_solution_fn(bitstring) if include_decoded else None
-                ),
+        if feasibility not in ("ignore", "filter", "repair"):
+            raise ValueError(
+                "feasibility must be 'ignore', 'filter' or 'repair', "
+                f"got '{feasibility}'"
             )
-            for bitstring, prob in top_items
+
+    def _decode_distribution(self, distribution: dict[str, float]) -> dict[str, float]:
+        """Probability of each solution bitstring; the measured states by default.
+
+        Override to map measured states onto solutions; states decoding to the
+        same solution have their probabilities summed.
+        """
+        return distribution
+
+    def _select_solutions(
+        self, distribution: dict[str, float], min_prob: float
+    ) -> dict[str, float]:
+        """Decoded solutions of ``distribution`` with probability >= ``min_prob``."""
+        return {
+            bitstring: prob
+            for bitstring, prob in self._decode_distribution(distribution).items()
+            if prob >= min_prob
+        }
+
+    def _rank_solutions(
+        self,
+        samples: dict[str, float],
+        n: int | None,
+        decode: Callable[[str], Any] | None,
+    ) -> list[SolutionEntry]:
+        """The ``n`` most probable of ``samples`` (all for ``None``), ties by
+        bitstring, decoded with ``decode`` when given."""
+        ranked = nsmallest(
+            len(samples) if n is None else n,
+            samples.items(),
+            key=lambda sample: (-sample[1], sample[0]),
+        )
+        return [
+            SolutionEntry(bitstring, prob, decode(bitstring) if decode else None)
+            for bitstring, prob in ranked
         ]
 
     def sample_solution(

@@ -122,12 +122,16 @@ class LinearConstraint:
         depend on the units of the coefficients.
         """
         lhs = math.fsum(c * assignment[v] for v, c in self._coefficients.items())
+        low, high = self._compute_feasible_range(tol)
+        return low <= lhs <= high
+
+    def _compute_feasible_range(self, tol: float = _TOL) -> tuple[float, float]:
+        """The interval ``Σ aᵢxᵢ`` must lie in, widened by ``tol`` as in
+        :meth:`is_satisfied`."""
         margin = tol * self._magnitude
-        if self._sense == "==":
-            return abs(lhs - self._bound) <= margin
-        if self._sense == ">=":
-            return lhs >= self._bound - margin
-        return lhs <= self._bound + margin
+        low = -math.inf if self._sense == "<=" else self._bound - margin
+        high = math.inf if self._sense == ">=" else self._bound + margin
+        return low, high
 
     def __repr__(self) -> str:
         return (

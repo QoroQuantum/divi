@@ -81,7 +81,7 @@ def select_assets(backend, sigma: np.ndarray) -> None:
         backend=backend,
     )
     qaoa.run()
-    measured = sum(s.prob for s in qaoa.get_top_solutions(n=0, feasibility="filter"))
+    measured = sum(s.prob for s in qaoa.get_top_solutions(n=None, feasibility="filter"))
     print(
         f"  feasible before repair: {measured:.0%} of samples "
         f"({len(feasible) / len(subsets):.0%} of all {k}-asset portfolios)"
@@ -115,7 +115,7 @@ def allocate_weights(backend, sigma: np.ndarray) -> None:
     )
     print(f"  {pce.n_vars} binary variables (3 per asset) on {pce.n_qubits} PCE qubits")
     pce.run()
-    feasible = pce.get_top_solutions(n=0, feasibility="filter")
+    feasible = pce.get_top_solutions(n=None, feasibility="filter")
     print(f"  feasible before repair: {sum(s.prob for s in feasible):.0%} of samples")
     best = pce.get_top_solutions(n=1, include_decoded=True, feasibility="repair")[0]
     shown = ", ".join(f"{t} {w:.0%}" for t, w in zip(TICKERS, best.decoded))

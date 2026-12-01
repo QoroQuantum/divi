@@ -6,10 +6,11 @@
 
 import math
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import chain, combinations
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 from warnings import warn
 
 import dimod
@@ -23,21 +24,18 @@ from ._term_ops import _require_qiskit_num_qubits, generate_empty_spo
 from ._types import BinaryPolynomialProblem
 
 
-def _make_decode(idx_map: dict, var_order: tuple) -> Callable[[str], np.ndarray]:
-    """Build a decode function that pulls ``var_order`` bits from a bitstring
-    via ``idx_map``. Empty ``var_order`` produces the empty-problem decoder."""
+def _convert_bitstrings_to_array(
+    bitstrings: Sequence[str], width: int
+) -> npt.NDArray[np.uint8]:
+    """``(len(bitstrings), width)`` 0/1 array of bitstrings of length ``width``.
 
-    def _decode(bitstring: str) -> np.ndarray:
-        return np.fromiter(
-            (int(bitstring[idx_map[var]]) for var in var_order),
-            dtype=np.int32,
-            count=len(var_order),
-        )
-
-    return _decode
-
-
-_empty_decode = _make_decode({}, ())
+    Raises:
+        ValueError: If a bitstring is not ``width`` bits long.
+    """
+    if set(map(len, bitstrings)) - {width}:
+        raise ValueError(f"Expected bitstrings of {width} bits.")
+    digits = np.frombuffer("".join(bitstrings).encode("ascii"), dtype=np.uint8)
+    return (digits - ord("0")).reshape(len(bitstrings), width)
 
 
 def _max_abs_input_coeff(problem: BinaryPolynomialProblem) -> float:
@@ -55,8 +53,32 @@ class IsingEncoding:
 
     operator: SparsePauliOp
     constant: float
-    decode_fn: Callable[[str], Any]
+    variable_qubits: tuple[int, ...]
+    """Qubit holding each variable of the problem, in its variable order."""
     metadata: dict[str, object] | None = None
+
+    @cached_property
+    def decode_fn(self) -> Callable[[str], npt.NDArray[np.int32]]:
+        """Map one bitstring to the problem's variable values."""
+        qubits = self.variable_qubits
+
+        def decode(bitstring: str) -> npt.NDArray[np.int32]:
+            return np.fromiter(
+                (int(bitstring[q]) for q in qubits), dtype=np.int32, count=len(qubits)
+            )
+
+        return decode
+
+    def decode(self, bitstrings: Sequence[str]) -> npt.NDArray[np.int32]:
+        """``(len(bitstrings), n_vars)`` variable values of many bitstrings.
+
+        Raises:
+            ValueError: If a bitstring is not one bit per qubit.
+        """
+        bits = _convert_bitstrings_to_array(
+            bitstrings, _require_qiskit_num_qubits(self.operator.num_qubits)
+        )
+        return bits[:, list(self.variable_qubits)].astype(np.int32)
 
 
 class BinaryToIsingConverter(Protocol):
@@ -85,7 +107,7 @@ class NativeIsingConverter(BinaryToIsingConverter):
             return IsingEncoding(
                 operator=generate_empty_spo(0),
                 constant=problem.constant,
-                decode_fn=_empty_decode,
+                variable_qubits=(),
                 metadata={"strategy": "native"},
             )
 
@@ -148,7 +170,7 @@ class NativeIsingConverter(BinaryToIsingConverter):
         return IsingEncoding(
             operator=spo,
             constant=float(constant),
-            decode_fn=_make_decode(problem.variable_to_idx, problem.variable_order),
+            variable_qubits=tuple(range(n_qubits)),
             metadata={"strategy": "native"},
         )
 
@@ -200,7 +222,7 @@ class QuadratizedIsingConverter(BinaryToIsingConverter):
             return IsingEncoding(
                 operator=generate_empty_spo(0),
                 constant=problem.constant,
-                decode_fn=_empty_decode,
+                variable_qubits=(),
                 metadata={"strategy": "quadratized", "ancilla_count": 0},
             )
 
@@ -227,7 +249,7 @@ class QuadratizedIsingConverter(BinaryToIsingConverter):
         return IsingEncoding(
             operator=spo,
             constant=float(constant + offset),
-            decode_fn=_make_decode(var_to_idx, problem.variable_order),
+            variable_qubits=tuple(var_to_idx[var] for var in problem.variable_order),
             metadata={
                 "strategy": "quadratized",
                 "strength": strength,

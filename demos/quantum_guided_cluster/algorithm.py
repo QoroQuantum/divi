@@ -483,7 +483,7 @@ def extract_pce_correlations(
     # ``bitstring`` is the decoded length-N assignment, not the encoded qubits.
     distribution = (
         (entry.bitstring, entry.prob)
-        for entry in pce.get_top_solutions(n=0, sort_by="prob")
+        for entry in pce.get_top_solutions(n=None, sort_by="prob")
     )
     Z = _compute_correlations(distribution, n_vars=n)
     return CorrelationResult(

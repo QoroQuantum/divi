@@ -5,7 +5,7 @@
 """Binary optimisation (QUBO / HUBO) problem class for QAOA."""
 
 import math
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from functools import cached_property
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
@@ -440,13 +440,65 @@ class BinaryOptimizationProblem(QAOAProblem):
         for term, coeff in self._extra_penalty_terms.items():
             terms[term] = terms.get(term, 0.0) + self._penalty_weight * coeff
         multilinear = normalize_binary_polynomial_problem(terms, variable_order=order)
-        idx = self._canonical_problem.variable_to_idx
-        forms = np.zeros((len(self._constraint_forms), len(order)))
-        for row, (coefficients, _) in zip(forms, self._constraint_forms):
-            for var, coeff in coefficients.items():
-                row[idx[var]] = coeff
+        forms = self._build_rows(
+            coefficients for coefficients, _ in self._constraint_forms
+        )
         targets = np.array([target for _, target in self._constraint_forms])
         return compile_problem(multilinear), forms, targets
+
+    @cached_property
+    def _constraint_matrix(
+        self,
+    ) -> tuple[
+        npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]
+    ]:
+        """One row per constraint, and the range each row's activity must lie in."""
+        low, high = (
+            np.array(
+                [c._compute_feasible_range() for c in self._constraints],
+                dtype=np.float64,
+            )
+            .reshape(-1, 2)
+            .T
+        )
+        return self._build_rows(c.coefficients for c in self._constraints), low, high
+
+    def _build_rows(
+        self, coefficient_maps: Iterable[Mapping[Hashable, float]]
+    ) -> npt.NDArray[np.float64]:
+        """One row per map, its coefficients at the canonical variable positions."""
+        idx = self._canonical_problem.variable_to_idx
+        maps = list(coefficient_maps)
+        rows = np.zeros((len(maps), len(idx)))
+        for row, coefficients in zip(rows, maps):
+            for var, coeff in coefficients.items():
+                row[idx[var]] = coeff
+        return rows
+
+    def _feasible_solution_keys(
+        self, bitstrings: Sequence[str]
+    ) -> list[Hashable | None]:
+        """Vectorised over ``bitstrings``, unless a subclass redefines
+        feasibility, the solution key or the bitstring decoding."""
+        if any(
+            getattr(type(self), name) is not getattr(BinaryOptimizationProblem, name)
+            for name in ("is_feasible", "_solution_key", "_assignment")
+        ):
+            return super()._feasible_solution_keys(bitstrings)
+        rows, low, high = self._constraint_matrix
+        values = self._ising.encoding.decode(bitstrings)
+        activity = values @ rows.T
+        feasible = np.flatnonzero(
+            np.all((activity >= low) & (activity <= high), axis=1)
+        )
+        idx = self._canonical_problem.variable_to_idx
+        decision = [idx[v] for v in self._decision_vars]
+        keys: list[Hashable | None] = [None] * len(bitstrings)
+        for row, key in zip(
+            feasible.tolist(), values[np.ix_(feasible, decision)].tolist()
+        ):
+            keys[row] = tuple(key)
+        return keys
 
     def relaxed_energy(self, x: npt.ArrayLike) -> float | npt.NDArray[np.float64]:
         """The penalised energy at continuous variable values ``x`` in ``[0, 1]``.

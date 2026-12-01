@@ -287,7 +287,7 @@ def run_tsp_walkthrough(backend) -> None:
     # ── 4) Feasibility statistics ─────────────────────────────────────
     _section("TSP — Feasibility Statistics")
 
-    all_sols = ce_mc.get_top_solutions(n=0)
+    all_sols = ce_mc.get_top_solutions(n=None)
     n_feas = sum(1 for s in all_sols if is_valid_tsp_tour(s.bitstring, TSP_N_CITIES))
     prob_feas = sum(
         s.prob for s in all_sols if is_valid_tsp_tour(s.bitstring, TSP_N_CITIES)

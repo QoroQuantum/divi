@@ -779,13 +779,32 @@ def test_pce_get_top_solutions_validation_errors(make_pce):
 
 
 @pytest.mark.parametrize("sort_by", ["prob", "energy"])
-def test_pce_get_top_solutions_n_zero_returns_all(make_pce, sort_by):
-    """n=0 returns every solution that passes min_prob, like QAOA."""
+def test_pce_get_top_solutions_n_none_returns_all(make_pce, sort_by):
+    """n=None returns every solution that passes min_prob."""
     pce = make_pce(problem=np.eye(2))
     _set_probs(pce, {"00": 0.5, "01": 0.3, "10": 0.15, "11": 0.05})
 
-    assert len(pce.get_top_solutions(n=0, sort_by=sort_by)) == 4
-    assert len(pce.get_top_solutions(n=0, min_prob=0.2, sort_by=sort_by)) == 2
+    assert len(pce.get_top_solutions(n=None, sort_by=sort_by)) == 4
+    assert len(pce.get_top_solutions(n=None, min_prob=0.2, sort_by=sort_by)) == 2
+
+
+def test_pce_get_top_solutions_n_zero_returns_empty(make_pce):
+    pce = make_pce(problem=np.eye(2))
+    _set_probs(pce, {"00": 0.5, "01": 0.5})
+
+    assert pce.get_top_solutions(n=0) == []
+
+
+def test_pce_get_top_solutions_merges_states_decoding_to_one_assignment(make_pce):
+    with pytest.warns(UserWarning, match="n_qubits exceeds the minimum"):
+        pce = make_pce(problem=np.eye(2), encoding=DenseEncoding(n_qubits=3))
+    # Qubit 0 encodes no variable, so "000" and "100" both decode to "11".
+    _set_probs(pce, {"000": 0.3, "100": 0.3, "011": 0.4})
+
+    solutions = pce.get_top_solutions(n=None)
+    assert [s.bitstring for s in solutions] == ["11", "00"]
+    assert [s.prob for s in solutions] == pytest.approx([0.6, 0.4])
+    assert [s.bitstring for s in pce.get_top_solutions(min_prob=0.5)] == ["11"]
 
 
 def test_pce_get_top_solutions_defaults_to_ten(make_pce):

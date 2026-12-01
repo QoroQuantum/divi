@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Sequence
 from typing import Any, Literal
 
@@ -164,6 +165,18 @@ class QAOAProblem(ABC):
         """
         return bitstring
 
+    def _feasible_solution_keys(
+        self, bitstrings: Sequence[str]
+    ) -> list[Hashable | None]:
+        """Solution key of each feasible bitstring, ``None`` for an infeasible one.
+
+        Override with a vectorised evaluation where the problem allows one.
+        """
+        return [
+            self._solution_key(bitstring) if self.is_feasible(bitstring) else None
+            for bitstring in bitstrings
+        ]
+
     def _rank_feasible(
         self,
         solutions: Iterable[tuple[str, float]],
@@ -174,30 +187,38 @@ class QAOAProblem(ABC):
 
         Infeasible bitstrings are dropped (``"filter"``) or repaired
         (``"repair"``), and repairs that stay infeasible are dropped. Samples of
-        the same solution are merged, summing their probabilities.
+        the same solution are merged, summing their probabilities, under the
+        most probable sample's bitstring. Ties rank by bitstring.
         """
-        merged: dict[Hashable, SolutionEntry] = {}
-        for bitstring, prob in solutions:
-            if self.is_feasible(bitstring):
-                energy = self.compute_energy(bitstring)
-                decoded = decode(bitstring) if decode else None
-            elif feasibility == "repair":
+        ordered = sorted(solutions, key=lambda s: (-s[1], s[0]))
+        keys = self._feasible_solution_keys([bitstring for bitstring, _ in ordered])
+        first: dict[Hashable, tuple[str, Any, float | None]] = {}
+        total: defaultdict[Hashable, float] = defaultdict(float)
+        for (bitstring, prob), key in zip(ordered, keys):
+            if key is None:
+                if feasibility != "repair":
+                    continue
                 bitstring, repaired, energy = self.repair_infeasible_bitstring(
                     bitstring
                 )
                 if not self.is_feasible(bitstring):
                     continue
-                decoded = repaired if decode else None
-            else:
-                continue
-            key = self._solution_key(bitstring)
-            if key in merged:
-                merged[key] = merged[key]._replace(prob=merged[key].prob + prob)
-            else:
-                merged[key] = SolutionEntry(bitstring, prob, decoded, energy)
+                key = self._solution_key(bitstring)
+                first.setdefault(key, (bitstring, repaired if decode else None, energy))
+            elif key not in first:
+                decoded = decode(bitstring) if decode else None
+                first[key] = (bitstring, decoded, self.compute_energy(bitstring))
+            total[key] += prob
         return sorted(
-            merged.values(),
-            key=lambda s: (s.energy if s.energy is not None else float("inf"), -s.prob),
+            (
+                SolutionEntry(bitstring, total[key], decoded, energy)
+                for key, (bitstring, decoded, energy) in first.items()
+            ),
+            key=lambda s: (
+                s.energy if s.energy is not None else float("inf"),
+                -s.prob,
+                s.bitstring,
+            ),
         )
 
     def compute_energy(self, bitstring: str) -> float | None:

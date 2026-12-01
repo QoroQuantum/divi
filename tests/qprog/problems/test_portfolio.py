@@ -525,7 +525,7 @@ class TestPortfolioSelection:
             backend=default_test_simulator,
         )
         qaoa.run()
-        solutions = qaoa.get_top_solutions(n=0)
+        solutions = qaoa.get_top_solutions(n=None)
         assert solutions
         assert all(sol.bitstring.count("1") == 2 for sol in solutions)
 

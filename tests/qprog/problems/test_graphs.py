@@ -318,10 +318,12 @@ def test_qaoa_filter_returns_only_independent_sets(
     )
     qaoa.run()
 
-    measured = qaoa.get_top_solutions(n=0)
+    measured = qaoa.get_top_solutions(n=None)
     assert any(not problem.is_feasible(sol.bitstring) for sol in measured)
 
-    solutions = qaoa.get_top_solutions(n=0, feasibility="filter", include_decoded=True)
+    solutions = qaoa.get_top_solutions(
+        n=None, feasibility="filter", include_decoded=True
+    )
 
     assert solutions
     for sol in solutions:

@@ -415,6 +415,73 @@ def test_decode_and_energy_ignore_slack():
     assert problem.compute_energy("111" + slack) == -6.0
 
 
+class _OddParityProblem(BinaryOptimizationProblem):
+    def is_feasible(self, bitstring: str) -> bool:
+        return bitstring.count("1") % 2 == 1
+
+
+_BATCH_HUBO = {
+    ("a", "b", "c"): 2.0,
+    ("b", "d"): -1.5,
+    ("a",): 0.5,
+    ("c", "d", "e"): 1.0,
+    (): 0.7,
+}
+_BATCH_CONSTRAINTS = [
+    LinearConstraint({"a": 1, "b": 2, "d": 1}, "<=", 2),
+    LinearConstraint({"c": 1, "e": 1}, ">=", 1),
+    LinearConstraint({"a": 1, "e": 1}, "==", 1),
+]
+
+
+@pytest.mark.parametrize(
+    "hamiltonian_builder, constraints",
+    [
+        ("native", _BATCH_CONSTRAINTS),
+        ("quadratized", _BATCH_CONSTRAINTS),
+        ("native", []),
+    ],
+    ids=["native", "quadratized", "unconstrained"],
+)
+def test_batch_keys_match_the_per_bitstring_methods(hamiltonian_builder, constraints):
+    problem = BinaryOptimizationProblem(
+        _BATCH_HUBO, hamiltonian_builder=hamiltonian_builder, constraints=constraints
+    )
+    n_qubits = problem.cost_hamiltonian.num_qubits
+    bitstrings = ["".join(bits) for bits in itertools.product("01", repeat=n_qubits)]
+
+    keys = problem._feasible_solution_keys(bitstrings)
+
+    assert keys == [
+        problem._solution_key(b) if problem.is_feasible(b) else None for b in bitstrings
+    ]
+    assert any(key is None for key in keys) == bool(constraints)
+    assert problem._feasible_solution_keys([]) == []
+
+
+def test_rank_feasible_energies_are_exactly_compute_energy():
+    problem = BinaryOptimizationProblem(_BATCH_HUBO, constraints=_BATCH_CONSTRAINTS)
+    n_qubits = problem.cost_hamiltonian.num_qubits
+    samples = [
+        ("".join(bits), 1.0) for bits in itertools.product("01", repeat=n_qubits)
+    ]
+
+    ranked = problem._rank_feasible(samples, "filter", None)
+
+    assert ranked
+    assert [s.energy for s in ranked] == [
+        problem.compute_energy(s.bitstring) for s in ranked
+    ]
+
+
+def test_batch_keys_follow_a_subclass_feasibility_rule():
+    problem = _OddParityProblem(OBJECTIVE)
+
+    keys = problem._feasible_solution_keys(["000", "100", "110", "111"])
+
+    assert [key is not None for key in keys] == [False, True, False, True]
+
+
 def test_constrained_variable_keeps_its_qubit_when_terms_cancel():
     problem = BinaryOptimizationProblem(
         np.diag([1.0, -1.0]), constraints=[LinearConstraint([1, 0], "==", 1)]

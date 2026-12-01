@@ -438,7 +438,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     def get_top_solutions(
         self,
-        n: int = 10,
+        n: int | None = 10,
         *,
         min_prob: float = 0.0,
         include_decoded: bool = False,
@@ -447,7 +447,9 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         """Get top-N solutions with optional feasibility filtering and repair.
 
         Args:
-            n: Number of top solutions to return (0 = all). Defaults to 10.
+            n: Maximum number of solutions to return. ``None`` returns every
+                solution that passes ``min_prob``; ``0`` returns an empty list.
+                Must be non-negative. Defaults to 10.
             min_prob: Minimum probability threshold. Defaults to 0.0.
             include_decoded: Include decoded representations. Defaults to False.
             feasibility: How to handle infeasible solutions:
@@ -474,31 +476,15 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
         Returns:
             List of :class:`~divi.qprog.mixins.SolutionEntry`.
+
+        Raises:
+            RuntimeError: If nothing has been sampled yet.
+            ValueError: If ``n`` is negative, ``min_prob`` is outside
+                [0.0, 1.0], or ``feasibility`` is invalid.
         """
-        if n < 0:
-            raise ValueError(f"n must be non-negative, got {n}")
-        if feasibility not in ("ignore", "filter", "repair"):
-            raise ValueError(
-                "feasibility must be 'ignore', 'filter' or 'repair', "
-                f"got '{feasibility}'"
-            )
-        fetch_n = n or 2**self.n_qubits
-
-        # No feasibility handling — just return by probability
+        self._check_top_solution_args(n, min_prob, feasibility)
+        samples = self._select_solutions(self._single_distribution(), min_prob)
+        decode = self._decode_solution_fn if include_decoded else None
         if feasibility == "ignore":
-            return super().get_top_solutions(
-                n=fetch_n, min_prob=min_prob, include_decoded=include_decoded
-            )
-
-        # Retrieve every measured bitstring so we can filter/repair
-        n_measured = len(self._single_distribution())
-        all_solutions = super().get_top_solutions(
-            n=n_measured, min_prob=min_prob, include_decoded=include_decoded
-        )
-
-        result = self.problem._rank_feasible(
-            ((sol.bitstring, sol.prob) for sol in all_solutions),
-            feasibility,
-            self._decode_solution_fn if include_decoded else None,
-        )
-        return result[:fetch_n]
+            return self._rank_solutions(samples, n, decode)
+        return self.problem._rank_feasible(samples.items(), feasibility, decode)[:n]

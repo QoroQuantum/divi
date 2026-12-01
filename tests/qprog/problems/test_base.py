@@ -71,10 +71,20 @@ def test_rank_feasible_repair_merges_duplicates_and_drops_failed_repairs():
     assert [s.energy for s in result] == [0.0, 2.0]
 
 
-def test_rank_feasible_merges_samples_differing_only_in_auxiliary_bits():
-    samples = [("1100", 0.25), ("1101", 0.5)]
+@pytest.mark.parametrize(
+    "samples",
+    [[("1100", 0.25), ("1101", 0.5)], [("1101", 0.5), ("1100", 0.25)]],
+    ids=["less-probable-first", "more-probable-first"],
+)
+def test_rank_feasible_merges_samples_under_the_most_probable_bitstring(samples):
     result = _AuxiliaryBitProblem()._rank_feasible(samples, "filter", None)
-    assert [(s.bitstring, s.prob) for s in result] == [("1100", 0.75)]
+    assert [(s.bitstring, s.prob) for s in result] == [("1101", 0.75)]
+
+
+def test_rank_feasible_breaks_energy_and_probability_ties_by_bitstring():
+    samples = [("110", 0.25), ("011", 0.25)]
+    result = _EvenParityProblem()._rank_feasible(samples, "filter", None)
+    assert [s.bitstring for s in result] == ["011", "110"]
 
 
 def test_rank_feasible_decodes_only_when_requested():

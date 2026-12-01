@@ -2706,6 +2706,17 @@ class TestTopSolutionsAPI(BaseVariationalQuantumAlgorithmTest):
 
         assert result == []
 
+    def test_get_top_solutions_n_none_returns_all(self, mocker):
+        """n=None returns every solution that passes min_prob, ranked."""
+        probs = {f"{i:04b}": (i + 1) / 136 for i in range(16)}
+        program = self._setup_program_with_probs(mocker, probs)
+
+        result = program.get_top_solutions(n=None, min_prob=2 / 136)
+
+        assert [entry.bitstring for entry in result] == [
+            f"{i:04b}" for i in range(15, 0, -1)
+        ]
+
     def test_get_top_solutions_n_negative_raises_error(self, mocker):
         """Test that get_top_solutions raises ValueError for negative n."""
         probs = {"00": 1.0}

@@ -745,15 +745,16 @@ def test_get_top_solutions_defaults_to_ten_undecoded(ramp_qaoa):
             ["1111", "1110", "1101", "1100", "1011", "1010", "1001"],
         ),
         (
-            {"n": 0, "feasibility": "filter"},
+            {"n": None, "feasibility": "filter"},
             ["1010", "0110", "0101", "1110", "1101", "1011", "0111", "1111"],
         ),
         (
-            {"n": 0, "feasibility": "filter", "min_prob": 10 / 136},
+            {"n": None, "feasibility": "filter", "min_prob": 10 / 136},
             ["1010", "1110", "1101", "1011", "1111"],
         ),
+        ({"n": 0, "feasibility": "filter"}, []),
     ],
-    ids=["ignore-min-prob", "filter-all", "filter-min-prob"],
+    ids=["ignore-min-prob", "filter-all", "filter-min-prob", "filter-none"],
 )
 def test_get_top_solutions_selection(ramp_qaoa, kwargs, expected):
     solutions = ramp_qaoa.get_top_solutions(**kwargs)
@@ -764,7 +765,7 @@ def test_get_top_solutions_selection(ramp_qaoa, kwargs, expected):
 
 def test_get_top_solutions_repair_merges_into_the_repaired_cover(ramp_qaoa):
     """The eight infeasible samples (total weight 47/136) fold into 1111."""
-    solutions = ramp_qaoa.get_top_solutions(n=0, feasibility="repair")
+    solutions = ramp_qaoa.get_top_solutions(n=None, feasibility="repair")
 
     full_cover = next(s for s in solutions if s.bitstring == "1111")
     assert full_cover.prob == pytest.approx((16 + 47) / 136)
