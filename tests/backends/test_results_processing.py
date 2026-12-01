@@ -17,6 +17,7 @@ from divi.backends._results_processing import (
     _MAX_HISTOGRAM_WIDTH,
     _decode_histogram_b64,
     _decompress_histogram,
+    _fit_counts_width,
     _limbs_to_bitstrings,
     _reverse_bitstrings,
 )
@@ -459,6 +460,19 @@ class TestQoroServiceUtilities:
 )
 def test_reverse_bitstrings(inp, expected):
     assert _reverse_bitstrings(inp) == expected
+
+
+@pytest.mark.parametrize(
+    "counts, width, expected",
+    [
+        pytest.param({"1": 3}, 3, {"100": 3}, id="padded"),
+        pytest.param({"101": 2}, 2, {"10": 2}, id="truncated"),
+        pytest.param({"01": 4}, 0, {"01": 4}, id="no-register"),
+    ],
+)
+def test_fit_counts_width(counts, width, expected):
+    """Keys are fitted to the classical register, c[0] leftmost."""
+    assert _fit_counts_width(counts, width) == expected
 
 
 @pytest.mark.parametrize(

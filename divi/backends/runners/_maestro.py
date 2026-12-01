@@ -27,6 +27,7 @@ from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._config import describe_unknown, reject_unknown_reset
 from divi.backends._pauli_serde import pad_ham_ops
+from divi.backends._results_processing import _fit_counts_width
 from divi.circuits._conversions import (
     _sparse_pauli_op_to_ham_string,
     lower_to_basis_gates,
@@ -458,16 +459,6 @@ def require_maestro_config(value: Any, name: str) -> None:
     raise TypeError(
         f"{name} must be a MaestroConfig, got {type(value).__name__}{hint}."
     )
-
-
-def _fit_counts_width(counts: Mapping[str, int], width: int) -> dict[str, int]:
-    """Maestro's counts with each key fitted to ``width`` bits, c[0] leftmost.
-
-    Maestro sizes keys by the highest qubit or classical bit a measurement touches.
-    """
-    if not width:
-        return dict(counts)
-    return {bits[:width].ljust(width, "0"): n for bits, n in counts.items()}
 
 
 def _expectation_value(

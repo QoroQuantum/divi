@@ -6,7 +6,7 @@ import warnings
 
 import numpy as np
 import pytest
-from qiskit import QuantumCircuit
+from qiskit import ClassicalRegister, QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.quantum_info import SparsePauliOp
 
@@ -172,6 +172,17 @@ def qiskit_circuit_multi_qubit_partial_measured():
     qc.cx(1, 2)
     qc.measure(0, 0)  # Only qubit 0 measured
     qc.measure(2, 1)  # Only qubit 2 measured (qubit 1 not measured)
+    return qc
+
+
+@pytest.fixture
+def qiskit_circuit_remeasured(qiskit_circuit_multi_qubit_partial_measured):
+    """The partially measured circuit, its qubits read out of order and twice."""
+    qc = qiskit_circuit_multi_qubit_partial_measured.remove_final_measurements(
+        inplace=False
+    )
+    qc.add_register(ClassicalRegister(3))
+    qc.measure([2, 0, 2], [0, 1, 2])
     return qc
 
 
@@ -632,9 +643,10 @@ class TestQiskitConversion:
     @pytest.mark.parametrize(
         "circuit_fixture,expected_n_qubits,expected_n_params,expected_measured_wires",
         [
-            ("qiskit_circuit_multi_qubit_all_measured", 3, 3, {0, 1, 2}),
-            ("qiskit_circuit_multi_qubit_partial_measured", 3, 3, {0, 2}),
-            ("qiskit_circuit_complex_gates", 2, 3, {0, 1}),
+            ("qiskit_circuit_multi_qubit_all_measured", 3, 3, (0, 1, 2)),
+            ("qiskit_circuit_multi_qubit_partial_measured", 3, 3, (0, 2)),
+            ("qiskit_circuit_remeasured", 3, 3, (0, 2)),
+            ("qiskit_circuit_complex_gates", 2, 3, (0, 1)),
         ],
     )
     def test_qiskit_measurement_mapping(
@@ -653,7 +665,7 @@ class TestQiskitConversion:
         assert program.n_qubits == expected_n_qubits
         assert program.n_params_per_layer == expected_n_params
         assert isinstance(program.cost_hamiltonian, SparsePauliOp)
-        assert set(program.measured_wires) == expected_measured_wires
+        assert program.measured_wires == expected_measured_wires
 
     def test_gates_outside_the_qasm_basis_are_lowered(
         self, default_test_simulator, make_custom_vqa

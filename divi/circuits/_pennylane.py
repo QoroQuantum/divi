@@ -286,7 +286,7 @@ def qscript_to_meta(
     params = tuple(parameter_order) if parameter_order is not None else inferred_params
 
     observable: tuple[SparsePauliOp, ...] | None = None
-    measured_wires = None
+    measured_wires: tuple[int, ...] = ()
     expval_measurements = [
         measurement
         for measurement in measurements

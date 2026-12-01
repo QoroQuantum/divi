@@ -502,6 +502,32 @@ class TestCompileBoundBatch:
         assert all("rx(0.123) q[0];" in qasm for qasm in circuits.values())
 
     @pytest.mark.parametrize(
+        "readout, n_clbits",
+        [
+            ({"measured_wires": (2, 0)}, 2),
+            ({"observable": SparsePauliOp("IIZ"), "measured_wires": (2, 0)}, 3),
+        ],
+        ids=["sampled", "expval"],
+    )
+    def test_classical_register_is_sized_by_the_readout(
+        self, dummy_pipeline_env, readout, n_clbits
+    ):
+        """A sampled readout gets one classical bit per measured wire; an expval
+        readout measures by qubit index, so keeps one per qubit."""
+        qc = QuantumCircuit(3)
+        qc.h(0)
+        pipeline = CircuitPipeline(
+            stages=two_group_pipeline_stages(meta=meta_from_circuit(qc, **readout))
+        )
+
+        circuits, _ = _compile_bound(
+            pipeline.run_forward_pass("x", dummy_pipeline_env).final_batch
+        )
+
+        assert circuits
+        assert all(f"creg c[{n_clbits}];" in qasm for qasm in circuits.values())
+
+    @pytest.mark.parametrize(
         ("body_tag", "meas_tag"),
         [((), (("obs_group", 0),)), ((("param_set", 0),), ())],
         ids=["no-param-set", "no-obs-group"],
@@ -1286,6 +1312,11 @@ def test_run_with_default_execute_fn_and_shots_backend_auto_converts_counts(
 
 
 @pytest.mark.parametrize(
+    "measured_wires, key",
+    [((), "100"), ((2,), "0"), ((2, 0), "01"), ((0, 1, 0), "101")],
+    ids=["default-wires", "one-wire", "reordered", "repeated"],
+)
+@pytest.mark.parametrize(
     "stage",
     [
         MeasurementStage(),
@@ -1293,15 +1324,15 @@ def test_run_with_default_execute_fn_and_shots_backend_auto_converts_counts(
     ],
     ids=["probs", "counts"],
 )
-def test_run_keys_sampled_results_with_qubit_zero_leftmost(
-    make_maestro_simulator, stage
+def test_run_keys_sampled_results_by_the_measured_wires(
+    make_maestro_simulator, stage, measured_wires, key
 ):
-    """X on qubit 0 of three reads "100" whether the run returns probabilities
-    or raw counts."""
+    """X on qubit 0 of three: bit k of each key is the k-th measured wire,
+    whether the run returns probabilities or raw counts."""
     qc = QuantumCircuit(3)
     qc.x(0)
     seed = MetaCircuit(
-        circuit_bodies=(((), circuit_to_dag(qc)),), measured_wires=(0, 1, 2)
+        circuit_bodies=(((), circuit_to_dag(qc)),), measured_wires=measured_wires
     )
     pipeline = CircuitPipeline(stages=[CircuitSpecStage(), stage])
 
@@ -1309,7 +1340,7 @@ def test_run_keys_sampled_results_with_qubit_zero_leftmost(
         initial_spec=seed, env=PipelineEnv(backend=make_maestro_simulator(shots=10))
     )
 
-    assert list(result[()]) == ["100"]
+    assert list(result[()]) == [key]
 
 
 class TestWaitForAsyncResult:

@@ -82,9 +82,7 @@ class TestPennyLaneSpecStageExpand:
         assert len(meta.parameters) == 2
         param_names = {p.name for p in meta.parameters}
         assert param_names == {"theta", "phi"}
-        # expval(Z(0)) → observable set, no measured_wires.
         assert meta.observable is not None
-        assert meta.measured_wires is None
 
     def test_sequence(self, dummy_pipeline_env):
         verify_expand_sequence(

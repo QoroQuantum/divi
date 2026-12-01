@@ -201,7 +201,7 @@ def stage_body_tags(trace: PipelineTrace, stage_name: str) -> tuple:
 
 
 def measured_qubits(qasm: str) -> set[int]:
-    """Qubit indices measured by a QASM body/string (``measure q[i] -> c[i];``)."""
+    """Qubit indices measured by a QASM body/string (``measure q[w] -> c[k];``)."""
     return {
         int(line.split("[")[1].split("]")[0])
         for line in qasm.splitlines()

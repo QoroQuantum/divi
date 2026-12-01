@@ -11,6 +11,7 @@ from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit, _core
+from tests._helpers import exact_match
 
 
 @pytest.fixture
@@ -82,7 +83,7 @@ class TestMetaCircuit:
         assert meta.circuit_bodies == (((), plain_dag),)
         assert meta.parameters == ()
         assert meta.observable is None
-        assert meta.measured_wires is None
+        assert meta.measured_wires == (0, 1)
         assert meta.measurement_qasms == ()
         assert meta.measurement_groups == ()
         assert meta.precision == 8
@@ -159,6 +160,36 @@ class TestMetaCircuit:
         with pytest.raises(ValueError) as exc_info:
             MetaCircuit(circuit_bodies=())
         assert str(exc_info.value) == "MetaCircuit requires at least one circuit body."
+
+    @pytest.mark.parametrize("wires", [(0, 2), (-1,)], ids=["beyond", "negative"])
+    def test_measured_wires_must_name_its_qubits(self, plain_dag, wires):
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                f"measured_wires {wires} must name qubits of the 2-qubit circuit."
+            ),
+        ):
+            MetaCircuit(circuit_bodies=(((), plain_dag),), measured_wires=wires)
+
+    @pytest.mark.parametrize(
+        "readout, measured_wires, n_clbits",
+        [
+            ({}, (0, 1), 2),
+            ({"measured_wires": ()}, (0, 1), 2),
+            ({"measured_wires": [1]}, (1,), 1),
+            ({"observable": SparsePauliOp("ZZ"), "measured_wires": (1,)}, (1,), 2),
+        ],
+        ids=["default", "empty", "declared-as-list", "observable"],
+    )
+    def test_measured_wires_and_classical_bits(
+        self, plain_dag, readout, measured_wires, n_clbits
+    ):
+        """A readout samples its declared wires, else every qubit, one classical bit
+        each; measuring an observable keeps one classical bit per qubit."""
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),), **readout)
+
+        assert meta.measured_wires == measured_wires
+        assert meta.n_clbits == n_clbits
 
     def test_set_circuit_bodies_returns_new_instance(self, plain_dag, parametric_dag):
         orig = MetaCircuit(circuit_bodies=(((), plain_dag),))

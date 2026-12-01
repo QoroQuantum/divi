@@ -574,8 +574,8 @@ class MeasurementStage(BundleStage):
 
     @staticmethod
     def _build_wires_qasm(wires: Sequence[int]) -> str:
-        """Build the ``measure q[i] -> c[i];`` sequence for a probs circuit."""
-        return "".join(f"measure q[{q}] -> c[{q}];\n" for q in wires)
+        """Build the ``measure q[w] -> c[k];`` lines, the k-th wire into bit k."""
+        return "".join(f"measure q[{q}] -> c[{k}];\n" for k, q in enumerate(wires))
 
     @staticmethod
     def _dry_wires_qasm(wires: Sequence[int]) -> str:
@@ -625,13 +625,8 @@ class MeasurementStage(BundleStage):
         sample_meta = next(iter(batch.values()))
         if sample_meta.observable is not None:
             result = self._expand_expval(batch, env, expval_qasm_factory)
-        elif sample_meta.measured_wires is not None:
-            result = self._expand_probs(batch, env, probs_qasm_factory)
         else:
-            raise ValueError(
-                "MeasurementStage: MetaCircuit has neither an observable "
-                "nor measured_wires set. Did the spec stage run?"
-            )
+            result = self._expand_probs(batch, env, probs_qasm_factory)
 
         if self._result_format_override is None:
             return result
@@ -656,13 +651,7 @@ class MeasurementStage(BundleStage):
         out: MetaCircuitBatch = {}
 
         for key, meta in batch.items():
-            wires = meta.measured_wires
-            if wires is None:
-                raise ValueError(
-                    f"MeasurementStage (probs path): key '{key}' has no "
-                    "measured_wires set."
-                )
-            measure_qasm = qasm_factory(wires)
+            measure_qasm = qasm_factory(meta.measured_wires)
             tagged_measurement_qasms = ((((PROBS_MEAS_AXIS, 0),), measure_qasm),)
             out[key] = meta.set_measurement_bodies(
                 tagged_measurement_qasms
@@ -934,6 +923,8 @@ class MeasurementStage(BundleStage):
             # Computational-basis readout: nothing was grouped.
             info.pop("strategy", None)
             info["readout"] = "computational basis (no observable)"
+            if meta.measured_wires != tuple(range(meta.n_qubits)):
+                info["measured_wires"] = meta.measured_wires
             return info
 
         info["n_groups"] = len(groups)

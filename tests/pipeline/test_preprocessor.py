@@ -6,6 +6,7 @@
 
 import json
 
+import pytest
 from qiskit import QuantumCircuit
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
@@ -122,12 +123,18 @@ def test_sample_pipeline_drops_a_measured_seeds_observable_groups(
     assert [tag for tag, _ in node.measurement_qasms] == [(("meas", 0),)]
 
 
-def test_clear_observable_turns_expval_seed_into_all_wires_probs():
-    meta = _bell_seed()
-
-    out = _clear_observable(meta)
+@pytest.mark.parametrize(
+    "seed_wires, measured_wires",
+    [((), (0, 1)), ((1,), (1,))],
+    ids=["every-qubit", "declared"],
+)
+def test_clear_observable_samples_the_seeds_wires(seed_wires, measured_wires):
+    """An expval seed becomes a sampling circuit over its wires, one classical bit
+    each."""
+    out = _clear_observable(_bell_seed(measured_wires=seed_wires))
 
     assert out.observable is None
-    assert out.measured_wires == (0, 1)
+    assert out.measured_wires == measured_wires
+    assert out.n_clbits == len(measured_wires)
     assert out.measurement_qasms == ()
     assert out.measurement_groups == ()

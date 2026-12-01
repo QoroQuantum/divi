@@ -459,8 +459,8 @@ def test_qiskit_to_meta_lowers_unsupported_gates_and_keeps_parameter_order():
 
 
 def test_qiskit_to_meta_measures_an_observable_in_the_given_parameter_order(recwarn):
-    """An observable replaces sampling, so a circuit without measurements is no
-    cause for a warning; values bind in the given parameter order."""
+    """A circuit measuring an observable needs no measurements, so their absence
+    is no cause for a warning; values bind in the given parameter order."""
     gamma, beta = Parameter("γ"), Parameter("β")
     circuit = QuantumCircuit(2)
     circuit.rzz(gamma, 0, 1)
@@ -471,5 +471,25 @@ def test_qiskit_to_meta_measures_an_observable_in_the_given_parameter_order(recw
 
     assert not recwarn
     assert meta.observable == (observable,)
-    assert meta.measured_wires is None
     assert meta.parameters == (gamma, beta)
+
+
+@pytest.mark.parametrize(
+    "observable", [None, SparsePauliOp("ZII")], ids=["sampled", "with-observable"]
+)
+@pytest.mark.parametrize(
+    "qubits, clbits, measured_wires",
+    [([2, 0, 2], [3, 0, 1], (0, 2, 2)), ([0, 1], [0, 0], (1,))],
+    ids=["classical-bit-order", "last-write-wins"],
+)
+def test_qiskit_to_meta_samples_measured_qubits_in_classical_bit_order(
+    observable, qubits, clbits, measured_wires
+):
+    """Result bit k is the qubit last measured into the k-th written classical
+    bit; a qubit measured twice is sampled twice and unwritten bits are skipped."""
+    circuit = QuantumCircuit(3, 4)
+    circuit.measure(qubits, clbits)
+
+    meta = qiskit_to_meta(circuit, observable=observable)
+
+    assert meta.measured_wires == measured_wires

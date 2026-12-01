@@ -6,7 +6,7 @@ from abc import abstractmethod
 from collections.abc import Sequence
 from numbers import Integral
 from pathlib import Path
-from typing import Any, Self
+from typing import Self
 
 import numpy as np
 from qiskit.circuit import Parameter, QuantumCircuit
@@ -165,16 +165,11 @@ class _EvolutionProgram(ObservableMeasuringMixin, QuantumProgram):
             )
         )
 
-        readout: dict[str, Any]
-        if self.observable is None:
-            readout = {"measured_wires": tuple(range(self.n_qubits))}
-        elif isinstance(self.observable, tuple):
-            readout = {"observable": self.observable, "_was_multi_obs": True}
-        else:
-            readout = {"observable": (self.observable,)}
-
         return MetaCircuit(
-            circuit_bodies=(((), dag),), precision=self._precision, **readout
+            circuit_bodies=(((), dag),),
+            observable=self.observable,
+            _was_multi_obs=isinstance(self.observable, tuple),
+            precision=self._precision,
         )
 
     def _convert_measurement(self, raw) -> dict[str, float] | float | list[float]:

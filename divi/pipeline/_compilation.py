@@ -21,13 +21,14 @@ from divi.pipeline._result_keys_operations import (
 from divi.pipeline.abc import BranchKey, ContractViolation
 
 
-def _build_preamble(n_qubits: int) -> str:
-    """Build the OpenQASM 2.0 header + register declarations."""
+def _build_preamble(n_qubits: int, n_clbits: int | None = None) -> str:
+    """Build the OpenQASM 2.0 header + register declarations, one classical bit
+    per qubit unless ``n_clbits`` is given."""
     return (
         "OPENQASM 2.0;\n"
         'include "qelib1.inc";\n'
         f"qreg q[{n_qubits}];\n"
-        f"creg c[{n_qubits}];\n"
+        f"creg c[{n_qubits if n_clbits is None else n_clbits}];\n"
     )
 
 
@@ -198,6 +199,7 @@ def _compile_batch(
 
     for batch_key, node in batch.items():
         _require_measurements(batch_key, node)
+        preamble = _build_preamble(node.n_qubits, node.n_clbits)
 
         # Rendered bodies take precedence when the binding stage has run;
         # otherwise serialize the DAGs on demand.
@@ -224,7 +226,7 @@ def _compile_batch(
 
                 payloads.append(
                     CircuitPayload(
-                        circuit=_build_preamble(node.n_qubits) + body + meas_qasm,
+                        circuit=preamble + body + meas_qasm,
                         parameters=parameters,
                         parameter_sets=tuple(param_set_rows),
                     )

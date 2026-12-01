@@ -67,8 +67,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         n_layers (int): Layer count (fixed to 1 for this wrapper).
         cost_hamiltonian: Observable being minimised, as a Qiskit
             ``SparsePauliOp``.
-        measured_wires: For Qiskit input, the qubit indices targeted by
-            ``measure`` instructions.
+        measured_wires: For Qiskit input, the distinct measured qubits, sorted.
         feature_batch (numpy.ndarray or None): Classical feature batch when
             data binding is active; otherwise ``None``.
         labels (numpy.ndarray or None): Supervised targets of shape
@@ -338,10 +337,8 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
     def _prepare_qiskit_input(self, qc: QuantumCircuit) -> np.ndarray:
         """Set state for a Qiskit ``QuantumCircuit`` input; return base parameters."""
         meta = qiskit_to_meta(qc, precision=self._precision)
-        if meta.measured_wires is None:
-            raise ValueError("Converted QuantumCircuit has no measured wires.")
         self.n_qubits = meta.n_qubits
-        self.measured_wires = meta.measured_wires
+        self.measured_wires = tuple(sorted(set(meta.measured_wires)))
         self._composed_dag = meta.circuit_bodies[0][1]
         self.cost_hamiltonian = _z_sum_observable(
             self.n_qubits, self.measured_wires

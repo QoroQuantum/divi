@@ -149,6 +149,16 @@ def _reverse_bitstrings(histogram: Mapping[str, Any]) -> dict[str, Any]:
     return {bitstring[::-1]: value for bitstring, value in histogram.items()}
 
 
+def _fit_counts_width(counts: Mapping[str, int], width: int) -> dict[str, int]:
+    """Maestro's counts with each key fitted to ``width`` bits, c[0] leftmost.
+
+    Maestro sizes keys by the highest qubit or classical bit a measurement touches.
+    """
+    if not width:
+        return dict(counts)
+    return {bits[:width].ljust(width, "0"): n for bits, n in counts.items()}
+
+
 def convert_counts_to_probs(
     counts: Mapping[str, Mapping[str, int]], shots: int
 ) -> dict[str, dict[str, float]]:

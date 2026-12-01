@@ -715,23 +715,6 @@ class TestMeasureAllQubits:
         }
         assert measured == {0, 1, 2}
 
-    def test_real_backend_returns_full_width_keys_under_partial_measurement(
-        self, default_test_simulator
-    ):
-        """The safety of restricting measurement rests on the backend returning
-        full-width ``n_qubits`` bitstrings (idle qubits pinned to 0) rather than
-        narrowing to measured clbits — otherwise positional decoding corrupts.
-        Verify that contract directly on the real (Maestro) sampler."""
-        qasm = (
-            'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[3];\ncreg c[3];\n'
-            "x q[0];\nx q[1];\nx q[2];\n"
-            "measure q[0] -> c[0];\nmeasure q[2] -> c[2];\n"
-        )
-        result = default_test_simulator.submit_circuits({"c0": qasm})
-        counts = result.results[0]["results"]
-        assert all(len(key) == 3 for key in counts)
-        assert sum(counts.values()) == default_test_simulator.shots
-
     @pytest.mark.parametrize(
         ("registers", "body", "expected"),
         [
@@ -743,6 +726,8 @@ class TestMeasureAllQubits:
     def test_real_backend_keys_span_the_classical_register(
         self, default_test_simulator, registers, body, expected
     ):
+        """Keys cover every classical bit, unmeasured ones reading 0, so an expval
+        readout restricted to its active qubits still decodes positionally."""
         qasm = f'OPENQASM 2.0;\ninclude "qelib1.inc";\n{registers}{body}'
         result = default_test_simulator.submit_circuits({"c0": qasm})
         assert result.results[0]["results"] == {expected: default_test_simulator.shots}
@@ -924,6 +909,18 @@ class TestMeasurementStageIntrospect:
         assert "strategy" not in info
         assert "n_groups" not in info
         assert "n_pauli_terms" not in info
+        assert "measured_wires" not in info
+
+    def test_a_basis_readout_names_the_wires_it_samples(self, make_dummy_simulator):
+        """Two readouts differing only in their wires describe different work."""
+        qc = QuantumCircuit(3)
+        qc.h(0)
+        info = _introspect(
+            MeasurementStage(),
+            meta_from_circuit(qc, measured_wires=(2, 0)),
+            make_dummy_simulator(100),
+        )
+        assert info["measured_wires"] == (2, 0)
 
     def test_an_analytic_backend_reports_the_observable_term_count(
         self, dummy_expval_backend

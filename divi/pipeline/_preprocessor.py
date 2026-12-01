@@ -59,15 +59,10 @@ def _identity(meta: MetaCircuit) -> MetaCircuit:
 
 
 def _clear_observable(meta: MetaCircuit) -> MetaCircuit:
-    """Drop the observable and measure every wire — turns an expval seed into a
-    computational-basis sampling circuit."""
-    return replace(
-        meta,
-        observable=None,
-        measured_wires=tuple(range(meta.n_qubits)),
-        measurement_qasms=(),
-        measurement_groups=(),
-    )
+    """Drop the observable and any measurement plan for it, so the circuit samples
+    its measured wires — turns an expval seed into a computational-basis sampling
+    circuit."""
+    return replace(meta, observable=None, measurement_qasms=(), measurement_groups=())
 
 
 @dataclass(frozen=True)

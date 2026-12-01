@@ -111,10 +111,10 @@ def qiskit_to_meta(
 ) -> MetaCircuit:
     """Convert a Qiskit circuit into a :class:`~divi.circuits.MetaCircuit`.
 
-    The MetaCircuit measures ``observable`` when one is given, else samples the
-    circuit's measured qubits; a circuit without measurements samples every
-    qubit, with a warning. Gates the QASM emitter does not support are lowered
-    to basis gates.
+    Measurements are read as terminal: result keys hold each classical bit's last
+    measured qubit, in classical-bit order. A circuit without measurements samples
+    every qubit, with a warning unless ``observable`` is given. Gates the QASM
+    emitter does not support are lowered to basis gates.
 
     Args:
         circuit: The circuit to convert.
@@ -123,31 +123,23 @@ def qiskit_to_meta(
         parameters: The order values bind to the circuit's parameters;
             defaults to ``circuit.parameters``.
     """
-    measured_wires = None
-    if observable is None:
-        measured_wires = tuple(
-            sorted(
-                {
-                    circuit.find_bit(qubit).index
-                    for instruction in circuit.data
-                    if instruction.operation.name == "measure"
-                    for qubit in instruction.qubits
-                }
-            )
-        )
-        if not measured_wires:
-            warn(
-                "Provided QuantumCircuit has no measurement operations. "
-                "Defaulting to all wires.",
-                UserWarning,
-                stacklevel=2,
-            )
-            measured_wires = tuple(range(circuit.num_qubits))
-
+    qubit_by_clbit: dict[int, int] = {}
     body = circuit.copy_empty_like()
     for instruction in circuit.data:
-        if instruction.operation.name != "measure":
+        if instruction.operation.name == "measure":
+            clbit = circuit.find_bit(instruction.clbits[0]).index
+            qubit_by_clbit[clbit] = circuit.find_bit(instruction.qubits[0]).index
+        else:
             body.append(instruction.operation, instruction.qubits, instruction.clbits)
+    measured_wires = tuple(qubit for _, qubit in sorted(qubit_by_clbit.items()))
+    if not measured_wires and observable is None:
+        warn(
+            "Provided QuantumCircuit has no measurement operations. "
+            "Defaulting to all wires.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     if not all(
         instruction.operation.name in _QISKIT_TO_QASM2 for instruction in body.data
     ):

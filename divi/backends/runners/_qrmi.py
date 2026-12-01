@@ -27,7 +27,7 @@ from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._config import DeviceConfig, describe_unknown, require_device_config
 from divi.backends._pauli_serde import pad_ham_ops
-from divi.backends._results_processing import _reverse_bitstrings
+from divi.backends._results_processing import _fit_counts_width, _reverse_bitstrings
 from divi.backends._shot_allocation import bucket_by_shots, group_shots_into_ranges
 from divi.circuits._payloads import CircuitBatch, CircuitPayload, flatten_bound_payloads
 from divi.circuits._qasm_template import bind_first_row
@@ -39,7 +39,6 @@ from ._maestro import (
     _circuit_seed,
     _compile_adjoint_programs,
     _expectation_value,
-    _fit_counts_width,
     _lower_for_statevector,
     _prepare_noisy_circuits,
     _result_entry,

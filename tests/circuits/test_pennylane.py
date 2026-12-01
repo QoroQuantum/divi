@@ -864,7 +864,6 @@ class TestQscriptToMetaObservable:
         assert [obs.paulis.to_labels() for obs in meta.observable] == [
             [label] for label in labels
         ]
-        assert meta.measured_wires is None
 
     def test_mixing_multi_expval_with_probs_raises(self):
         script = qp.tape.QuantumScript(
@@ -944,4 +943,4 @@ class TestQscriptToMetaObservable:
             qp.tape.QuantumScript(ops=[qp.Hadamard(0)], measurements=[])
         )
         assert meta.observable is None
-        assert meta.measured_wires is None
+        assert meta.measured_wires == (0,)

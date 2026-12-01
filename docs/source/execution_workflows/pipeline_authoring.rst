@@ -367,7 +367,8 @@ implement it.
 
 A :class:`~divi.circuits.MetaCircuit` for EXPVALS mode is constructed with an
 ``observable`` keyword (a ``SparsePauliOp``); for PROBS/COUNTS mode use
-``measured_wires`` instead.
+``measured_wires`` instead, the qubits to sample in result-key order: bit ``k``
+of every key is wire ``measured_wires[k]``.
 
 Direct ``QuantumProgram`` subclasses with parameterised seed circuits must
 override ``assemble_pipeline`` to add :class:`~divi.pipeline.stages.ParameterBindingStage`

@@ -148,8 +148,8 @@ class MetaCircuit:
     """Logical circuit IR.
 
     Stores one or more tagged :class:`~qiskit.dagcircuit.DAGCircuit`
-    bodies together with the parameters that appear in them, optional
-    observable / measured-wire metadata, and the (already-serialised)
+    bodies together with the parameters that appear in them, the
+    observable or measured wires to read out, and the (already-serialised)
     measurement QASM strings produced by
     :class:`~divi.pipeline.stages.MeasurementStage`.
 
@@ -179,8 +179,10 @@ class MetaCircuit:
     * ``tuple[SparsePauliOp, ...]`` — canonical stored form; one mitigated
       expectation value per entry."""
 
-    measured_wires: tuple[int, ...] | None = None
-    """Qubit indices to measure for probs/counts measurements. ``None`` for expval."""
+    measured_wires: tuple[int, ...] = ()
+    """Qubits a probs/counts readout samples, bit ``k`` of each result key being
+    wire ``measured_wires[k]``; every qubit when empty. Unused while an
+    observable is set."""
 
     measurement_qasms: tuple[tuple[QASMTag, str], ...] = ()
     """Pre-serialised, non-parametric OpenQASM 2.0 measurement strings
@@ -259,11 +261,31 @@ class MetaCircuit:
                 _assert_hermitian_spo(obs)
             object.__setattr__(self, "_validated_observable", self.observable)
 
+        n_qubits = self.n_qubits
+        wires = self.measured_wires
+        if not isinstance(wires, tuple):
+            wires = tuple(int(wire) for wire in wires)
+        wires = wires or tuple(range(n_qubits))
+        if wires and (min(wires) < 0 or max(wires) >= n_qubits):
+            raise ValueError(
+                f"measured_wires {wires} must name qubits of the "
+                f"{n_qubits}-qubit circuit."
+            )
+        object.__setattr__(self, "measured_wires", wires)
+
     @property
     def n_qubits(self) -> int:
         """Number of qubits in the circuit (from the first body DAG)."""
         _, dag = self.circuit_bodies[0]
         return dag.num_qubits()
+
+    @property
+    def n_clbits(self) -> int:
+        """Classical register width, one bit per measured wire, or per qubit when
+        the circuit measures an observable."""
+        if self.observable is not None:
+            return self.n_qubits
+        return len(self.measured_wires)
 
     @property
     def is_unmeasured(self) -> bool:
