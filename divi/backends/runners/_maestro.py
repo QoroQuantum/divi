@@ -463,7 +463,7 @@ def require_maestro_config(value: Any, name: str) -> None:
 def _fit_counts_width(counts: Mapping[str, int], width: int) -> dict[str, int]:
     """Maestro's counts with each key fitted to ``width`` bits, c[0] leftmost.
 
-    Maestro may size keys by the highest classical bit it touched.
+    Maestro sizes keys by the highest qubit or classical bit a measurement touches.
     """
     if not width:
         return dict(counts)
