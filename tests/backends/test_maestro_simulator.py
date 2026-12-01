@@ -6,6 +6,7 @@ import gc
 import os
 import threading
 import warnings
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from threading import Event, Thread
@@ -105,27 +106,43 @@ def _sampled(counts):
 
 
 def _estimated(expvals):
-    """A ``simple_estimate`` return value, as maestro shapes it."""
+    """A ``full_noise_estimate`` return value, as maestro shapes it."""
     return {"expectation_values": expvals, "time_taken": 0.01}
 
 
-def _make_fake_maestro(mocker, counts=None, expvals=None):
-    """Return a mock ``maestro`` module with ``simple_execute`` and circuit API."""
-    maestro = mocker.MagicMock()
+def _batch_estimated_by_qasm(per_qasm):
+    """A ``batch_estimate`` side effect answering each circuit from ``per_qasm[qasm]``."""
 
-    # Enum-like objects for config resolution
-    maestro.SimulatorType = {"QCSim": "QCSim", "Gpu": "Gpu"}
-    maestro.SimulationType = {
-        "Statevector": "Statevector",
-        "MPS": "MPS",
-        "MatrixProductState": "MatrixProductState",
-        "DensityMatrix": "DensityMatrix",
-        "MatrixProductOperator": "MatrixProductOperator",
-    }
+    def _batch_estimate(circuits, observables, config, **options):
+        return {
+            "expectation_values": [
+                list(per_qasm[qasm][: len(terms)])
+                for qasm, terms in zip(circuits, observables)
+            ],
+            "time_taken": 0.01 * len(circuits),
+            "batched_jobs": sum(len(terms) for terms in observables),
+            "fallback_circuits": 0,
+        }
+
+    return _batch_estimate
+
+
+def _observables_by_qasm(fake) -> dict[str, str]:
+    """The observables each circuit was estimated against, keyed by its QASM."""
+    circuits, observables, _config = fake.batch_estimate.call_args.args
+    return {qasm: ";".join(terms) for qasm, terms in zip(circuits, observables)}
+
+
+def _make_fake_maestro(mocker, counts=None, expvals=None):
+    """Return a mock ``maestro`` module with its execute and estimate entry
+    points and circuit API."""
+    fake = mocker.MagicMock()
+    fake.SimulatorType = maestro.SimulatorType
+    fake.SimulationType = maestro.SimulationType
 
     # ``SimulatorConfig(**kwargs)`` echoes its kwargs; every built config is kept
     # in ``built_configs`` so tests can check which one reached maestro.
-    maestro.built_configs = []
+    fake.built_configs = []
 
     def _make_sim_config(**kwargs):
         cfg = mocker.MagicMock(name="SimulatorConfig")
@@ -133,29 +150,31 @@ def _make_fake_maestro(mocker, counts=None, expvals=None):
         cfg.seed = None
         for k, v in kwargs.items():
             setattr(cfg, k, v)
-        maestro.built_configs.append(cfg)
+        fake.built_configs.append(cfg)
         return cfg
 
-    maestro.SimulatorConfig.side_effect = _make_sim_config
+    fake.SimulatorConfig.side_effect = _make_sim_config
 
     # Sampling
     if counts is None:
         counts = {"00": 2500, "11": 2500}
-    maestro.simple_execute.return_value = _sampled(counts)
-    maestro.full_noise_execute.return_value = _sampled(counts)
+    fake.simple_execute.return_value = _sampled(counts)
+    fake.full_noise_execute.return_value = _sampled(counts)
 
     if expvals is None:
         expvals = [0.5, -0.3]
-    maestro.simple_estimate.return_value = _estimated(expvals)
-    maestro.full_noise_estimate.return_value = _estimated(expvals)
+    fake.full_noise_estimate.return_value = _estimated(expvals)
+    fake.batch_estimate.side_effect = _batch_estimated_by_qasm(
+        defaultdict(lambda: expvals)
+    )
 
     # ``QasmToCirc().parse_and_translate(qasm) -> "MaestroCircuit"`` —
     # tag the parser so we can assert it was used (instead of the raw qasm).
     parser = mocker.MagicMock(name="QasmToCirc")
     parser.parse_and_translate.side_effect = lambda qasm: ("maestro_circuit", qasm)
-    maestro.QasmToCirc.return_value = parser
+    fake.QasmToCirc.return_value = parser
 
-    return maestro
+    return fake
 
 
 def _make_simulator(mocker, fake_maestro, **kwargs):
@@ -192,7 +211,7 @@ def _sim_config_call(fake_maestro):
 
 
 def _submit_config_arg(call):
-    """Pull the ``config=`` kwarg from a ``simple_execute``/``simple_estimate`` call."""
+    """Pull the ``config=`` kwarg from a ``simple_execute``/``full_noise_estimate`` call."""
     return call[1]["config"]
 
 
@@ -566,30 +585,6 @@ class TestParallelExecution:
         assert result.results[1]["results"] == {"00": 0, "11": 100}
         assert result.results[2]["results"] == {"01": 50, "10": 50}
 
-    def test_label_alignment_under_parallel_dispatch_expval(self, mocker):
-        fake = _make_fake_maestro(mocker)
-        qasms = [
-            QASM_DEPTH_2,
-            QASM_DEPTH_3,
-            QASM_DEPTH_2.replace("h q[0]", "x q[0]"),
-        ]
-        per_qasm_expval = {qasms[0]: 0.1, qasms[1]: 0.2, qasms[2]: 0.3}
-        fake.simple_estimate.side_effect = lambda qasm, **_: _estimated(
-            [per_qasm_expval[qasm]]
-        )
-        sim = _make_simulator(mocker, fake)
-
-        result = sim.submit_circuits(
-            {"a": qasms[0], "b": qasms[1], "c": qasms[2]},
-            ham_ops="ZI",
-        )
-
-        labels = [r["label"] for r in result.results]
-        assert labels == ["a", "b", "c"]
-        assert result.results[0]["results"] == {"ZI": 0.1}
-        assert result.results[1]["results"] == {"ZI": 0.2}
-        assert result.results[2]["results"] == {"ZI": 0.3}
-
     def test_longest_circuit_starts_first(self, mocker):
         fake = _make_fake_maestro(mocker)
         started = []
@@ -757,14 +752,6 @@ def test_preset_event_aborts_before_dispatch(mocker):
     fake.simple_execute.assert_not_called()
 
 
-def _observables_by_qasm(fake) -> dict[str, str]:
-    """The observables each circuit was estimated against, keyed by its QASM."""
-    return {
-        call.args[0]: call.kwargs["observables"]
-        for call in fake.simple_estimate.call_args_list
-    }
-
-
 class TestExpvalSubmission:
     def test_basic_expval(self, mocker):
         """submit_circuits with ham_ops returns expectation values as {op: val} dict."""
@@ -778,40 +765,52 @@ class TestExpvalSubmission:
         assert result.results[0]["label"] == "c0"
         assert result.results[0]["results"] == {"ZI": 0.5, "IZ": -0.3}
 
-    def test_expval_calls_simple_estimate_not_execute(self, mocker):
-        """Expval mode must call simple_estimate, never simple_execute."""
+    def test_expval_makes_one_batch_estimate_call(self, mocker):
+        """Noiseless expval mode estimates the whole batch in one batch_estimate call."""
         fake = _make_fake_maestro(mocker)
         sim = _make_simulator(mocker, fake)
 
-        sim.submit_circuits({"c0": QASM_DEPTH_2}, ham_ops="ZI;IZ")
+        sim.submit_circuits({"c0": QASM_DEPTH_2, "c1": QASM_DEPTH_3}, ham_ops="ZI;IZ")
 
-        fake.simple_estimate.assert_called_once()
+        fake.batch_estimate.assert_called_once()
         fake.simple_execute.assert_not_called()
 
     def test_expval_passes_observables(self, mocker):
-        """Observables string is forwarded to simple_estimate."""
+        """Each circuit's terms are forwarded to batch_estimate as a list."""
         fake = _make_fake_maestro(mocker)
         sim = _make_simulator(mocker, fake)
 
         sim.submit_circuits({"c0": QASM_DEPTH_2}, ham_ops="ZI;IZ")
 
-        assert fake.simple_estimate.call_args[1]["observables"] == "ZI;IZ"
+        assert fake.batch_estimate.call_args.args[1] == [["ZI", "IZ"]]
 
     def test_expval_forwards_circuits_unchanged(self, mocker):
         """Maestro ignores terminal measurement on the estimate path, so each
-        circuit reaches it intact."""
+        circuit reaches it intact, in submission order."""
         fake = _make_fake_maestro(mocker)
-        fake.simple_estimate.side_effect = [_estimated([0.5]), _estimated([0.8])]
         sim = _make_simulator(mocker, fake)
 
         sim.submit_circuits({"c0": QASM_DEPTH_2, "c1": QASM_DEPTH_3}, ham_ops="ZI")
 
-        assert sorted(
-            call[0][0] for call in fake.simple_estimate.call_args_list
-        ) == sorted([QASM_DEPTH_2, QASM_DEPTH_3])
+        assert fake.batch_estimate.call_args.args[0] == [QASM_DEPTH_2, QASM_DEPTH_3]
+
+    def test_expval_metadata_shares_the_batch_time(self, mocker):
+        """Each entry carries the batch's time per circuit; run_time is the batch's."""
+        fake = _make_fake_maestro(mocker)
+        sim = _make_simulator(mocker, fake)
+
+        result = sim.submit_circuits(
+            {"c0": QASM_DEPTH_2, "c1": QASM_DEPTH_3}, ham_ops="ZI"
+        )
+
+        assert result.run_time == pytest.approx(0.02)
+        assert [r["metadata"]["time_taken"] for r in result.results] == pytest.approx(
+            [0.01, 0.01]
+        )
+        assert result.results[0]["metadata"]["batched_jobs"] == 2
 
     def test_expval_config_passthrough(self, mocker):
-        """MaestroConfig fields are passed through to simple_estimate via config=."""
+        """MaestroConfig fields are passed through to batch_estimate's config."""
         fake = _make_fake_maestro(mocker, expvals=[0.5])
         sim = _make_simulator(
             mocker,
@@ -829,7 +828,7 @@ class TestExpvalSubmission:
         assert kwargs["simulator_type"] == maestro.SimulatorType.QCSim
         assert kwargs["simulation_type"] == maestro.SimulationType.MatrixProductState
         assert kwargs["max_bond_dimension"] == 32
-        assert fake.simple_estimate.call_args[1]["config"] is fake.built_configs[-1]
+        assert fake.batch_estimate.call_args.args[2] is fake.built_configs[-1]
 
     def test_sampling_retains_measurements(self, mocker):
         """Sampling mode must NOT strip measurements — they are needed."""
@@ -844,8 +843,9 @@ class TestExpvalSubmission:
     def test_circuit_ham_map_routing(self, mocker):
         """circuit_ham_map routes correct observables to each circuit."""
         fake = _make_fake_maestro(mocker)
-        per_qasm = {QASM_DEPTH_2: [0.5], QASM_DEPTH_3: [0.8]}
-        fake.simple_estimate.side_effect = lambda qasm, **_: _estimated(per_qasm[qasm])
+        fake.batch_estimate.side_effect = _batch_estimated_by_qasm(
+            {QASM_DEPTH_2: [0.5], QASM_DEPTH_3: [0.8]}
+        )
         sim = _make_simulator(mocker, fake)
 
         result = sim.submit_circuits(
@@ -861,7 +861,6 @@ class TestExpvalSubmission:
     def test_groups_without_a_circuit_ham_map_are_all_measured(self, mocker):
         """Without a map every circuit is measured on all groups' terms, ``;``-joined."""
         fake = _make_fake_maestro(mocker)
-        fake.simple_estimate.side_effect = lambda qasm, **_: _estimated([0.5, -0.3])
         sim = _make_simulator(mocker, fake)
 
         sim.submit_circuits(
@@ -890,7 +889,7 @@ class TestExpvalSubmission:
                 circuit_ham_map=[[0, 1], [1, 2]],
             )
 
-        fake.simple_estimate.assert_not_called()
+        fake.batch_estimate.assert_not_called()
 
 
 class TestNoisySamplingSubmission:
@@ -983,15 +982,15 @@ class TestNoisySamplingSubmission:
 
 
 class TestNoisyExpvalSubmission:
-    """Expval-mode dispatch: ``simple_estimate`` vs ``full_noise_estimate``."""
+    """Expval-mode dispatch: ``batch_estimate`` vs ``full_noise_estimate``."""
 
-    def test_no_noise_uses_simple_estimate(self, mocker):
+    def test_no_noise_uses_batch_estimate(self, mocker):
         fake = _make_fake_maestro(mocker)
         sim = _make_simulator(mocker, fake)
 
         sim.submit_circuits({"c0": _BELL_QASM}, ham_ops="ZI;IZ")
 
-        fake.simple_estimate.assert_called_once()
+        fake.batch_estimate.assert_called_once()
         fake.full_noise_estimate.assert_not_called()
         fake.QasmToCirc.assert_not_called()
 
@@ -1001,7 +1000,7 @@ class TestNoisyExpvalSubmission:
 
         sim.submit_circuits({"c0": _BELL_QASM}, ham_ops="ZI;IZ")
 
-        fake.simple_estimate.assert_not_called()
+        fake.batch_estimate.assert_not_called()
         call = fake.full_noise_estimate.call_args
         assert call.args == (("maestro_circuit", _BELL_QASM),)
         assert call.kwargs["noise_model"] is nm
@@ -1054,6 +1053,23 @@ class TestNoisyExpvalSubmission:
 
 class TestPerCircuitSeeds:
     """Seeds are derived per circuit from its label and QASM, never shared."""
+
+    def test_expval_seeds_follow_labels_across_batch_reordering(self, mocker):
+        fake = _make_fake_maestro(mocker)
+        sim = _make_simulator(mocker, fake, maestro_config=MaestroConfig(seed=5))
+        circuits = {"a": _BELL_QASM, "b": _BELL_QASM}
+
+        sim.submit_circuits(circuits, ham_ops="ZZ")
+        first = dict(
+            zip(circuits, fake.batch_estimate.call_args.kwargs["seeds"], strict=True)
+        )
+        sim.submit_circuits({"b": _BELL_QASM}, ham_ops="ZZ")
+
+        assert first == {
+            label: _circuit_seed(5, label, qasm) for label, qasm in circuits.items()
+        }
+        assert first["a"] != first["b"]
+        assert fake.batch_estimate.call_args.kwargs["seeds"] == [first["b"]]
 
     @staticmethod
     def _noise_seeds_by_qasm(entry_point):
@@ -1160,7 +1176,7 @@ class TestShotGroupsSampling:
             assert call.kwargs["shots"] == 999
 
     def test_shot_groups_with_ham_ops_raises(self, mocker):
-        """maestro.simple_estimate is analytical -> shots are irrelevant.
+        """maestro's estimate is analytical -> shots are irrelevant.
         Passing both ham_ops and shot_groups is a programming error and
         must be caught at the backend boundary."""
         fake = _make_fake_maestro(mocker, expvals=[0.5])
@@ -1329,12 +1345,46 @@ class TestMaestroIntegration:
         assert "time_taken" in entry["metadata"]
 
     def test_expval_path_on_maestro(self, make_maestro_simulator):
-        """The simple_estimate call path is covered separately from simple_execute."""
+        """The batched estimate agrees with maestro's per-circuit estimate."""
         sim = make_maestro_simulator(shots=100)
+        circuits = {
+            "c0": _BELL_QASM,
+            "c1": _BELL_QASM.replace("h q[0]", "ry(0.7) q[0]"),
+        }
 
-        result = sim.submit_circuits({"c0": _BELL_QASM}, ham_ops="ZI;IZ")
+        result = sim.submit_circuits(circuits, ham_ops="ZI;IZ;XX")
 
-        assert set(result.results[0]["results"]) == {"ZI", "IZ"}
+        for entry, qasm in zip(result.results, circuits.values(), strict=True):
+            expected = maestro.simple_estimate(qasm, observables="ZI;IZ;XX")
+            assert list(entry["results"].values()) == pytest.approx(
+                expected["expectation_values"]
+            )
+
+    def test_seeded_stochastic_estimate_matches_each_circuits_seed(
+        self, make_maestro_simulator
+    ):
+        source = _BELL_QASM.replace(
+            "cx q[0], q[1];\nmeasure q[0] -> c[0];",
+            "measure q[0] -> c[0];\ncx q[0], q[1];",
+        )
+        options = dict(
+            fixed_backend=True,
+            auto_reduce=False,
+            enable_causal_cone_reduction=False,
+            terminal_channel_policy="trajectories",
+        )
+        sim = make_maestro_simulator(maestro_config=MaestroConfig(seed=5, **options))
+        entries = sim.submit_circuits(
+            {"a": source, "b": source}, ham_ops="II;IZ"
+        ).results
+        for entry in entries:
+            row_config = MaestroConfig(
+                seed=_circuit_seed(5, entry["label"], source), **options
+            )
+            expected = maestro.simple_estimate(
+                source, observables="II;IZ", config=row_config._simulator_config()
+            )
+            assert list(entry["results"].values()) == expected["expectation_values"]
 
     def test_short_observables_act_on_first_qubits(self, default_test_simulator):
         with pytest.warns(

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Import maestro first to prevent C++ library initialisation order conflicts
-# with Qiskit / PennyLane that trigger segfaults in maestro.simple_estimate.
+# with Qiskit / PennyLane that trigger segfaults in maestro's estimators.
 import maestro as _maestro  # noqa: F401
 
 import logging as _logging

@@ -80,6 +80,35 @@ def _result_entry(
     return {"label": label, "results": results, "metadata": metadata}
 
 
+def _estimate_batch(
+    labels: Sequence[str],
+    qasm_strings: list[str],
+    per_circuit_terms: list[list[str]],
+    config: "maestro.SimulatorConfig",
+) -> ExecutionResult:
+    """Every circuit's expectation values from one ``maestro.batch_estimate`` call.
+
+    Each entry's ``time_taken`` is the batch's share per circuit.
+    """
+    seeds = (
+        None
+        if config.seed is None
+        else [
+            _circuit_seed(config.seed, label, qasm)
+            for label, qasm in zip(labels, qasm_strings, strict=True)
+        ]
+    )
+    raw = maestro.batch_estimate(qasm_strings, per_circuit_terms, config, seeds=seeds)
+    shared = raw | {"time_taken": raw["time_taken"] / max(1, len(labels))}
+    results = [
+        _result_entry(label, dict(zip(terms, values)), shared, "expectation_values")
+        for label, terms, values in zip(
+            labels, per_circuit_terms, raw["expectation_values"], strict=True
+        )
+    ]
+    return ExecutionResult(results=results, run_time=raw["time_taken"])
+
+
 @functools.lru_cache(maxsize=256)
 def _compile_adjoint_template(
     circuit: str, parameter_names: tuple[str, ...]
@@ -734,8 +763,10 @@ class MaestroSimulator(CircuitRunner):
         cancellation_event: Event | None = None,
         **kwargs,
     ) -> ExecutionResult:
-        """Submit quantum circuits for execution on the maestro simulator,
-        longest first.
+        """Submit quantum circuits for execution on the maestro simulator.
+
+        Noiseless expectation values come from one ``maestro.batch_estimate``
+        call. Other circuits run concurrently, longest first.
 
         Args:
             payloads: Bound QASM payloads, one resolved circuit per parameter-set
@@ -784,6 +815,10 @@ class MaestroSimulator(CircuitRunner):
         noise_kwargs = config._noise_realization_kwargs()
 
         base_config = config._simulator_config()
+        if per_circuit_terms is not None and noise_model is None:
+            return _estimate_batch(
+                circuit_labels, qasm_strings, per_circuit_terms, base_config
+            )
 
         def _run(item):
             i, label, qasm = item
@@ -817,19 +852,12 @@ class MaestroSimulator(CircuitRunner):
                 return _result_entry(label, counts, raw, "counts")
 
             terms = per_circuit_terms[i]
-            observables = ";".join(terms)
-            raw = (
-                maestro.simple_estimate(
-                    qasm, observables=observables, config=sim_config
-                )
-                if noise_model is None
-                else maestro.full_noise_estimate(
-                    circuit,
-                    observables=observables,
-                    noise_model=noise_model,
-                    config=sim_config,
-                    **noisy_kwargs,
-                )
+            raw = maestro.full_noise_estimate(
+                circuit,
+                observables=";".join(terms),
+                noise_model=noise_model,
+                config=sim_config,
+                **noisy_kwargs,
             )
             expvals = dict(zip(terms, raw["expectation_values"]))
             return _result_entry(label, expvals, raw, "expectation_values")

@@ -4290,7 +4290,7 @@ requires-dist = [
     { name = "qiskit-ibm-runtime", marker = "extra == 'aer'", specifier = ">=0.51" },
     { name = "qiskit-nature", marker = "extra == 'chem'", specifier = ">=0.8.0,<0.9.0" },
     { name = "qoro-divi", extras = ["aer", "chem", "jupyter", "pennylane", "qrmi", "qubo-decompose"], marker = "extra == 'all'" },
-    { name = "qoro-maestro", specifier = "==0.3.15" },
+    { name = "qoro-maestro", specifier = "==0.3.18" },
     { name = "qrmi", extras = ["ibm"], marker = "sys_platform == 'linux' and extra == 'qrmi'", specifier = ">=0.27,<0.28" },
     { name = "requests", specifier = ">=2.32,<3.0" },
     { name = "rich", specifier = ">=15.0" },
@@ -4340,16 +4340,16 @@ testing = [
 
 [[package]]
 name = "qoro-maestro"
-version = "0.3.15"
+version = "0.3.18"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nanobind-backend" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/c6/20c2a437c2dd52b06c28c8c0272471aa4ce6ed2d36ab552b68254175133d/qoro_maestro-0.3.15.tar.gz", hash = "sha256:113e8caa3304f844b2f2cf4bdb686a0bcf7be548aca1b6ef13e0b5f12105332b", size = 3988778, upload-time = "2026-11-15T09:25:42.045Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/51/3fd31ff244967ee4b2395a1f12bb27d174bf4ede6e8b8be48d0afabb6b7d/qoro_maestro-0.3.18.tar.gz", hash = "sha256:f221cdb63d01f95a173ee3b9a981d9fce5208e17785f83a4a9bc652ed0dcfbc6", size = 4337326, upload-time = "2026-12-01T22:41:26.145Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/4d/efe37279fd56a620869d653fa404a62c10f1ebb63bf9b2f2ebc1043d730f/qoro_maestro-0.3.15-cp310-abi3-macosx_15_0_arm64.whl", hash = "sha256:37610c32601dc33d284104d3d5eb61b71db5d495d437ab54153ddb9e402517f4", size = 13107874, upload-time = "2026-11-15T09:25:35.043Z" },
-    { url = "https://files.pythonhosted.org/packages/ce/16/b1bbd0bd81ddeeb4f3104e7342dabcf56a4940065c0fc85ebf1ede79fa32/qoro_maestro-0.3.15-cp310-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:cbf3b36424c33a8924e52ad5815afc1b127e6b44b5b49daaa695e4123f85b9bb", size = 19090306, upload-time = "2026-11-15T09:25:37.381Z" },
-    { url = "https://files.pythonhosted.org/packages/46/53/b3dea4438db4602531487fcc03e34c52c3056815d996ee0494f38fd88c82/qoro_maestro-0.3.15-cp310-abi3-win_amd64.whl", hash = "sha256:5bebe6ab34667ebc1a88d259d0be6052275e7d8b00937ac8bebb24d27f4a0857", size = 20358784, upload-time = "2026-11-15T09:25:39.733Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/8e/0b960873b4ba253b0af55c7df12e1b7e99971f6458a66545750dad160333/qoro_maestro-0.3.18-cp310-abi3-macosx_15_0_arm64.whl", hash = "sha256:bf534c5e624d004dd145848efb67f72a325ebacd819e450a94ee8efbc712e6d2", size = 13833839, upload-time = "2026-12-01T22:41:17.446Z" },
+    { url = "https://files.pythonhosted.org/packages/52/ef/a362404bbbc62bc5e19970352f967494530b028d94fdaa6684a56db964af/qoro_maestro-0.3.18-cp310-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1cfd939d040714acf64413c7727b9f2e0ec16c2c036ccaab9de8f90498cb4213", size = 20357834, upload-time = "2026-12-01T22:41:20.123Z" },
+    { url = "https://files.pythonhosted.org/packages/34/ed/b3a6c2a8797b0f167054fe687e55d8ce6119c91a4b029a096db94f47e2dc/qoro_maestro-0.3.18-cp310-abi3-win_amd64.whl", hash = "sha256:f8526dbb2fe6346a7fbe737a0de0c75a9fa85a30ae12b79d1b807d1faa61d288", size = 34282011, upload-time = "2026-12-01T22:41:23.359Z" },
 ]
 
 [[package]]
