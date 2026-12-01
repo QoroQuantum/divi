@@ -542,6 +542,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     def best_loss(self) -> float:
         """Get the best loss achieved so far.
 
+        A run that recorded no finite loss reports that value (``inf`` when no
+        loss was recorded at all) and emits a :class:`UserWarning`.
+
         Returns:
             float: The best loss achieved so far.
         """
@@ -552,12 +555,12 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 UserWarning,
                 stacklevel=2,
             )
-        elif self._best_loss == float("inf"):
-            # Defensive check: if optimisation ran but best_loss is still inf, something is wrong
-            raise RuntimeError(
-                "best_loss is still infinite after optimisation. This indicates a problem "
-                "with the optimisation process. The optimisation callback may not have executed "
-                "correctly, or all computed losses were infinite."
+        elif not np.isfinite(self._best_loss):
+            warn(
+                f"best_loss is {self._best_loss}: no finite loss was recorded. "
+                "losses_history holds the raw values.",
+                UserWarning,
+                stacklevel=2,
             )
         return self._best_loss
 

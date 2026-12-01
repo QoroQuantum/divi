@@ -1320,8 +1320,12 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
 
         assert program.optimize_result.success is False
         assert len(program.losses_history) == 1
-        with pytest.raises(RuntimeError, match="best_loss is still infinite"):
-            program.best_loss
+        with pytest.warns(
+            UserWarning, match="best_loss is inf: no finite loss was recorded"
+        ) as record:
+            assert program.best_loss == np.inf
+        assert len(record) == 1
+        assert record[0].filename == __file__
 
     def test_min_losses_per_iteration_returns_python_floats(self, mocker):
         program = self._create_program_with_mock_optimizer(mocker)
@@ -2542,23 +2546,6 @@ class TestPropertyWarnings(BaseVariationalQuantumAlgorithmTest):
             result = getattr(program, property_name)
             assert isinstance(result, np.ndarray)
             assert len(result) == 0
-
-    def test_best_loss_raises_runtime_error_if_still_infinite_after_optimization(
-        self, mocker
-    ):
-        """Test that best_loss raises RuntimeError if still infinite after optimization."""
-        program = self._create_program_with_mock_optimizer(mocker)
-        program.max_iterations = 1
-
-        # Simulate optimization running but best_loss not being updated
-        program._losses_history = [{0: 1.0}]  # Optimization has run
-        program._best_loss = float("inf")  # But best_loss is still infinite
-
-        with pytest.raises(
-            RuntimeError,
-            match="best_loss is still infinite after optimisation",
-        ):
-            _ = program.best_loss
 
     def test_a_run_converged_at_its_start_reports_its_result(self, mocker, recwarn):
         program = self._create_program_with_mock_optimizer(mocker)
