@@ -1431,6 +1431,18 @@ class TestQoroServiceMock:
         with pytest.raises(requests.exceptions.HTTPError, match="API Error: 500"):
             qoro_service_mock.submit_circuits({"c1": "qasm"})
 
+    def test_submit_circuits_reports_where_the_qasm_fails(self, qoro_service_factory):
+        qasm = "OPENQASM 2.0;\nqreg q[1];\nh q[0]; foo q[0];\n"
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Circuit 'c' is not a valid QASM: Unknown gate 'foo' "
+                "(line 3, column 9)\n  h q[0]; foo q[0];"
+            ),
+        ):
+            qoro_service_factory().submit_circuits({"c": qasm})
+
     def test_failed_upload_cancels_the_job_it_opened(
         self, mocker, qoro_service_factory
     ):

@@ -84,7 +84,7 @@ def test_numpy_settings_are_stored_as_plain_python_for_checkpointing():
     assert type(config["sigma0"]) is float
     assert type(optimizer.n_param_sets) is int
     assert json.loads(json.dumps(config)) == config
-    assert OptimizerConfig(type=config["type"], config=config).model_dump_json()
+    assert OptimizerConfig(type="PymooOptimizer", config=config).model_dump_json()
 
 
 @pytest.mark.parametrize("population_size", [5.0, True, np.True_, np.float64(5)])
@@ -360,7 +360,6 @@ def test_default_population_iterations_and_config():
     assert PymooOptimizer(
         method=PymooMethod.CMAES, population_size=4, sigma0=0.3
     ).get_config() == {
-        "type": "PymooOptimizer",
         "method": "CMAES",
         "population_size": 4,
         "sigma0": 0.3,

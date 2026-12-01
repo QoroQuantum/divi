@@ -15,7 +15,6 @@ from divi.pipeline._result_keys_operations import (
     group_by_base_key,
     group_by_branch_and_param_set,
     reduce_mean,
-    reduce_merge_histograms,
     reduce_postprocess_ordered,
     strip_axis_from_label,
 )
@@ -125,12 +124,49 @@ class TestReduceMean:
         assert out[("scalar",)] == pytest.approx(2.0)
         assert out[("list",)] == pytest.approx([2.0, 3.0])
 
-    def test_rejects_probability_dicts_with_actionable_error(self):
-        """A PROBS/COUNTS histogram dict raises a TypeError naming the right
-        helper, instead of a raw 'int + dict' TypeError from the sum()."""
-        grouped = {(("circ", 0),): [{"00": 0.6, "11": 0.4}, {"00": 0.8, "11": 0.2}]}
-        with pytest.raises(TypeError, match="reduce_merge_histograms"):
-            reduce_mean(grouped)
+    @pytest.mark.parametrize(
+        "grouped, expected",
+        [
+            pytest.param(
+                {
+                    (("circ", 0),): [{"00": 0.8, "11": 0.2}, {"00": 0.6, "11": 0.4}],
+                    (("circ", 1),): [{"01": 1.0}, {"01": 0.5, "10": 0.5}],
+                },
+                {
+                    (("circ", 0),): {"00": 0.7, "11": 0.3},
+                    (("circ", 1),): {"01": 0.75, "10": 0.25},
+                },
+                id="two_histograms_per_base_key",
+            ),
+            pytest.param(
+                {(("circ", 0),): [{"00": 0.7, "11": 0.3}]},
+                {(("circ", 0),): {"00": 0.7, "11": 0.3}},
+                id="single_histogram_identity",
+            ),
+            pytest.param(
+                {(("circ", 0),): [{"00": 0.8, "11": 0.2}, {"01": 0.6, "10": 0.4}]},
+                {(("circ", 0),): {"00": 0.4, "11": 0.1, "01": 0.3, "10": 0.2}},
+                id="disjoint_bitstrings_count_as_zero",
+            ),
+        ],
+    )
+    def test_averages_histograms_over_their_union(self, grouped, expected):
+        result = reduce_mean(grouped)
+
+        assert set(result) == set(expected)
+        for key, probs in expected.items():
+            assert result[key] == pytest.approx(probs)
+
+    def test_averaged_histogram_sums_to_one(self):
+        grouped = {
+            (("circ", 0),): [
+                {"00": 0.5, "01": 0.3, "10": 0.15, "11": 0.05},
+                {"00": 0.2, "01": 0.4, "10": 0.1, "11": 0.3},
+                {"00": 0.3, "01": 0.3, "10": 0.2, "11": 0.2},
+            ]
+        }
+
+        assert sum(reduce_mean(grouped)[(("circ", 0),)].values()) == pytest.approx(1.0)
 
     def test_rejects_a_key_with_no_values(self):
         with pytest.raises(
@@ -156,85 +192,6 @@ class TestReducePostprocessOrdered:
         fns = {("A",): lambda v: v[0] - v[1], ("B",): lambda v: v[0] + v[1]}
         out = reduce_postprocess_ordered(grouped, fns)
         assert out == {("A",): -1, ("B",): 30}
-
-
-class TestReduceMergeHistograms:
-    """Tests for reduce_merge_histograms: probability histogram averaging across ham samples."""
-
-    @pytest.mark.parametrize(
-        "grouped, expected",
-        [
-            pytest.param(
-                {
-                    (("circ", 0),): [{"00": 0.8, "11": 0.2}, {"00": 0.6, "11": 0.4}],
-                    (("circ", 1),): [{"01": 1.0}, {"01": 0.5, "10": 0.5}],
-                },
-                {
-                    (("circ", 0),): {"00": 0.7, "11": 0.3},
-                    (("circ", 1),): {"01": 0.75, "10": 0.25},
-                },
-                id="two_histograms_per_base_key",
-            ),
-            pytest.param(
-                {(("circ", 0),): [{"00": 0.7, "11": 0.3}]},
-                {(("circ", 0),): {"00": 0.7, "11": 0.3}},
-                id="single_histogram_identity",
-            ),
-        ],
-    )
-    def test_merges_histograms(self, grouped, expected):
-        """Averages probability dicts across Hamiltonian samples, merging each
-        base key independently."""
-        result = reduce_merge_histograms(grouped)
-
-        assert set(result) == set(expected)
-        for key, probs in expected.items():
-            assert result[key] == pytest.approx(probs)
-
-    def test_merged_probabilities_sum_to_one(self):
-        """Merged probability distribution sums to 1.0."""
-        grouped = {
-            (("circ", 0),): [
-                {"00": 0.5, "01": 0.3, "10": 0.15, "11": 0.05},
-                {"00": 0.2, "01": 0.4, "10": 0.1, "11": 0.3},
-                {"00": 0.3, "01": 0.3, "10": 0.2, "11": 0.2},
-            ]
-        }
-
-        result = reduce_merge_histograms(grouped)
-        prob_dict = result[(("circ", 0),)]
-        total = sum(prob_dict.values())
-        assert total == pytest.approx(1.0)
-
-    def test_handles_disjoint_bitstrings(self):
-        """Averaging when histograms have different bitstring keys uses 0 for missing."""
-        grouped = {
-            (("circ", 0),): [
-                {"00": 0.8, "11": 0.2},
-                {"01": 0.6, "10": 0.4},
-            ]
-        }
-
-        result = reduce_merge_histograms(grouped)
-        prob_dict = result[(("circ", 0),)]
-        assert prob_dict["00"] == pytest.approx(0.4)
-        assert prob_dict["11"] == pytest.approx(0.1)
-        assert prob_dict["01"] == pytest.approx(0.3)
-        assert prob_dict["10"] == pytest.approx(0.2)
-
-    def test_empty_prob_dicts(self):
-        """Empty list of prob dicts returns empty dict."""
-        grouped = {(("circ", 0),): [], (("circ", 1),): [{"00": 1.0}]}
-
-        result = reduce_merge_histograms(grouped)
-        assert result == {(("circ", 0),): {}, (("circ", 1),): {"00": 1.0}}
-
-    def test_rejects_expval_values_with_actionable_error(self):
-        """An EXPVALS float raises a TypeError naming the right helper, instead
-        of a raw 'float has no attribute keys' AttributeError."""
-        grouped = {(("circ", 0),): [1.0, 3.0]}
-        with pytest.raises(TypeError, match="reduce_mean"):
-            reduce_merge_histograms(grouped)
 
 
 def test_average_by_param_set_collapses_preserved_axes():

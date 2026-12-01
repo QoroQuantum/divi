@@ -20,6 +20,7 @@ import pytest
 from divi.circuits import MetaCircuit
 from divi.pipeline._grouping import _compute_measurement_groups
 from divi.qprog import QuantumProgram, VariationalQuantumAlgorithm
+from divi.qprog.checkpointing import CheckpointCorruptedError
 from divi.qprog.ensembles import ProgramEnsemble
 from divi.qprog.mixins import SolutionSamplingMixin
 from divi.qprog.optimizers import MonteCarloOptimizer, ScipyMethod, ScipyOptimizer
@@ -44,8 +45,8 @@ def verify_load_state_rejects_missing_state_key(
 ) -> None:
     """``load()`` refuses a checkpoint whose subclass state lacks ``key``."""
     edit_checkpointed_subclass_state(checkpoint_dir, lambda data: data.pop(key))
-    message = f"\"Corrupted checkpoint: missing required state keys: ['{key}']\""
-    with pytest.raises(KeyError, match=exact_match(message)):
+    message = f"Corrupted checkpoint: missing required state keys: ['{key}']"
+    with pytest.raises(CheckpointCorruptedError, match=exact_match(message)):
         load()
 
 

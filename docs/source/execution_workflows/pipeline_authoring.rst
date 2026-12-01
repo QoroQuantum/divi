@@ -344,8 +344,8 @@ The key mechanic: ``set_circuit_bodies`` replaces the body list on an
 ``dataclasses.replace``), so each stage works on its own copy.  The tag suffix
 ``(axis_name, idx)`` is the pipeline's bookkeeping token; ``reduce`` uses
 :func:`~divi.pipeline.group_by_base_key` to strip that suffix and collapse
-values back to the parent key.  Use :func:`~divi.pipeline.reduce_mean` for
-EXPVALS, :func:`~divi.pipeline.reduce_merge_histograms` for PROBS/COUNTS.
+values back to the parent key, and :func:`~divi.pipeline.reduce_mean` averages
+them in any result format.
 
 
 Custom QuantumProgram with ``evaluate``
@@ -554,11 +554,9 @@ takes and returns a mapping of result key → value.
   :func:`~divi.pipeline.reduce_postprocess_ordered`.
 - :func:`~divi.pipeline.strip_axis_from_label` — drop a single axis from one key.
   Works with any result format.
-- :func:`~divi.pipeline.reduce_mean` — average grouped values (scalars or
-  per-observable lists).  **Use for EXPVALS** (expectation-value results). Do
-  not use for probability or counts dicts — use ``reduce_merge_histograms`` instead.
-- :func:`~divi.pipeline.reduce_merge_histograms` — average grouped probability
-  histograms across branches.  **Use for PROBS or COUNTS** result formats.
+- :func:`~divi.pipeline.reduce_mean` — average grouped values.  **Works with any
+  result format**: scalars arithmetically, per-observable lists element-wise,
+  and probability or counts histograms over the union of their bitstrings.
 - :func:`~divi.pipeline.reduce_postprocess_ordered` — sort each group by axis
   index, then apply a postprocessing function.  **Works with any result format**;
   used by QEM and observable grouping stages.
@@ -572,9 +570,7 @@ takes and returns a mapping of result key → value.
    * - Helper
      - Appropriate result format
    * - ``reduce_mean``
-     - EXPVALS (scalar floats or per-observable ``list[float]``)
-   * - ``reduce_merge_histograms``
-     - PROBS or COUNTS (probability / counts dicts)
+     - Any format (averages scalars, per-observable lists or histograms)
    * - ``reduce_postprocess_ordered``
      - Any format (sorts by axis index, applies a postprocessor)
    * - ``group_by_base_key``, ``strip_axis_from_label``
@@ -602,7 +598,7 @@ redundant.
        reduce_postprocess_ordered,
    )
 
-   # --- Non-indexed path (list form) — use with reduce_mean for EXPVALS ---
+   # --- Non-indexed path (list form) — use with reduce_mean ---
    results = {(("circ", 0), ("obs", 0)): 1.0, (("circ", 0), ("obs", 1)): 3.0}
    grouped = group_by_base_key(results, "obs")
    # grouped == {(('circ', 0),): [1.0, 3.0]}

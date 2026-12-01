@@ -485,6 +485,64 @@ def test_validate_qasm_invalid(qasm):
         validate_qasm(qasm)
 
 
+@pytest.mark.parametrize(
+    "qasm, line, col, text",
+    [
+        pytest.param(
+            "OPENQASM 2.0;\nqreg q[1];\nfoo q[0];\n",
+            3,
+            1,
+            "foo q[0];",
+            id="plain",
+        ),
+        pytest.param(
+            "OPENQASM 2.0;\n/* two\nlines */ qreg q[1];\nh q[0]; foo q[0];\n",
+            4,
+            9,
+            "h q[0]; foo q[0];",
+            id="after-multi-line-block-comment",
+        ),
+        pytest.param(
+            "OPENQASM 2.0;\nqreg q[1];\n/* c */ foo q[0];\n",
+            3,
+            9,
+            "/* c */ foo q[0];",
+            id="after-same-line-block-comment",
+        ),
+        pytest.param(
+            "OPENQASM 2.0;\fqreg q[1];\nfoo q[0];\n",
+            2,
+            1,
+            "foo q[0];",
+            id="form-feed-is-not-a-line-break",
+        ),
+    ],
+)
+def test_syntax_errors_carry_their_source_location(qasm, line, col, text):
+    with pytest.raises(SyntaxError) as info:
+        validate_qasm(qasm)
+
+    assert (info.value.msg, info.value.lineno, info.value.offset, info.value.text) == (
+        "Unknown gate 'foo'",
+        line,
+        col,
+        text,
+    )
+
+
+def test_an_out_of_range_measurement_is_located_at_its_index():
+    qasm = "OPENQASM 2.0;\nqreg q[1];\ncreg c[1];\nmeasure q[2] -> c[0];\n"
+
+    with pytest.raises(SyntaxError) as info:
+        validate_qasm(qasm)
+
+    assert (info.value.msg, info.value.lineno, info.value.offset) == (
+        "Qubit index 2 out of range for 'q[1]'",
+        4,
+        11,
+    )
+
+
 PARAMETRIC_TEMPLATE = """OPENQASM 2.0;
 include "qelib1.inc";
 qreg q[2];

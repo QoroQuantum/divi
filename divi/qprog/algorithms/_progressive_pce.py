@@ -20,6 +20,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
@@ -248,15 +249,7 @@ class ProgressivePCE(PCE):
     def _load_subclass_state(self, state: Mapping[str, Any]) -> None:
         """Restore the current step and attempt, its alpha and the steps run so far."""
         super()._load_subclass_state(state)
-        missing = [
-            key
-            for key in ("step", "attempt", "alpha", "step_history")
-            if key not in state
-        ]
-        if missing:
-            raise KeyError(
-                f"Corrupted checkpoint: missing required state keys: {missing}"
-            )
+        require_state_keys(state, "step", "attempt", "alpha", "step_history")
         self._step = state["step"]
         self._attempt = state["attempt"]
         self._set_alpha(state["alpha"])

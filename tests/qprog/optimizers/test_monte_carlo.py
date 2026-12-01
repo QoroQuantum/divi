@@ -63,15 +63,10 @@ def test_numpy_settings_are_stored_as_plain_python_for_checkpointing():
 
     config = optimizer.get_config()
 
-    assert config == {
-        "type": "MonteCarloOptimizer",
-        "population_size": 10,
-        "n_best_sets": 3,
-        "keep_best_params": True,
-    }
-    assert [type(config[key]) for key in config] == [str, int, int, bool]
+    assert config == {"population_size": 10, "n_best_sets": 3, "keep_best_params": True}
+    assert [type(config[key]) for key in config] == [int, int, bool]
     assert json.loads(json.dumps(config)) == config
-    assert OptimizerConfig(type=config["type"], config=config).model_dump_json()
+    assert OptimizerConfig(type="MonteCarloOptimizer", config=config).model_dump_json()
     assert type(optimizer.population_size) is int
     assert type(optimizer.n_param_sets) is int
     assert type(optimizer.n_best_sets) is int
@@ -516,7 +511,6 @@ class TestPopulationOptimizerCheckpointing:
 
 def test_default_configuration():
     assert MonteCarloOptimizer().get_config() == {
-        "type": "MonteCarloOptimizer",
         "population_size": 10,
         "n_best_sets": 3,
         "keep_best_params": True,

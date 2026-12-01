@@ -95,42 +95,6 @@ class Optimizer(ABC):
         raise NotImplementedError("This method should be implemented by subclasses.")
 
     @abstractmethod
-    def get_config(self) -> dict[str, Any]:
-        """Get optimizer configuration for checkpoint reconstruction.
-
-        Returns:
-            dict[str, Any]: Dictionary containing optimizer type and configuration parameters.
-
-        Raises:
-            NotImplementedError: If the optimizer does not support checkpointing.
-        """
-        raise NotImplementedError("This method should be implemented by subclasses.")
-
-    @abstractmethod
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Save the optimizer's internal state to a checkpoint directory.
-
-        Args:
-            checkpoint_dir: Directory path where the optimizer state will be saved.
-        """
-        raise NotImplementedError("This method should be implemented by subclasses.")
-
-    @classmethod
-    @abstractmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Load the optimizer's internal state from a checkpoint directory.
-
-        Creates a new optimizer instance with the state restored from the checkpoint.
-
-        Args:
-            checkpoint_dir: Directory path where the optimizer state is saved.
-
-        Returns:
-            Optimizer: A new optimizer instance with restored state.
-        """
-        raise NotImplementedError("This method should be implemented by subclasses.")
-
-    @abstractmethod
     def reset(self) -> None:
         """Reset the optimizer's internal state to allow fresh optimisation runs.
 
@@ -139,17 +103,6 @@ class Optimizer(ABC):
         a new instance.
         """
         raise NotImplementedError("This method should be implemented by subclasses.")
-
-    @property
-    def supports_checkpointing(self) -> bool:
-        """Whether this optimizer can persist and restore its state mid-run.
-
-        Programs guard on this before checkpointing so an optimizer that cannot
-        save state fails upfront rather than mid-optimisation. Optimizers whose
-        :meth:`save_state` raises :class:`NotImplementedError` override this to
-        return ``False``.
-        """
-        return True
 
     @property
     def has_resume_state(self) -> bool:
@@ -222,3 +175,32 @@ class Optimizer(ABC):
                 "the optimisation loop performs no evaluation with zero steps."
             )
         return max_iterations
+
+
+#: Every :class:`CheckpointableOptimizer` subclass by name, for loading checkpoints.
+_CHECKPOINTABLE_OPTIMIZERS: dict[str, type["CheckpointableOptimizer"]] = {}
+
+
+class CheckpointableOptimizer(Optimizer):
+    """An optimizer that can persist and restore its state mid-run.
+
+    Only a program driven by one of these accepts a ``checkpoint_dir``. Each
+    subclass is registered under its class name, which checkpoints record.
+    """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        _CHECKPOINTABLE_OPTIMIZERS[cls.__name__] = cls
+
+    @abstractmethod
+    def get_config(self) -> dict[str, Any]:
+        """Constructor configuration, for checkpoint reconstruction."""
+
+    @abstractmethod
+    def save_state(self, checkpoint_dir: Path | str) -> None:
+        """Save the optimizer's internal state to ``checkpoint_dir``."""
+
+    @classmethod
+    @abstractmethod
+    def load_state(cls, checkpoint_dir: Path | str) -> Self:
+        """Build an optimizer with the state saved in ``checkpoint_dir``."""

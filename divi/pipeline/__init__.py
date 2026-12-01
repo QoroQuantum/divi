@@ -30,7 +30,6 @@ from ._result_keys_operations import (
     extract_param_set_idx,
     group_by_base_key,
     reduce_mean,
-    reduce_merge_histograms,
     reduce_postprocess_ordered,
     strip_axis_from_label,
 )
@@ -73,7 +72,6 @@ __all__ = [
     "NodeKey",
     "ResultFormat",
     "reduce_mean",
-    "reduce_merge_histograms",
     "reduce_postprocess_ordered",
     "sample_preprocessor",
     "strip_axis_from_label",

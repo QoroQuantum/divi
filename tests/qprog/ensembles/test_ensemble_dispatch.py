@@ -19,7 +19,7 @@ import re
 import threading
 import time
 import warnings
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 
 import networkx as nx
 import numpy as np
@@ -498,6 +498,27 @@ class TestProgramEnsemble:
             program_ensemble._atexit_cleanup_hook
         )
 
+    def test_join_stops_the_executor_when_coordinator_shutdown_fails(
+        self, program_ensemble, mocker
+    ):
+        """A failing coordinator shutdown still frees the ensemble for a new run."""
+        program_ensemble.create_programs()
+        program_ensemble.run_one_round(blocking=False)
+        executor = program_ensemble._executor
+        mocker.patch.object(
+            program_ensemble._coordinator,
+            "shutdown",
+            side_effect=RuntimeError("shutdown failed"),
+        )
+
+        with pytest.raises(RuntimeError, match="shutdown failed"):
+            program_ensemble.join()
+
+        with pytest.raises(RuntimeError, match="after shutdown"):
+            executor.submit(int)
+        assert program_ensemble._executor is None
+        assert program_ensemble._coordinator is None
+
     def test_check_all_done_true_when_all_futures_ready(self, program_ensemble):
         future_1 = Future()
         future_2 = Future()
@@ -551,7 +572,7 @@ class TestProgramEnsemble:
         with pytest.raises(RuntimeError, match="Ensemble execution failed"):
             program_ensemble.join()
 
-        mock_shutdown.assert_called_once_with(wait=True)
+        mock_shutdown.assert_called_once_with(wait=True, cancel_futures=False)
         assert program_ensemble._executor is None
         _assert_counts_every_dispatched_program(program_ensemble)
 
@@ -1326,16 +1347,6 @@ class TestProgramEnsemble:
 
         queued.assert_not_called()
         assert program_ensemble._executor is None
-
-    def test_atexit_unregister_failure(self, program_ensemble, mocker):
-        """Test atexit unregister handles TypeError."""
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-        mock_unregister = mocker.patch(
-            "atexit.unregister", side_effect=TypeError("Not registered")
-        )
-        program_ensemble.join()
-        mock_unregister.assert_called_once()
 
     def test_aggregate_results_with_running_executor(self, program_ensemble, mocker):
         """
@@ -2821,6 +2832,25 @@ class TestEnsembleCountAccounting:
 
         assert ensemble.total_circuit_count == 30
         assert ensemble.total_run_time == 10.0
+
+    def test_reset_counts_the_work_of_an_unjoined_dispatch(
+        self, dummy_simulator, _reset_after
+    ):
+        """Work done before a reset stays in the lifetime totals."""
+        ensemble = _AccumulatingEnsemble(
+            backend=dummy_simulator, specs={"a": (10, 2.0), "b": (5, 3.0)}
+        )
+        _reset_after(ensemble)
+        ensemble.create_programs()
+
+        ensemble.run_one_round(
+            blocking=False, batch_config=BatchConfig(mode=BatchMode.OFF)
+        )
+        wait(ensemble.futures)
+        ensemble.reset()
+
+        assert ensemble.total_circuit_count == 15
+        assert ensemble.total_run_time == 5.0
 
     def test_merged_gradients_are_one_vjp_each_and_counted_exactly(
         self, mocker, make_maestro_simulator, _reset_after

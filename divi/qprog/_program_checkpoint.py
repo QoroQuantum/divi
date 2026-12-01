@@ -10,7 +10,7 @@ loading the files lives on the algorithm class itself (which holds the program
 instance and can coordinate the optimizer).
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from divi.qprog._early_stopping import StopReason
+from divi.qprog.checkpointing.errors import CheckpointCorruptedError
 
 if TYPE_CHECKING:
     from divi.qprog.quantum_program import QuantumProgram
@@ -111,6 +112,15 @@ class SubclassState(BaseModel):
     """Container for subclass-specific state."""
 
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+def require_state_keys(state: Mapping[str, Any], *keys: str) -> None:
+    """Raise :class:`CheckpointCorruptedError` naming the ``keys`` absent from ``state``."""
+    missing = [key for key in keys if key not in state]
+    if missing:
+        raise CheckpointCorruptedError(
+            f"Corrupted checkpoint: missing required state keys: {missing}"
+        )
 
 
 class OptimizerConfig(BaseModel):

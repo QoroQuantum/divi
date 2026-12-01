@@ -21,7 +21,7 @@ from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 from divi.qprog.mixins import DataBindingMixin
 
-from ._base import Optimizer
+from ._base import CheckpointableOptimizer
 
 
 def _compute_icans_shots_and_gains(
@@ -176,7 +176,7 @@ class RosalinState(BaseModel):
     nit: int
 
 
-class RosalinOptimizer(Optimizer):
+class RosalinOptimizer(CheckpointableOptimizer):
     r"""ROSALIN with random operator sampling and adaptive shot allocation.
 
     Each iteration evaluates the current loss and the program's complete
@@ -499,11 +499,6 @@ class RosalinOptimizer(Optimizer):
         )
 
     @property
-    def supports_checkpointing(self) -> bool:
-        """ROSALIN persists its iterate, budget, and adaptive allocation state."""
-        return True
-
-    @property
     def has_resume_state(self) -> bool:
         """Whether an iterate from an earlier run is held."""
         return self._theta is not None
@@ -511,7 +506,6 @@ class RosalinOptimizer(Optimizer):
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""
         return {
-            "type": type(self).__name__,
             "learning_rate": self.learning_rate,
             "total_shots": self.total_shots,
             "lipschitz": self.lipschitz,
@@ -537,9 +531,7 @@ class RosalinOptimizer(Optimizer):
         checkpoint_path = Path(checkpoint_dir)
         checkpoint_path.mkdir(parents=True, exist_ok=True)
         state = RosalinState(
-            config={
-                key: value for key, value in self.get_config().items() if key != "type"
-            },
+            config=self.get_config(),
             theta=self._theta.tolist(),
             shots=self._shots.tolist(),
             gradient_ema=self._gradient_ema.tolist(),
@@ -585,6 +577,4 @@ class RosalinOptimizer(Optimizer):
 
     def copy(self) -> Self:
         """Return a fresh optimizer with the same constructor configuration."""
-        config = self.get_config()
-        config.pop("type")
-        return type(self)(**config)
+        return type(self)(**self.get_config())

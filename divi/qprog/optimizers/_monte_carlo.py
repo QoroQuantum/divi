@@ -18,7 +18,7 @@ from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
-from ._base import Optimizer
+from ._base import CheckpointableOptimizer
 
 
 class MonteCarloState(BaseModel):
@@ -42,7 +42,7 @@ class MonteCarloState(BaseModel):
     best_loss: float | None = None
 
 
-class MonteCarloOptimizer(Optimizer):
+class MonteCarloOptimizer(CheckpointableOptimizer):
     """Monte Carlo parameter search (Kalos & Whitlock, *Monte Carlo Methods*, 2008).
 
     Gradient-free stochastic search. Each iteration evaluates ``population_size``
@@ -157,13 +157,8 @@ class MonteCarloOptimizer(Optimizer):
         return self._keep_best_params
 
     def get_config(self) -> dict[str, Any]:
-        """Get optimizer configuration for checkpoint reconstruction.
-
-        Returns:
-            dict[str, Any]: Dictionary containing optimizer type and configuration parameters.
-        """
+        """Return constructor configuration for checkpoint reconstruction."""
         return {
-            "type": "MonteCarloOptimizer",
             "population_size": self._population_size,
             "n_best_sets": self._n_best_sets,
             "keep_best_params": self._keep_best_params,

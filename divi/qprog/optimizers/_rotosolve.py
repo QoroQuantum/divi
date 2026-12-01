@@ -19,7 +19,7 @@ from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
-from ._base import Optimizer
+from ._base import CheckpointableOptimizer
 
 #: Relative improvement below which a step is rounding noise on a flat direction.
 _FLAT_TOLERANCE = 1e-12
@@ -76,7 +76,7 @@ class RotosolveState(BaseModel):
     nit: int
 
 
-class RotosolveOptimizer(Optimizer):
+class RotosolveOptimizer(CheckpointableOptimizer):
     """Rotosolve (Ostaszewski et al.; Nakanishi et al.).
 
     With every other parameter fixed, the cost is a trigonometric polynomial in
@@ -221,7 +221,7 @@ class RotosolveOptimizer(Optimizer):
 
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""
-        return {"type": type(self).__name__, "shuffle": self.shuffle}
+        return {"shuffle": self.shuffle}
 
     def save_state(self, checkpoint_dir: Path | str) -> None:
         """Persist the configuration, the current and best iterates and the

@@ -19,6 +19,8 @@ from divi.exceptions import ExecutionCancelledError
 from divi.pipeline import CircuitPipeline, PipelineEnv
 from divi.pipeline._execution import _wait_for_async_result
 from divi.pipeline.stages import MeasurementStage
+from divi.qprog._program_checkpoint import ProgramCheckpoint
+from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.quantum_program import QuantumProgram
 from divi.reporting._events import (
     EventKind,
@@ -57,8 +59,34 @@ class TestQuantumProgramBase:
         program = ConcreteQuantumProgram(dummy_simulator)
 
         assert program._make_checkpoint(tmp_path) is None
-        assert program._restore_checkpoint("{}", tmp_path) is False
         assert program.has_results() is False
+
+    @pytest.mark.parametrize(
+        "program_type, message",
+        [
+            pytest.param(
+                "VQE",
+                "The completion file in {} was written by a VQE, not a "
+                "ConcreteQuantumProgram.",
+                id="another-program-type",
+            ),
+            pytest.param(
+                "ConcreteQuantumProgram",
+                "ConcreteQuantumProgram cannot restore from a completion file.",
+                id="no-restore-support",
+            ),
+        ],
+    )
+    def test_restore_completion_refuses_a_file_it_cannot_apply(
+        self, dummy_simulator, tmp_path, program_type, message
+    ):
+        checkpoint = ProgramCheckpoint(
+            program_type=program_type, total_circuit_count=0, total_run_time=0.0
+        )
+        (tmp_path / PROGRAM_COMPLETION_FILE).write_text(checkpoint.model_dump_json())
+
+        with pytest.raises(ValueError, match=exact_match(message.format(tmp_path))):
+            ConcreteQuantumProgram(dummy_simulator)._restore_completion(tmp_path)
 
     def test_quantum_program_uses_logging_emitter_by_default(
         self, default_test_simulator

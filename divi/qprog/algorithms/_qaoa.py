@@ -37,7 +37,7 @@ from divi.hamiltonians.trotterization import (
 from divi.pipeline import Stage
 from divi.pipeline.stages import TrotterSpecStage
 from divi.qprog import ParameterSpace, VariationalQuantumAlgorithm
-from divi.qprog._program_checkpoint import _to_jsonable
+from divi.qprog._program_checkpoint import _to_jsonable, require_state_keys
 from divi.qprog.initial_states import InitialState
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.problems import QAOAProblem
@@ -325,15 +325,10 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         """Load QAOA-specific state.
 
         Raises:
-            KeyError: If any required state key is missing (indicates checkpoint corruption).
+            CheckpointCorruptedError: If a required state key is missing.
         """
         super()._load_subclass_state(state)
-        required_keys = ["problem_metadata"]
-        missing_keys = [key for key in required_keys if key not in state]
-        if missing_keys:
-            raise KeyError(
-                f"Corrupted checkpoint: missing required state keys: {missing_keys}"
-            )
+        require_state_keys(state, "problem_metadata")
 
         self.problem_metadata = state["problem_metadata"]
         if "characterization" in state:

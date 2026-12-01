@@ -27,6 +27,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
@@ -327,12 +328,7 @@ class IterativeQAOA(QAOA):
         """Restore the depths run so far and rebuild the ansatz at the saved depth."""
         super()._load_subclass_state(state)
 
-        required_keys = ("depth", "best_depth", "depth_history")
-        missing_keys = [key for key in required_keys if key not in state]
-        if missing_keys:
-            raise KeyError(
-                f"Corrupted checkpoint: missing required state keys: {missing_keys}"
-            )
+        require_state_keys(state, "depth", "best_depth", "depth_history")
 
         self._best_depth = state["best_depth"]
         self._depth_history = [

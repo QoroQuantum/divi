@@ -73,7 +73,7 @@ from divi.exceptions import (
     VJPUnavailableError,
 )
 from divi.qasm import (
-    _format_validation_error_with_context,
+    _format_syntax_error,
     count_qubits,
     validate_qasm,
 )
@@ -931,7 +931,7 @@ class QoroService(AsyncJobBackend):
             try:
                 validate_qasm(circuit)
             except SyntaxError as e:
-                msg = _format_validation_error_with_context(circuit, e)
+                msg = _format_syntax_error(e)
                 raise ValueError(f"Circuit '{key}' is not a valid QASM: {msg}") from e
 
         items = [(label, compress_text(qasm)) for label, qasm in circuits.items()]
@@ -962,7 +962,7 @@ class QoroService(AsyncJobBackend):
             try:
                 validate_qasm(payload.circuit, payload.parameter_names)
             except SyntaxError as e:
-                msg = _format_validation_error_with_context(payload.circuit, e)
+                msg = _format_syntax_error(e)
                 raise ValueError(f"Circuit template is not valid QASM: {msg}") from e
 
             template = {

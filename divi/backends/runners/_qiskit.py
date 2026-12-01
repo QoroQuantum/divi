@@ -83,19 +83,27 @@ def _load_fake_backends() -> dict[int, list]:
     return _FAKE_BACKENDS_CACHE
 
 
-def _find_best_fake_backend(circuit: QuantumCircuit) -> list[type] | None:
-    """Find the best fake backend for a given circuit based on qubit count.
+def _find_best_fake_backend(circuit: QuantumCircuit) -> BackendV2:
+    """Instantiate the smallest fake backend that fits the circuit's qubit count.
 
     Args:
         circuit: QuantumCircuit to find a backend for.
 
     Returns:
-        List of fake backend classes that support the circuit's qubit count, or None.
+        A fake backend with at least as many qubits as the circuit.
+
+    Raises:
+        ValueError: If no fake backend is wide enough.
     """
     fake_backends = _load_fake_backends()
     keys = sorted(fake_backends.keys())
     pos = bisect.bisect_left(keys, circuit.num_qubits)
-    return fake_backends[keys[pos]] if pos < len(keys) else None
+    if pos == len(keys):
+        raise ValueError(
+            f"No fake backend available for circuit with {circuit.num_qubits} qubits. "
+            "Please provide an explicit backend or use a smaller circuit."
+        )
+    return fake_backends[keys[pos]][-1]()
 
 
 # Public API for backward compatibility with tests
@@ -253,13 +261,7 @@ class QiskitSimulator(CircuitRunner):
     def _resolve_backend(self, circuit: QuantumCircuit) -> BackendV2 | None:
         """Resolve the backend from qiskit_backend setting."""
         if self.qiskit_backend == "auto":
-            backend_list = _find_best_fake_backend(circuit)
-            if backend_list is None:
-                raise ValueError(
-                    f"No fake backend available for circuit with {circuit.num_qubits} qubits. "
-                    "Please provide an explicit backend or use a smaller circuit."
-                )
-            return backend_list[-1]()
+            return _find_best_fake_backend(circuit)
         return self.qiskit_backend
 
     def _create_simulator(self, resolved_backend: BackendV2 | None) -> AerSimulator:
@@ -483,15 +485,11 @@ class QiskitSimulator(CircuitRunner):
         """
         qiskit_circuit = QuantumCircuit.from_qasm_str(circuit)
 
-        if qiskit_backend == "auto":
-            if not (backend_list := _find_best_fake_backend(qiskit_circuit)):
-                raise ValueError(
-                    f"No fake backend available for circuit with {qiskit_circuit.num_qubits} qubits. "
-                    "Please provide an explicit backend or use a smaller circuit."
-                )
-            resolved_backend = backend_list[-1]()
-        else:
-            resolved_backend = qiskit_backend
+        resolved_backend = (
+            _find_best_fake_backend(qiskit_circuit)
+            if qiskit_backend == "auto"
+            else qiskit_backend
+        )
 
         transpiled_circuit = transpile(
             qiskit_circuit, resolved_backend, **transpilation_kwargs

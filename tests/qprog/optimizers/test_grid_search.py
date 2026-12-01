@@ -178,9 +178,7 @@ class TestGridSearchOptimizer:
 
     def test_get_config(self):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=10)
-        config = grid.get_config()
-        assert config["type"] == "GridSearchOptimizer"
-        assert config["grid_size"] == 10
+        assert grid.get_config() == {"grid_size": 10}
 
     # -- Checkpointing --
 

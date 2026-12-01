@@ -22,7 +22,6 @@ from divi.qprog.algorithms import (
     ZZFeatureMap,
 )
 from divi.qprog.checkpointing import CheckpointConfig
-from divi.qprog.ensembles._base import _restore_completion
 from divi.qprog.mixins import DataBindingMixin
 from divi.qprog.optimizers import (
     MonteCarloOptimizer,
@@ -41,6 +40,7 @@ from tests.qprog._helpers import (
 from tests.qprog._program_contracts import (
     ObservableMeasuringContractsBase,
     verify_cost_circuit,
+    verify_load_state_rejects_missing_state_key,
 )
 
 
@@ -937,11 +937,21 @@ class TestFitBias:
         )
 
         restored = self._make_biased_qnn(make_qnn, default_test_simulator)
-        _restore_completion(restored, tmp_path)
+        restored._restore_completion(tmp_path)
         restored.labels = self.LABELS + 5.0
 
         assert restored.fitted_bias == program.fitted_bias
         self._assert_bias_fits_the_readout(restored, make_qnn, default_test_simulator)
+
+    def test_restore_rejects_a_state_missing_fit_bias(
+        self, make_qnn, default_test_simulator, tmp_path
+    ):
+        self._checkpointed_biased_qnn(make_qnn, default_test_simulator, tmp_path)
+        restored = self._make_biased_qnn(make_qnn, default_test_simulator)
+
+        verify_load_state_rejects_missing_state_key(
+            tmp_path, "fit_bias", lambda: restored._restore_completion(tmp_path)
+        )
 
     def test_load_rejects_a_mismatched_fit_bias(
         self, make_qnn, default_test_simulator, tmp_path

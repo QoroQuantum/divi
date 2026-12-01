@@ -22,8 +22,8 @@ On each checkpoint, Divi writes **program** state (parameters, losses, iteration
 
 Checkpointing is available to variational programs such as
 :class:`~divi.qprog.algorithms.VQE` and :class:`~divi.qprog.algorithms.QAOA`,
-but the optimizer must also be able to restore its state: its
-:attr:`~divi.qprog.optimizers.Optimizer.supports_checkpointing` must be ``True``.
+but the optimizer must also be able to restore its state: it must be a
+:class:`~divi.qprog.optimizers.CheckpointableOptimizer`.
 Passing a checkpoint directory with any other optimizer raises
 :exc:`ValueError` before the run starts. Each optimizer's class documentation
 states whether it checkpoints and what it restores.
@@ -420,7 +420,7 @@ Load failures can be handled explicitly:
 Limitations
 -----------
 
-- Optimizers whose ``supports_checkpointing`` is ``False`` reject checkpointing
+- Optimizers that are not a ``CheckpointableOptimizer`` reject checkpointing
 - Checkpoints are **not portable** across different Python versions or library versions
 - Problem configuration must be **manually provided** when loading (not stored in checkpoint)
 - A child that is not eligible for mid-round restore restarts from the ensemble

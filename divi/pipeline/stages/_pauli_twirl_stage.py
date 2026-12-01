@@ -42,7 +42,6 @@ from collections.abc import Mapping, Sequence
 from numbers import Integral
 from typing import Any
 
-import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.circuit.library import CXGate, CZGate, IGate, XGate, YGate, ZGate
@@ -55,6 +54,7 @@ from divi.circuits._conversions import _format_bound_param
 from divi.pipeline._result_keys_operations import (
     PARAM_SET_AXIS,
     group_by_base_key,
+    reduce_mean,
     strip_axis_from_label,
 )
 from divi.pipeline.abc import (
@@ -482,23 +482,4 @@ class PauliTwirlStage(BundleStage):
     def reduce(
         self, results: ChildResults, env: PipelineEnv, token: StageToken
     ) -> ChildResults:
-        grouped = group_by_base_key(results, self.axis_name, indexed=False)
-        reduced: ChildResults = {}
-        for base_key, values in grouped.items():
-            if isinstance(values[0], dict):
-                # Per-obs expval dicts — average each observable independently.
-                obs_keys = values[0].keys()
-                reduced[base_key] = {
-                    k: sum(v[k] for v in values) / len(values) for k in obs_keys
-                }
-            elif np.ndim(values[0]) > 0:
-                # Per-observable list[float] from MeasurementStage —
-                # average element-wise.
-                n = len(values)
-                n_obs = len(values[0])
-                reduced[base_key] = [
-                    sum(v[i] for v in values) / n for i in range(n_obs)
-                ]
-            else:
-                reduced[base_key] = sum(values) / len(values)
-        return reduced
+        return reduce_mean(group_by_base_key(results, self.axis_name, indexed=False))

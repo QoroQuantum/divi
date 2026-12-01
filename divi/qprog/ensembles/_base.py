@@ -9,7 +9,7 @@ import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Container, Hashable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from numbers import Integral
@@ -52,6 +52,7 @@ from divi.qprog.ensembles._checkpoint import (
     _round_dir,
 )
 from divi.qprog.mixins import SolutionSamplingMixin
+from divi.qprog.optimizers import CheckpointableOptimizer
 from divi.reporting._events import (
     ProgressEmitter,
     ProgressEvent,
@@ -76,27 +77,6 @@ def _child_seed(seed: int | None, key: int) -> int | None:
         return None
     state = np.random.SeedSequence(seed, spawn_key=(key,)).generate_state(1, np.uint64)
     return int(state[0] >> np.uint64(1))
-
-
-def _restore_completion(program: QuantumProgram, path: Path) -> ProgramCheckpoint:
-    """Restore ``program`` from the completion file in ``path``.
-
-    Raises:
-        ValueError: If the file was written by another program type, or the
-            program cannot restore from it.
-    """
-    checkpoint_json = (path / PROGRAM_COMPLETION_FILE).read_text()
-    metadata = ProgramCheckpoint.model_validate_json(checkpoint_json, extra="ignore")
-    if metadata.program_type != type(program).__name__:
-        raise ValueError(
-            f"The completion file in {path} was written by a "
-            f"{metadata.program_type}, not a {type(program).__name__}."
-        )
-    if not program._restore_checkpoint(checkpoint_json, path):
-        raise ValueError(
-            f"{type(program).__name__} cannot restore from a completion file."
-        )
-    return metadata
 
 
 @dataclass
@@ -200,7 +180,7 @@ class _RoundCheckpointSession:
     def _supports_iterative(program: QuantumProgram) -> bool:
         return (
             isinstance(program, VariationalQuantumAlgorithm)
-            and program.optimizer.supports_checkpointing
+            and isinstance(program.optimizer, CheckpointableOptimizer)
             and program._early_stopping is None
         )
 
@@ -218,7 +198,7 @@ class _RoundCheckpointSession:
             restored = False
             if (path / PROGRAM_COMPLETION_FILE).is_file():
                 try:
-                    metadata = _restore_completion(program, path)
+                    metadata = program._restore_completion(path)
                     recovered_circuits, recovered_runtime = self._recovered_accounting(
                         recovery_state, metadata
                     )
@@ -815,22 +795,7 @@ class ProgramEnsemble(ABC):
                 )
             self._finish_workflow_progress(TerminalStatus.CANCELLED)
 
-        # Stop workers before restoring their temporary backends and emitter
-        # bindings. A worker may own a nested progress context, so allowing it
-        # to outlive teardown can restore an emitter for an already-closed
-        # session.
-        self._cancellation_event.set()
-        if self._coordinator is not None:
-            self._coordinator.shutdown()
-            self._coordinator = None
-
-        if self._executor is not None:
-            self._executor.shutdown(wait=True, cancel_futures=True)
-            self._executor = None
-            self.futures.clear()
-
-        self._release_programs()
-        self._teardown_progress_session()
+        self._end_dispatch(cancel=True)
 
         self._programs.clear()
         self._programs_pending = False
@@ -856,6 +821,37 @@ class ProgramEnsemble(ABC):
         for program in self._programs.values():
             if program._cancellation_event is self._cancellation_event:
                 program._cancellation_event = None
+
+    def _end_dispatch(self, *, cancel: bool) -> None:
+        """Stop the workers, then add their work to the totals and release the
+        programs. ``cancel`` signals running workers and drops queued ones."""
+        if cancel:
+            self._cancellation_event.set()
+        try:
+            coordinator, self._coordinator = self._coordinator, None
+            if coordinator is not None:
+                coordinator.shutdown()
+        finally:
+            try:
+                executor, self._executor = self._executor, None
+                if executor is not None:
+                    executor.shutdown(wait=True, cancel_futures=cancel)
+            finally:
+                baseline = self._dispatch_count_baseline
+                self._total_circuit_count += sum(
+                    program._total_circuit_count - circuits
+                    for program, (circuits, _) in baseline.items()
+                )
+                self._total_run_time += sum(
+                    program._total_run_time - run_time
+                    for program, (_, run_time) in baseline.items()
+                )
+                self._dispatch_count_baseline = {}
+                self.futures.clear()
+                self._future_to_program.clear()
+                self._release_programs()
+                self._teardown_progress_session()
+        atexit.unregister(self._atexit_cleanup_hook)
 
     def _atexit_cleanup_hook(self):
         # This hook is only registered for non-blocking runs.
@@ -1443,8 +1439,8 @@ class ProgramEnsemble(ABC):
                     continue
                 slot_path = _program_checkpoint_path(round_path, slot)
                 try:
-                    _restore_completion(program, slot_path)
-                except (OSError, ValueError) as exc:
+                    program._restore_completion(slot_path)
+                except (OSError, ValueError, CheckpointCorruptedError) as exc:
                     raise CheckpointCorruptedError(
                         f"Program {slot} of the completed round cannot be "
                         f"restored: {exc}",
@@ -1536,7 +1532,7 @@ class ProgramEnsemble(ABC):
         self._cancellation_event = Event()
         self.futures.clear()
         self._future_to_program.clear()
-        # Per-program counter values at dispatch start; join() adds the delta.
+        # Per-program counter values at dispatch start; _end_dispatch adds the delta.
         self._dispatch_count_baseline = {
             program: (program._total_circuit_count, program._total_run_time)
             for program in self._programs.values()
@@ -1566,24 +1562,7 @@ class ProgramEnsemble(ABC):
                 self._future_to_program[future] = program
 
         except BaseException:
-            # Tear down any half-submitted futures and restore all temporary
-            # backend/emitter bindings so the caller can retry cleanly. Signal
-            # every submitted worker and retain ownership until it exits;
-            # otherwise an unbatched worker could outlive the closed session
-            # and race a subsequent dispatch of the same stateful program.
-            self._cancellation_event.set()
-            try:
-                if self._coordinator is not None:
-                    self._coordinator.shutdown()
-                if self._executor is not None:
-                    self._executor.shutdown(wait=True)
-            finally:
-                self._coordinator = None
-                self._executor = None
-                self._release_programs()
-                self._teardown_progress_session()
-                self.futures.clear()
-                self._future_to_program.clear()
+            self._end_dispatch(cancel=True)
             raise
 
         if not blocking:
@@ -2148,42 +2127,7 @@ class ProgramEnsemble(ABC):
             ) from e
 
         finally:
-            self.futures.clear()
-
-            # A second KeyboardInterrupt lands most often in the executor
-            # shutdown below, so the display/listener teardown gets its own
-            # finally — otherwise an orphaned Live would block every later
-            # dispatch on this console.
-            try:
-                # Shutdown coordinator
-                if self._coordinator is not None:
-                    self._coordinator.shutdown()
-                    self._coordinator = None
-
-                # Shutdown executor and wait for all threads to complete
-                # This is critical for Python 3.12 to prevent process hangs
-                if self._executor is not None:
-                    executor, self._executor = self._executor, None
-                    executor.shutdown(wait=True)
-            finally:
-                # With the workers stopped, count every dispatched program's
-                # work, including programs that failed after running circuits.
-                baseline = self._dispatch_count_baseline
-                self._total_circuit_count += sum(
-                    program._total_circuit_count - circuits
-                    for program, (circuits, _) in baseline.items()
-                )
-                self._total_run_time += sum(
-                    program._total_run_time - run_time
-                    for program, (_, run_time) in baseline.items()
-                )
-                self._dispatch_count_baseline = {}
-                self._release_programs()
-                self._teardown_progress_session()
-
-        # After successful cleanup, try to unregister the hook.
-        with suppress(TypeError):
-            atexit.unregister(self._atexit_cleanup_hook)
+            self._end_dispatch(cancel=False)
 
     def _check_ready_for_aggregation(self):
         """Validate that programs exist, are complete, and results are ready."""

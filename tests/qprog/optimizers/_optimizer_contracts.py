@@ -8,7 +8,6 @@ import warnings
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from inspect import Parameter, signature
-from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -85,16 +84,6 @@ def verify_optimizer_descends_from_initial(
     )
 
     assert float(np.atleast_1d(result.fun)[0]) < initial_cost
-
-
-def verify_checkpointing_capability_matches_config(
-    optimizer: Optimizer, _cost_fn: CostFn | None = None
-) -> None:
-    if optimizer.supports_checkpointing:
-        assert isinstance(optimizer.get_config(), dict)
-    else:
-        with pytest.raises(NotImplementedError):
-            optimizer.get_config()
 
 
 def verify_callback_results_are_consistent(
@@ -271,19 +260,6 @@ def verify_gradient_reset_allows_reuse(
     assert np.isfinite(result.fun[0])
 
 
-def verify_no_checkpointing(
-    optimizer: Optimizer, _optimize_kwargs: Mapping[str, Any]
-) -> None:
-    assert optimizer.supports_checkpointing is False
-    with pytest.raises(NotImplementedError):
-        optimizer.get_config()
-    with TemporaryDirectory() as checkpoint_dir:
-        with pytest.raises(NotImplementedError):
-            optimizer.save_state(checkpoint_dir)
-        with pytest.raises(NotImplementedError):
-            type(optimizer).load_state(checkpoint_dir)
-
-
 def _median_descent_ratio(
     factory: Callable[[], Optimizer],
     optimize_kwargs: Mapping[str, Any],
@@ -341,7 +317,6 @@ def verify_descends_despite_failed_evaluations(
 OPTIMIZER_CONTRACTS = (
     verify_final_result_is_consistent,
     verify_optimizer_descends_from_initial,
-    verify_checkpointing_capability_matches_config,
     verify_callback_results_are_consistent,
     verify_reset_allows_reuse,
     verify_reset_preserves_configuration,
@@ -353,7 +328,6 @@ GRADIENT_OPTIMIZER_CONTRACTS = (
     verify_gradient_callback_stop_iteration_propagates,
     verify_gradient_final_result_shape,
     verify_gradient_reset_allows_reuse,
-    verify_no_checkpointing,
 )
 
 NOISY_OPTIMIZER_CONTRACTS = (

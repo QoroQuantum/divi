@@ -1117,7 +1117,7 @@ class TestPortfolioPartitioning:
         assert units.sum() == pytest.approx(3)
         assert energy == pytest.approx(float(problem._objective(np.rint(units))))
 
-    def test_partitioned_run_supports_checkpointing(
+    def test_partitioned_run_checkpoints_its_rounds(
         self, dummy_simulator, tmp_path, pin_shares
     ):
         problem = pin_shares(_partitioned_selection([4, 3], n_holdings=3), {4: 2, 3: 1})

@@ -224,10 +224,8 @@ class LUCJFragmentProgram(QuantumProgram):
             }
         )
 
-    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> bool:
+    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = _LUCJFragmentCheckpoint.model_validate_json(checkpoint_json)
-        if checkpoint.program_type != type(self).__name__:
-            raise ValueError("Checkpoint is for a different program type.")
         artifact = checkpoint_dir / checkpoint.state_file
         with artifact.open("rb") as handle:
             state_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -281,7 +279,6 @@ class LUCJFragmentProgram(QuantumProgram):
             orbital_rotation=arrays["orbital_rotation"],
         )
         self._results["best_probs"] = checkpoint.best_probs
-        return True
 
     def _spec_stage(self):
         return QiskitSpecStage()

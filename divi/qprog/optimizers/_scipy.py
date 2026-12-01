@@ -4,8 +4,7 @@
 
 from collections.abc import Callable
 from enum import Enum
-from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -72,11 +71,6 @@ class ScipyOptimizer(Optimizer):
         super().__init__()
 
         self.method = method
-
-    @property
-    def supports_checkpointing(self) -> bool:
-        """``False`` — scipy.optimize exposes no mid-minimisation state to save."""
-        return False
 
     @property
     def n_param_sets(self) -> int:
@@ -178,56 +172,9 @@ class ScipyOptimizer(Optimizer):
                 options=options,
             )
 
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Save the optimizer's internal state to a checkpoint directory.
-
-        Scipy optimizers do not support saving state mid-minimisation as scipy.optimize
-        does not provide access to the internal optimizer state.
-
-        Args:
-            checkpoint_dir: Directory path where the optimizer state would be saved.
-
-        Raises:
-            NotImplementedError: Always raised, as scipy optimizers cannot save state.
-        """
-        raise NotImplementedError(
-            "ScipyOptimizer does not support state saving. Scipy's optimisation methods "
-            "do not provide access to internal optimizer state during minimisation. "
-            "Please use an optimizer whose supports_checkpointing is True."
-        )
-
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Load the optimizer's internal state from a checkpoint directory.
-
-        Scipy optimizers do not support loading state as they cannot save state.
-
-        Args:
-            checkpoint_dir: Directory path where the optimizer state would be loaded from.
-
-        Raises:
-            NotImplementedError: Always raised, as scipy optimizers cannot load state.
-        """
-        raise NotImplementedError(
-            "ScipyOptimizer does not support state loading. Scipy's optimisation methods "
-            "do not provide access to internal optimizer state during minimisation. "
-            "Please use an optimizer whose supports_checkpointing is True."
-        )
-
     def reset(self) -> None:
         """Reset the optimizer's internal state.
 
         ScipyOptimizer does not maintain internal state between optimisation runs,
         so this method is a no-op.
         """
-
-    def get_config(self) -> dict[str, Any]:
-        """Get optimizer configuration for checkpoint reconstruction.
-
-        Raises:
-            NotImplementedError: ScipyOptimizer does not support checkpointing.
-        """
-        raise NotImplementedError(
-            "ScipyOptimizer does not support checkpointing. Please use an "
-            "optimizer whose supports_checkpointing is True."
-        )

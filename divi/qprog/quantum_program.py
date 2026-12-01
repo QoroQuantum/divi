@@ -43,6 +43,7 @@ from divi.pipeline.stages import (
 )
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.checkpointing import CheckpointConfig
+from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.reporting._events import (
     ProgressEmitter,
     ProgressEvent,
@@ -116,8 +117,30 @@ class QuantumProgram(ABC):
     ) -> ProgramCheckpoint | None:
         return None
 
-    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> bool:
-        return False
+    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
+        raise ValueError(
+            f"{type(self).__name__} cannot restore from a completion file."
+        )
+
+    def _restore_completion(self, checkpoint_dir: Path) -> ProgramCheckpoint:
+        """Restore this program from the completion file in ``checkpoint_dir``.
+
+        Raises:
+            ValueError: If the file was written by another program type, or this
+                program cannot restore from it.
+            CheckpointCorruptedError: If the file lacks state this program needs.
+        """
+        checkpoint_json = (checkpoint_dir / PROGRAM_COMPLETION_FILE).read_text()
+        metadata = ProgramCheckpoint.model_validate_json(
+            checkpoint_json, extra="ignore"
+        )
+        if metadata.program_type != type(self).__name__:
+            raise ValueError(
+                f"The completion file in {checkpoint_dir} was written by a "
+                f"{metadata.program_type}, not a {type(self).__name__}."
+            )
+        self._restore_checkpoint(checkpoint_json, checkpoint_dir)
+        return metadata
 
     def __init__(
         self,

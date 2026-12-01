@@ -44,6 +44,7 @@ from divi.pipeline.stages import (
     resolve_sample_loss,
 )
 from divi.qprog._parameter_space import ParameterSpace
+from divi.qprog._program_checkpoint import require_state_keys
 
 if TYPE_CHECKING:
     from qiskit import QuantumCircuit
@@ -169,6 +170,7 @@ class DataBindingMixin(_MixinBase):
 
     def _load_subclass_state(self, state: Mapping[str, Any]) -> None:
         super()._load_subclass_state(state)
+        require_state_keys(state, "fit_bias")
         if state["fit_bias"] != self._fit_bias:
             raise ValueError(
                 f"The checkpoint was trained with fit_bias={state['fit_bias']}, but "

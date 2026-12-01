@@ -42,6 +42,7 @@ from typing import NamedTuple
 _WS_RE = re.compile(r"\s+")
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_NON_NEWLINE_RE = re.compile(r"[^\n]")
 
 TOKEN_SPECS = [
     ("ARROW", r"->"),
@@ -96,9 +97,15 @@ class Tok(NamedTuple):
     line: int
     col: int
 
+    def error(self, message: str) -> SyntaxError:
+        """A ``SyntaxError`` located at this token."""
+        return SyntaxError(message, (None, self.line, self.col, None))
+
 
 def _strip_comments(src: str) -> str:
-    return _LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub("", src))
+    """Blank out comments, keeping every newline so positions still match ``src``."""
+    src = _BLOCK_COMMENT_RE.sub(lambda m: _NON_NEWLINE_RE.sub(" ", m.group()), src)
+    return _LINE_COMMENT_RE.sub("", src)
 
 
 def _param_regex(parameters: Collection[str]) -> re.Pattern[str] | None:
@@ -145,8 +152,8 @@ def _lex(src: str, parameters: Collection[str] = ()) -> list[Tok]:
         m = TOKEN_REGEX.match(src, i)
         if m is None or m.lastgroup is None:
             snippet = src[i : i + 20].replace("\n", "\\n")
-            raise SyntaxError(
-                f"Illegal character at {line}:{i - line_start + 1}: {snippet!r}"
+            raise Tok("ILLEGAL", snippet, line, i - line_start + 1).error(
+                f"Illegal character {snippet!r}"
             )
         kind = m.lastgroup
         val = m.group(kind)
@@ -230,7 +237,7 @@ class Parser:
             self.i += 1
             return t
         exp = " or ".join(types)
-        raise SyntaxError(f"Expected {exp} at {t.line}:{t.col}, got {t.type}")
+        raise t.error(f"Expected {exp}, got {t.type}")
 
     def accept(self, *types: str) -> Tok | None:
         if self.peek().type in types:
@@ -251,9 +258,9 @@ class Parser:
         self.match("OPENQASM")
         v = self.match("NUMBER")
         if v.value not in ("2.0", "2"):
-            raise SyntaxError(
-                f"Unsupported OPENQASM version '{v.value}' at {v.line}:{v.col}; "
-                f"only OPENQASM 2.0 is supported"
+            raise v.error(
+                f"Unsupported OPENQASM version '{v.value}'; only OPENQASM 2.0 is "
+                "supported"
             )
         self.match("SEMI")
 
@@ -285,7 +292,7 @@ class Parser:
             self.gate_op_stmt_top()
         else:
             tok = self.peek()
-            raise SyntaxError(f"Unexpected token {tok.type} at {tok.line}:{tok.col}")
+            raise tok.error(f"Unexpected token {tok.type}")
 
     # ---- declarations ----
     def _register_decl(self, keyword: str, registers: dict[str, int]):
@@ -293,7 +300,7 @@ class Parser:
         self.match(keyword)
         name = self.match("ID").value
         self.match("LBRACKET")
-        n = self.natural_number_tok()
+        n = int(self.match_natural_number().value)
         self.match("RBRACKET")
         self.match("SEMI")
         self._add_register(registers, name, n)
@@ -302,7 +309,7 @@ class Parser:
         """``<keyword>[n] name;`` or ``<keyword> name;``"""
         self.match(keyword)
         if self.accept("LBRACKET"):
-            n = self.natural_number_tok()
+            n = int(self.match_natural_number().value)
             self.match("RBRACKET")
             name = self.match("ID").value
         else:
@@ -334,9 +341,7 @@ class Parser:
         gname_tok = self.match("ID")
         gname = gname_tok.value
         if gname in BUILTINS:
-            raise SyntaxError(
-                f"Cannot redefine built-in gate '{gname}' at {gname_tok.line}:{gname_tok.col}"
-            )
+            raise gname_tok.error(f"Cannot redefine built-in gate '{gname}'")
         if gname in self.user_gates:
             self._dupe(gname)
         params: tuple[str, ...] = ()
@@ -365,179 +370,111 @@ class Parser:
         return tuple(ids)
 
     # ---- gate operations ----
-    def gate_op_stmt_top(self):
+    def match_gate_call(self) -> tuple[Tok, int]:
+        """Match a gate name and its parameter list; return the name and arity."""
         name_tok = self.match("ID")
         gname = name_tok.value
-
+        n_params = 0
         if self.accept("LPAREN"):
             # Declared parameters only; _expr_atom rejects any other bare ID,
             # so an empty declaration set means no free IDs at all.
             n_params = self._expr_list_count()
             self.match("RPAREN")
-        else:
-            n_params = 0
 
-        # resolve gate signature
         if gname in BUILTINS:
             param_count, arity = BUILTINS[gname]
         elif gname in self.user_gates:
-            param_count, arity = (
-                len(self.user_gates[gname][0]),
-                len(self.user_gates[gname][1]),
-            )
+            params, qubits = self.user_gates[gname]
+            param_count, arity = len(params), len(qubits)
         else:
-            self._unknown_gate(name_tok)
+            raise name_tok.error(f"Unknown gate '{gname}'")
 
         if n_params != param_count:
-            raise SyntaxError(
-                f"Gate '{gname}' expects {param_count} params, got {n_params} at {name_tok.line}:{name_tok.col}"
+            raise name_tok.error(
+                f"Gate '{gname}' expects {param_count} params, got {n_params}"
             )
+        return name_tok, arity
 
-        args, reg_sizes = self.qarg_list_top(arity)
+    def gate_op_stmt_top(self):
+        name_tok, arity = self.match_gate_call()
+        reg_sizes = self.qarg_list_top(arity)
         # broadcast check: all full-register sizes must match if >1
-        sizes = {s for s in reg_sizes if s > 1}
-        if len(sizes) > 1:
-            raise SyntaxError(
-                f"Mismatched register sizes in arguments to '{gname}' at {name_tok.line}:{name_tok.col}"
+        if len({s for s in reg_sizes if s > 1}) > 1:
+            raise name_tok.error(
+                f"Mismatched register sizes in arguments to '{name_tok.value}'"
             )
-
         self.match("SEMI")
 
     def gate_op_stmt_in_body(self):
-        name_tok = self.match("ID")
+        name_tok, arity = self.match_gate_call()
         gname = name_tok.value
-
-        if self.accept("LPAREN"):
-            n_params = self._expr_list_count()
-            self.match("RPAREN")
-        else:
-            n_params = 0
-
-        if gname in BUILTINS:
-            param_count, arity = BUILTINS[gname]
-        elif gname in self.user_gates:
-            param_count, arity = (
-                len(self.user_gates[gname][0]),
-                len(self.user_gates[gname][1]),
-            )
-        else:
-            self._unknown_gate(name_tok)
-
-        if n_params != param_count:
-            raise SyntaxError(
-                f"Gate '{gname}' expects {param_count} params, got {n_params} at {name_tok.line}:{name_tok.col}"
-            )
-
         # In gate bodies, qargs must be local gate-qubit identifiers (no indexing)
         qids = [self._gate_body_qid()]
         while self.accept("COMMA"):
             qids.append(self._gate_body_qid())
         if len(qids) != arity:
-            raise SyntaxError(
-                f"Gate '{gname}' expects {arity} qubit args in body, got {len(qids)} at {name_tok.line}:{name_tok.col}"
+            raise name_tok.error(
+                f"Gate '{gname}' expects {arity} qubit args in body, got {len(qids)}"
             )
-        # Check for duplicate qubit arguments
         if len(set(qids)) != len(qids):
-            raise SyntaxError(
-                f"Duplicate qubit arguments for gate '{gname}' at {name_tok.line}:{name_tok.col}"
-            )
+            raise name_tok.error(f"Duplicate qubit arguments for gate '{gname}'")
         self.match("SEMI")
 
     def _gate_body_qid(self) -> str:
-        if self.peek().type != "ID":
-            t = self.peek()
-            raise SyntaxError(f"Expected gate-qubit id at {t.line}:{t.col}")
+        t = self.peek()
+        if t.type != "ID":
+            raise t.error("Expected gate-qubit id")
         name = self.match("ID").value
         if name not in self.g_qubits:
-            t = self.peek(-1)
-            raise SyntaxError(
-                f"Unknown gate-qubit '{name}' in gate body at {t.line}:{t.col}"
-            )
+            raise t.error(f"Unknown gate-qubit '{name}' in gate body")
         return name
 
     # qarg list at top-level: IDs may be full registers or indexed bits q[i]
-    def qarg_list_top(
-        self, expected_arity: int
-    ) -> tuple[list[tuple[str, int | None]], list[int]]:
-        args = [self.qarg_top()]
+    def qarg_list_top(self, expected_arity: int) -> list[int]:
+        """Match the qubit arguments; return each one's size for broadcasting."""
+        sizes = [self.qarg_top()]
         while self.accept("COMMA"):
-            args.append(self.qarg_top())
-        if len(args) != expected_arity:
+            sizes.append(self.qarg_top())
+        if len(sizes) != expected_arity:
             t = self.peek()
-            raise SyntaxError(
-                f"Expected {expected_arity} qubit args, got {len(args)} at {t.line}:{t.col}"
-            )
-        # return sizes for broadcast check
-        reg_sizes = [(self.qregs[name] if idx is None else 1) for (name, idx) in args]
-        return args, reg_sizes
+            raise t.error(f"Expected {expected_arity} qubit args, got {len(sizes)}")
+        return sizes
 
-    def qarg_top(self) -> tuple[str, int | None]:
+    def qarg_top(self) -> int:
+        """Match a qubit register or one of its qubits; return how many it names."""
+        return self._register_arg(self.qregs, "qreg", "Qubit")
+
+    def _register_arg(self, registers: dict[str, int], kind: str, element: str) -> int:
+        """Match ``name`` or ``name[i]`` of ``registers``; return how many it names."""
         name_tok = self.match("ID")
         name = name_tok.value
-        if name not in self.qregs:
-            raise SyntaxError(
-                f"Unknown qreg '{name}' at {name_tok.line}:{name_tok.col}"
+        if name not in registers:
+            raise name_tok.error(f"Unknown {kind} '{name}'")
+        if not self.accept("LBRACKET"):
+            return registers[name]
+        idx_tok = self.match_natural_number()
+        self.match("RBRACKET")
+        if int(idx_tok.value) >= registers[name]:
+            raise idx_tok.error(
+                f"{element} index {idx_tok.value} out of range for "
+                f"'{name}[{registers[name]}]'"
             )
-        if self.accept("LBRACKET"):
-            idx_tok = self.natural_number_tok_tok()
-            self.match("RBRACKET")
-            if int(idx_tok.value) >= self.qregs[name]:
-                raise SyntaxError(
-                    f"Qubit index {idx_tok.value} out of range for '{name}[{self.qregs[name]}]' at {idx_tok.line}:{idx_tok.col}"
-                )
-            return (name, int(idx_tok.value))
-        return (name, None)  # full register
+        return 1
 
     # ---- measure/reset/barrier/if ----
     def measure_stmt(self):
         self.match("MEASURE")
-        q_t, q_sz = self._measure_qarg()
+        q_sz = self.qarg_top()
         self.match("ARROW")
-        c_t, c_sz = self._measure_carg()
+        c_sz = self._register_arg(self.cregs, "creg", "Bit")
         if q_sz != c_sz:
             t = self.peek()
-            raise SyntaxError(
-                f"Measurement size mismatch {q_sz} -> {c_sz} at {t.line}:{t.col}"
-            )
+            raise t.error(f"Measurement size mismatch {q_sz} -> {c_sz}")
         self.match("SEMI")
-
-    def _measure_arg(
-        self, registers: dict[str, int], kind: str, element: str
-    ) -> tuple[str, int]:
-        name_tok = self.match("ID")
-        name = name_tok.value
-        if name not in registers:
-            raise SyntaxError(
-                f"Unknown {kind} '{name}' at {name_tok.line}:{name_tok.col}"
-            )
-        if self.accept("LBRACKET"):
-            idx = self.natural_number_tok()
-            self.match("RBRACKET")
-            if idx >= registers[name]:
-                raise SyntaxError(f"{element} index {idx} out of range for '{name}'")
-            return (f"{name}[{idx}]", 1)
-        return (name, registers[name])
-
-    def _measure_qarg(self) -> tuple[str, int]:
-        return self._measure_arg(self.qregs, "qreg", "Qubit")
-
-    def _measure_carg(self) -> tuple[str, int]:
-        return self._measure_arg(self.cregs, "creg", "Bit")
 
     def reset_stmt(self):
         self.match("RESET")
-        # allow full reg or single index
-        name_tok = self.match("ID")
-        name = name_tok.value
-        if name not in self.qregs:
-            raise SyntaxError(
-                f"Unknown qreg '{name}' at {name_tok.line}:{name_tok.col}"
-            )
-        if self.accept("LBRACKET"):
-            idx = self.natural_number_tok()
-            self.match("RBRACKET")
-            if idx >= self.qregs[name]:
-                raise SyntaxError(f"Qubit index {idx} out of range for '{name}'")
+        self.qarg_top()
         self.match("SEMI")
 
     def barrier_stmt(self):
@@ -554,14 +491,12 @@ class Parser:
         cname_tok = self.match("ID")
         cname = cname_tok.value
         if cname not in self.cregs:
-            raise SyntaxError(
-                f"Unknown creg '{cname}' at {cname_tok.line}:{cname_tok.col}"
-            )
+            raise cname_tok.error(f"Unknown creg '{cname}'")
         self.match("EQ")
-        val_tok = self.natural_number_tok_tok()
+        val_tok = self.match_natural_number()
         self.match("RPAREN")
         if int(val_tok.value) >= (1 << self.cregs[cname]):
-            raise SyntaxError(
+            raise val_tok.error(
                 f"if() value {val_tok.value} exceeds creg width {self.cregs[cname]}"
             )
         # must be a single gate op
@@ -609,9 +544,7 @@ class Parser:
             # Gate bodies see only their own formals, so a caller-declared
             # placeholder is an unknown symbol there.
             if self.in_gate_def and t.value not in self.g_params:
-                raise SyntaxError(
-                    f"Unknown symbol '{t.value}' in expression at {t.line}:{t.col}"
-                )
+                raise t.error(f"Unknown symbol '{t.value}' in expression")
             self.match("PARAM")
             return
         if t.type == "NUMBER":
@@ -628,45 +561,27 @@ class Parser:
             self.match("RPAREN")
             return
         if t.type == "ID":
-            id_tok = self.match("ID")
-            ident = id_tok.value
-            if ident not in self.g_params:
-                raise SyntaxError(
-                    f"Unknown symbol '{ident}' in expression at {id_tok.line}:{id_tok.col}"
-                )
+            self.match("ID")
+            if t.value not in self.g_params:
+                raise t.error(f"Unknown symbol '{t.value}' in expression")
             return
         if t.type == "LPAREN":
             self.match("LPAREN")
             self._expr()
             self.match("RPAREN")
             return
-        raise SyntaxError(
-            f"Unexpected token {t.type} in expression at {t.line}:{t.col}"
-        )
+        raise t.error(f"Unexpected token {t.type} in expression")
 
     # ---- numbers / errors ----
-    def natural_number_tok(self) -> int:
+    def match_natural_number(self) -> Tok:
         t = self.match("NUMBER")
         if "." in t.value or "e" in t.value.lower():
-            raise SyntaxError(
-                f"Expected natural number at {t.line}:{t.col}, got {t.value}"
-            )
-        return int(t.value)
-
-    def natural_number_tok_tok(self) -> Tok:
-        t = self.match("NUMBER")
-        if "." in t.value or "e" in t.value.lower():
-            raise SyntaxError(
-                f"Expected natural number at {t.line}:{t.col}, got {t.value}"
-            )
+            raise t.error(f"Expected natural number, got {t.value}")
         return t
 
     def _dupe(self, name: str):
         t = self.peek()
-        raise SyntaxError(f"Redefinition of '{name}' at {t.line}:{t.col}")
-
-    def _unknown_gate(self, tok: Tok):
-        raise SyntaxError(f"Unknown gate '{tok.value}' at {tok.line}:{tok.col}")
+        raise t.error(f"Redefinition of '{name}'")
 
 
 # ---------- Public API ----------
@@ -708,8 +623,24 @@ def _check_text_substitution(
         resolved = resolved.replace(name, _SUBSTITUTED)
 
 
+def _parse(src: str, parameters: Collection[str] = ()) -> Parser:
+    """Lex and parse ``src``; a ``SyntaxError`` carries its source line as ``text``."""
+    try:
+        parser = Parser(_lex(src, parameters), parameters)
+        parser.parse()
+    except SyntaxError as exc:
+        lines = src.split("\n")
+        if exc.lineno is not None and exc.lineno <= len(lines):
+            exc.text = lines[exc.lineno - 1]
+        raise
+    return parser
+
+
 def validate_qasm(src: str, parameters: Collection[str] = ()) -> None:
     """Validate QASM syntax, raising SyntaxError on error.
+
+    A located error carries the standard ``lineno``, ``offset`` and ``text``
+    attributes.
 
     Args:
         src: The QASM source to validate.
@@ -723,18 +654,13 @@ def validate_qasm(src: str, parameters: Collection[str] = ()) -> None:
             not occur outside its gate arguments, inside a number, or
             contain whitespace or an operator.
     """
-    toks = _lex(src, parameters)
-    Parser(toks, parameters).parse()
-    _check_text_substitution(_strip_comments(src), parameters, toks)
+    parser = _parse(src, parameters)
+    _check_text_substitution(_strip_comments(src), parameters, parser.toks)
 
 
 def validate_qasm_count_qubits(src: str) -> int:
     """Validate QASM and return the total number of qubits, raising SyntaxError on error."""
-    toks = _lex(src)
-    parser = Parser(toks)
-    parser.parse()
-    # Sum all qubit register sizes to get total qubit count
-    return sum(parser.qregs.values())
+    return sum(_parse(src).qregs.values())
 
 
 _QUBIT_DECL_RE = re.compile(
@@ -789,13 +715,9 @@ def is_valid_qasm(src: str, parameters: Collection[str] = ()) -> bool:
         return False
 
 
-def _format_validation_error_with_context(qasm: str, exc: SyntaxError) -> str:
-    """Append the offending line to a validation error when line:col is present."""
-    msg = str(exc)
-    m = re.search(r"at (\d+):\d+", msg)
-    if m:
-        line_no = int(m.group(1))
-        lines = qasm.splitlines()
-        if 1 <= line_no <= len(lines):
-            msg = f"{msg}\n  Line {line_no}: {lines[line_no - 1]}"
-    return msg
+def _format_syntax_error(exc: SyntaxError) -> str:
+    """The error message with its line and column, then the offending source line."""
+    if exc.lineno is None:
+        return str(exc)
+    message = f"{exc.msg} (line {exc.lineno}, column {exc.offset})"
+    return f"{message}\n  {exc.text}" if exc.text else message

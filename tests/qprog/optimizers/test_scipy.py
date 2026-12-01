@@ -16,12 +16,6 @@ from tests.qprog.optimizers._helpers import (
     sphere_cost_fn_single,
 )
 
-_SCIPY_STATE = (
-    "Scipy's optimisation methods do not provide access to internal optimizer "
-    "state during minimisation. Please use an optimizer whose "
-    "supports_checkpointing is True."
-)
-
 
 def _blas_threads():
     return {
@@ -82,33 +76,6 @@ class TestScipyOptimizer:
     def setup(self):
         self.n_params = 4
         self.rng = np.random.default_rng(42)
-
-    @pytest.mark.parametrize(
-        ("call", "message"),
-        [
-            (
-                lambda tmp_path: ScipyOptimizer(ScipyMethod.L_BFGS_B).save_state(
-                    tmp_path / "checkpoint"
-                ),
-                f"ScipyOptimizer does not support state saving. {_SCIPY_STATE}",
-            ),
-            (
-                lambda tmp_path: ScipyOptimizer.load_state(tmp_path / "checkpoint"),
-                f"ScipyOptimizer does not support state loading. {_SCIPY_STATE}",
-            ),
-            (
-                lambda tmp_path: ScipyOptimizer(ScipyMethod.L_BFGS_B).get_config(),
-                "ScipyOptimizer does not support checkpointing. Please use an "
-                "optimizer whose supports_checkpointing is True.",
-            ),
-        ],
-        ids=["save_state", "load_state", "get_config"],
-    )
-    def test_checkpointing_entry_points_raise_not_implemented(
-        self, call, message, tmp_path
-    ):
-        with pytest.raises(NotImplementedError, match=exact_match(message)):
-            call(tmp_path)
 
     def test_optimize_without_initial_params_raises(self):
         """ScipyOptimizer cannot resume, so initial_params is always required."""

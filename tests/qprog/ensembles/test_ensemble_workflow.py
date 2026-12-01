@@ -93,11 +93,10 @@ class _TerminalTestProgram(QuantumProgram):
             value=self.value,
         )
 
-    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> bool:
+    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = _TerminalTestCheckpoint.model_validate_json(checkpoint_json)
         self.value = checkpoint.value
         self.restored_from = checkpoint_dir
-        return True
 
 
 class _TerminalTestEnsemble(ProgramEnsemble):
@@ -1018,11 +1017,9 @@ class TestEnsembleCheckpointing:
         ]
         for child in children:
             (child.path / PROGRAM_COMPLETION_FILE).write_text("{}")
-        mocker.patch.object(
-            ensemble_module,
-            "_restore_completion",
-            return_value=mocker.Mock(total_circuit_count=1, total_run_time=1.0),
-        )
+            child.program._restore_completion.return_value = mocker.Mock(
+                total_circuit_count=1, total_run_time=1.0
+            )
         session = _iterative_session(children)
 
         session._recover(

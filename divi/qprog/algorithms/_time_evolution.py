@@ -228,12 +228,9 @@ class TimeEvolution(_EvolutionProgram):
             raise RuntimeError("TimeEvolution has no completed results to checkpoint.")
         return _TimeEvolutionCheckpoint._from_program(self)
 
-    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> bool:
+    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = _TimeEvolutionCheckpoint.model_validate_json(checkpoint_json)
-        if checkpoint.program_type != type(self).__name__:
-            raise ValueError("Checkpoint is for a different program type.")
         self._results["evolved_state_measurement"] = checkpoint.results
-        return True
 
     def __init__(
         self,
@@ -433,14 +430,11 @@ class _IncrementalTrajectory(_EvolutionProgram):
             )
         return _IncrementalTrajectoryCheckpoint._from_program(self)
 
-    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> bool:
+    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = _IncrementalTrajectoryCheckpoint.model_validate_json(
             checkpoint_json
         )
-        if checkpoint.program_type != type(self).__name__:
-            raise ValueError("Checkpoint is for a different program type.")
         self._results["evolved_state_measurement"] = checkpoint.results
-        return True
 
     @property
     def results(self) -> list[float] | list[list[float]]:

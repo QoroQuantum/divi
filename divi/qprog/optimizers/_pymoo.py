@@ -30,7 +30,7 @@ from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
-from ._base import Optimizer
+from ._base import CheckpointableOptimizer
 
 if TYPE_CHECKING:
     from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
@@ -70,7 +70,7 @@ def _plain_python(value: Any) -> Any:
     return value
 
 
-class PymooOptimizer(Optimizer):
+class PymooOptimizer(CheckpointableOptimizer):
     """
     Optimizer wrapper for pymoo optimisation algorithms and CMA-ES.
 
@@ -135,13 +135,8 @@ class PymooOptimizer(Optimizer):
         return {"parameter_space": lambda: program.parameter_space}
 
     def get_config(self) -> dict[str, Any]:
-        """Get optimizer configuration for checkpoint reconstruction.
-
-        Returns:
-            dict[str, Any]: Dictionary containing optimizer type and configuration parameters.
-        """
+        """Return constructor configuration for checkpoint reconstruction."""
         return {
-            "type": "PymooOptimizer",
             "method": self.method.value,
             "population_size": self.population_size,
             **self.algorithm_kwargs,

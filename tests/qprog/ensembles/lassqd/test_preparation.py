@@ -17,6 +17,7 @@ ffsim = pytest.importorskip("ffsim")
 from pyscf import cc, gto, lib, scf
 
 from divi.circuits._core import lower_to_basis_gates
+from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.ensembles.lassqd import _preparation as preparation
 from divi.qprog.ensembles.lassqd._preparation import (
     LUCJFragmentProgram,
@@ -1097,7 +1098,7 @@ def test_lucj_fragment_checkpoint_restores_without_preparing_or_sampling(
     prepare.reset_mock()
     submit.reset_mock()
 
-    assert restored._restore_checkpoint(checkpoint.model_dump_json(), tmp_path) is True
+    restored._restore_checkpoint(checkpoint.model_dump_json(), tmp_path)
 
     assert "phase" not in checkpoint.model_dump()
     prepare.assert_not_called()
@@ -1190,7 +1191,8 @@ def _restore_completed_state(
         state_sha256=state_sha256,
         best_probs={0: {"0011": 1.0}},
     )
-    return program._restore_checkpoint(checkpoint.model_dump_json(), directory)
+    (directory / PROGRAM_COMPLETION_FILE).write_text(checkpoint.model_dump_json())
+    program._restore_completion(directory)
 
 
 def test_completed_fragment_state_is_refused_for_another_program_type(
@@ -1199,7 +1201,11 @@ def test_completed_fragment_state_is_refused_for_another_program_type(
     program = _two_orbital_program(dummy_simulator)
 
     with pytest.raises(
-        ValueError, match=exact_match("Checkpoint is for a different program type.")
+        ValueError,
+        match=exact_match(
+            f"The completion file in {tmp_path} was written by a VQE, not a "
+            "LUCJFragmentProgram."
+        ),
     ):
         _restore_completed_state(
             program, tmp_path, _completed_state_arrays(), program_type="VQE"

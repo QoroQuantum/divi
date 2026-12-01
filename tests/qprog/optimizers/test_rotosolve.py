@@ -328,7 +328,7 @@ def test_config_and_copy_preserve_the_shuffle_setting():
 
     copied = optimizer.copy()
 
-    assert optimizer.get_config() == {"type": "RotosolveOptimizer", "shuffle": True}
+    assert optimizer.get_config() == {"shuffle": True}
     assert copied.get_config() == optimizer.get_config()
     assert not copied.has_resume_state
 

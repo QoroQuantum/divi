@@ -4,8 +4,7 @@
 
 import warnings
 from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -127,12 +126,6 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
                 "the stochastic-fidelity metric, or pass a closed-form estimator "
                 "(PullbackMetricEstimator, FubiniStudyMetricEstimator)."
             )
-
-    @property
-    def supports_checkpointing(self) -> bool:
-        """``False`` — QNG's only state is the parameter vector, already persisted
-        by the variational algorithm's program state."""
-        return False
 
     @property
     def n_param_sets(self) -> int:
@@ -281,45 +274,6 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
                 else "Optimisation failed: no finite cost value was observed in "
                 f"{max_iterations} iterations."
             ),
-        )
-
-    def get_config(self) -> dict[str, Any]:
-        """QNGOptimizer does not support checkpointing.
-
-        Raises:
-            NotImplementedError: Always. The only optimizer state is the current
-                parameter vector, which the variational algorithm already
-                checkpoints via its parameter history.
-        """
-        raise NotImplementedError(
-            "QNGOptimizer does not support checkpointing. Its only state is the "
-            "current parameter vector, which is already persisted by the "
-            "variational algorithm's program state."
-        )
-
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """QNGOptimizer does not support state saving.
-
-        Raises:
-            NotImplementedError: Always; see :meth:`get_config`.
-        """
-        raise NotImplementedError(
-            "QNGOptimizer does not support state saving. Its only state is the "
-            "current parameter vector, which is already persisted by the "
-            "variational algorithm's program state."
-        )
-
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """QNGOptimizer does not support state loading.
-
-        Raises:
-            NotImplementedError: Always; see :meth:`get_config`.
-        """
-        raise NotImplementedError(
-            "QNGOptimizer does not support state loading. Its only state is the "
-            "current parameter vector, which is already persisted by the "
-            "variational algorithm's program state."
         )
 
     def reset(self) -> None:

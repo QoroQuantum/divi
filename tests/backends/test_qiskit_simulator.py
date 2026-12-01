@@ -109,19 +109,18 @@ def test_fake_backend_sizes_match_their_keys():
 @pytest.mark.parametrize(
     "n_qubits, expected",
     [
-        pytest.param(3, FAKE_BACKENDS[5], id="small_circuit_gets_5q_backend"),
-        pytest.param(20, FAKE_BACKENDS[20], id="large_circuit_gets_20q_backend"),
-        pytest.param(100, None, id="exceeds_all_backends"),
+        pytest.param(3, FAKE_BACKENDS[5][-1], id="small_circuit_gets_5q_backend"),
+        pytest.param(20, FAKE_BACKENDS[20][-1], id="large_circuit_gets_20q_backend"),
     ],
 )
 def test_find_best_fake_backend(n_qubits, expected):
-    """_find_best_fake_backend picks the smallest fitting backend, or None if none fit."""
+    """_find_best_fake_backend instantiates the smallest fitting backend."""
     circuit = QuantumCircuit(n_qubits)
     circuit.h(0)
     circuit.cx(0, 1)
     circuit.measure_all()
 
-    assert _find_best_fake_backend(circuit) == expected
+    assert type(_find_best_fake_backend(circuit)) is expected
 
 
 class TestQiskitSimulatorInit:

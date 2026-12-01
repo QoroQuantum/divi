@@ -631,7 +631,6 @@ def test_rosalin_config_and_copy_preserve_constructor_settings():
     copied = optimizer.copy()
 
     assert config == {
-        "type": "RosalinOptimizer",
         "learning_rate": 0.1,
         "total_shots": 100,
         "lipschitz": 2.0,
@@ -670,7 +669,6 @@ def test_rosalin_checkpoint_resume_matches_uninterrupted_run(tmp_path):
         max_iterations=3,
     )
 
-    assert resumed.supports_checkpointing is True
     assert resumed.get_config() == interrupted.get_config()
     assert actual.nit == expected.nit == 5
     assert actual.shots_used == expected.shots_used

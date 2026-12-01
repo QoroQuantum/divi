@@ -71,8 +71,9 @@ Program-Specific Constraints
   gradient raises :exc:`NotImplementedError` for a program without one.
 - A loss computed from raw measurement counts has no gradient, so it needs a
   gradient-free optimizer.
-- Checkpointing requires an optimizer whose ``supports_checkpointing`` is
-  ``True``. See :doc:`resuming_long_runs`.
+- Checkpointing requires a
+  :class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
+  :doc:`resuming_long_runs`.
 
 .. _rosalin-optimizer:
 

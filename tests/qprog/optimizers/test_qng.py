@@ -306,29 +306,6 @@ def test_non_finite_natural_gradient_raises(grad, step_size, message):
         opt._compute_natural_gradient(grad, np.eye(2))
 
 
-_NO_CHECKPOINTING = (
-    "QNGOptimizer does not support {}. Its only state is the current parameter "
-    "vector, which is already persisted by the variational algorithm's program "
-    "state."
-)
-
-
-@pytest.mark.parametrize(
-    "call, feature",
-    [
-        (lambda tmp_path: QNGOptimizer().get_config(), "checkpointing"),
-        (lambda tmp_path: QNGOptimizer().save_state(tmp_path), "state saving"),
-        (lambda tmp_path: QNGOptimizer.load_state(tmp_path), "state loading"),
-    ],
-    ids=["get_config", "save_state", "load_state"],
-)
-def test_checkpointing_entry_points_raise(call, feature, tmp_path):
-    with pytest.raises(
-        NotImplementedError, match=exact_match(_NO_CHECKPOINTING.format(feature))
-    ):
-        call(tmp_path)
-
-
 def test_rejects_a_fidelity_sampling_estimator():
     message = (
         "StochasticFidelityMetricEstimator estimates the metric from sampled "

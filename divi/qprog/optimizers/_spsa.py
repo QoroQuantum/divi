@@ -4,7 +4,6 @@
 
 import warnings
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -330,37 +329,6 @@ class _SPSAConfigMixin:
             )
             return True
         return already_warned
-
-    @property
-    def supports_checkpointing(self) -> bool:
-        """``False`` — like QNG, the only persistent state is the parameter vector,
-        already persisted by the variational algorithm's program state."""
-        return False
-
-    def get_config(self) -> dict[str, Any]:
-        """Not supported; see :attr:`supports_checkpointing`."""
-        raise NotImplementedError(
-            f"{type(self).__name__} does not support checkpointing. Its only "
-            "persistent state is the current parameter vector, already persisted "
-            "by the variational algorithm's program state."
-        )
-
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Not supported; see :meth:`get_config`."""
-        raise NotImplementedError(
-            f"{type(self).__name__} does not support state saving. Its only "
-            "persistent state is the current parameter vector, already persisted "
-            "by the variational algorithm's program state."
-        )
-
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str):
-        """Not supported; see :meth:`get_config`."""
-        raise NotImplementedError(
-            f"{cls.__name__} does not support state loading. Its only persistent "
-            "state is the current parameter vector, already persisted by the "
-            "variational algorithm's program state."
-        )
 
     def reset(self) -> None:
         """No-op: no internal state is kept between runs."""

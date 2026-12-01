@@ -6,7 +6,7 @@
 
 Results flow through the pipeline keyed by tuples of ``(axis_name, value)``
 pairs. The helpers here parse those keys, group results by axis, reduce the
-groups (mean / ordered postprocess / histogram merge), and route backend labels
+groups (mean / ordered postprocess), and route backend labels
 back to their source branch keys. Stages that fan out along an axis (ham, qem,
 obs_group, param_set, ...) and the code that consumes finished results both
 build on this shared vocabulary.
@@ -173,19 +173,16 @@ def group_by_branch_and_param_set(
 def reduce_mean(
     grouped: Mapping[tuple[Any, ...], list[Any]],
 ) -> ChildResults:
-    """Reduce grouped values by averaging (e.g. Trotter ham samples).
+    """Reduce grouped values to their mean, per base key.
 
-    For ``EXPVALS`` results only. Each entry's values may be scalars (the
-    standard case — averaged arithmetically) or per-observable lists of equal
-    length emitted by a multi-observable
-    :class:`~divi.pipeline.stages.MeasurementStage` postprocess (averaged
-    element-wise so each observable's mean is preserved). For ``PROBS`` /
-    ``COUNTS`` histograms (bitstring→probability dicts) use
-    :func:`reduce_merge_histograms` instead.
+    Scalars are averaged arithmetically, and per-observable lists of equal
+    length element-wise, so each observable keeps its mean. Histograms
+    (``PROBS`` / ``COUNTS`` bitstring dicts) are averaged over the union of
+    their bitstrings, a bitstring missing from one histogram counting as zero
+    there.
 
     Raises:
-        TypeError: If a grouped value is a dict (a ``PROBS`` / ``COUNTS``
-            histogram), naming :func:`reduce_merge_histograms` as the fix.
+        ValueError: If a base key has no values.
 
     Example::
 
@@ -193,19 +190,21 @@ def reduce_mean(
         {(('circ', 0),): 2.0}
         >>> reduce_mean({(('circ', 0),): [[1.0, 5.0], [3.0, 7.0]]})
         {(('circ', 0),): [2.0, 6.0]}
+        >>> reduce_mean({(('circ', 0),): [{'00': 0.6, '11': 0.4}, {'00': 0.8}]})
+        {(('circ', 0),): {'00': 0.7, '11': 0.2}}
     """
     out: ChildResults = {}
     for base_key, values in grouped.items():
         if not values:
             raise ValueError(f"reduce_mean got no values to average for {base_key}.")
-        if isinstance(values[0], dict):
-            raise TypeError(
-                "reduce_mean expects EXPVALS values (a float or a per-observable "
-                "list of floats), but got a dict — that is a PROBS/COUNTS "
-                "histogram. Use reduce_merge_histograms for probability/counts "
-                "results."
-            )
-        out[base_key] = np.mean(np.asarray(values, dtype=float), axis=0).tolist()
+        if isinstance(values[0], Mapping):
+            keys = dict.fromkeys(key for value in values for key in value)
+            out[base_key] = {
+                key: sum(value.get(key, 0.0) for value in values) / len(values)
+                for key in keys
+            }
+        else:
+            out[base_key] = np.mean(np.asarray(values, dtype=float), axis=0).tolist()
     return out
 
 
@@ -238,52 +237,6 @@ def reduce_postprocess_ordered(
             else postprocess_fn
         )
         reduced[base_key] = fn(ordered)
-    return reduced
-
-
-def reduce_merge_histograms(
-    grouped: Mapping[tuple[Any, ...], list[dict[str, float]]],
-) -> ChildResults:
-    """Reduce grouped probability dicts by averaging across groups.
-
-    For ``PROBS`` / ``COUNTS`` results only: for each base_key, collects all
-    probability dicts, unions all bitstrings, and averages the probability
-    values. Used by ``TrotterSpecStage`` in measurement pipelines to merge
-    probability histograms across Hamiltonian samples. For ``EXPVALS`` results
-    (floats or per-observable lists) use :func:`reduce_mean` instead.
-
-    Raises:
-        TypeError: If a grouped value is not a dict (an ``EXPVALS`` float or
-            list), naming :func:`reduce_mean` as the fix.
-
-    Example::
-
-        >>> grouped = {(('circ', 0),): [{'00': 0.6, '11': 0.4}, {'00': 0.8, '11': 0.2}]}
-        >>> reduce_merge_histograms(grouped)
-        {(('circ', 0),): {'00': 0.7, '11': 0.3}}
-    """
-    reduced: ChildResults = {}
-    for base_key, prob_dicts in grouped.items():
-        if not prob_dicts:
-            reduced[base_key] = {}
-            continue
-
-        if not isinstance(prob_dicts[0], dict):
-            raise TypeError(
-                "reduce_merge_histograms expects PROBS/COUNTS values "
-                "(bitstring→probability dicts), but got "
-                f"{type(prob_dicts[0]).__name__} — that is an EXPVALS value. "
-                "Use reduce_mean for expectation-value results."
-            )
-
-        all_bitstrings: set[str] = set()
-        for probs in prob_dicts:
-            all_bitstrings.update(probs.keys())
-
-        n = len(prob_dicts)
-        reduced[base_key] = {
-            bs: sum(p.get(bs, 0.0) for p in prob_dicts) / n for bs in all_bitstrings
-        }
     return reduced
 
 

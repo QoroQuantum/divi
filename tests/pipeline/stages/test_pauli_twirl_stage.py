@@ -197,6 +197,11 @@ def test_bodies_share_twirl_labels_for_each_twirl_index(dummy_pipeline_env):
             {0: 3.0, 1: 6.0},
             id="dict",
         ),
+        pytest.param(
+            [{"00": 1.0}, {"00": 0.5, "11": 0.5}, {"11": 1.0}],
+            {"00": 0.5, "11": 0.5},
+            id="histograms-with-different-bitstrings",
+        ),
     ],
 )
 def test_reduce_averages_twirls_per_base_key(dummy_pipeline_env, values, expected):

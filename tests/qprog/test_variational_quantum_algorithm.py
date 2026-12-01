@@ -32,9 +32,12 @@ from divi.qprog.checkpointing import CheckpointConfig, list_checkpoints
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.optimizers import (
+    CheckpointableOptimizer,
     GridSearchOptimizer,
     MonteCarloOptimizer,
-    Optimizer,
+    QNGOptimizer,
+    QNSPSAOptimizer,
+    QUIVEROptimizer,
     ScipyMethod,
     ScipyOptimizer,
     SPSAOptimizer,
@@ -245,7 +248,7 @@ class BaseVariationalQuantumAlgorithmTest:
 
     def _create_mock_optimizer(self, mocker, n_param_sets=1):
         """Helper to create a mock optimizer with specified n_param_sets."""
-        mock_optimizer = mocker.MagicMock()
+        mock_optimizer = mocker.MagicMock(spec=CheckpointableOptimizer)
         mock_optimizer.n_param_sets = n_param_sets
         mock_optimizer.has_resume_state = False
         return mock_optimizer
@@ -1776,7 +1779,7 @@ class TestCheckpointing:
         assert "sentinel" in fresh._preprocessor_pipeline_cache
 
     def test_grid_search_checkpoint_round_trips(self, mock_backend, tmp_path):
-        """Every optimizer that reports supports_checkpointing can be loaded back."""
+        """A CheckpointableOptimizer's checkpoint can be loaded back."""
         grid = np.linspace(0.0, 1.0, 12).reshape(3, 4)
         program = SampleVQAProgram(
             circ_count=0,
@@ -2148,6 +2151,32 @@ class TestCheckpointing:
 
         assert sample_program._results["best_probs"] == {0: {"01": 1.0}}
         assert (tmp_path / PROGRAM_COMPLETION_FILE).is_file()
+
+    @pytest.mark.parametrize(
+        "optimizer",
+        [
+            pytest.param(ScipyOptimizer(method=ScipyMethod.COBYLA), id="scipy"),
+            pytest.param(SPSAOptimizer(), id="spsa"),
+            pytest.param(QNSPSAOptimizer(), id="qnspsa"),
+            pytest.param(QUIVEROptimizer(), id="quiver"),
+            pytest.param(QNGOptimizer(), id="qng"),
+        ],
+    )
+    def test_a_checkpoint_dir_needs_a_checkpointable_optimizer(
+        self, sample_program, tmp_path, optimizer
+    ):
+        sample_program.optimizer = optimizer
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                f"{type(optimizer).__name__} does not support checkpointing; use a "
+                "CheckpointableOptimizer or drop the checkpoint directory."
+            ),
+        ):
+            sample_program.run(
+                checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path)
+            )
 
     def test_later_sample_lands_in_the_completion_file(
         self, sample_program, tmp_path, mocker
@@ -2997,9 +3026,7 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
             program, "_evaluate_cost_param_sets", return_value={0: -0.5}
         )
         self._setup_optimizer_with_flat_losses(program, mocker, n_iterations=100)
-        program.optimizer.get_config.side_effect = lambda: {
-            "type": "MonteCarloOptimizer"
-        }
+        program.optimizer.get_config.return_value = {}
         program.optimizer.save_state.side_effect = lambda path: (
             Path(path) / "optimizer_state.json"
         ).write_text("{}")
@@ -3427,7 +3454,7 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
             )
 
 
-class _ScriptedOptimizer(Optimizer):
+class _ScriptedOptimizer(CheckpointableOptimizer):
     """An optimizer whose whole run is ``script(cost_fn, callback_fn, kwargs)``."""
 
     def __init__(self, script, n_param_sets=1, evaluators=None):
@@ -3443,7 +3470,7 @@ class _ScriptedOptimizer(Optimizer):
         return self._script(cost_fn, callback_fn, kwargs)
 
     def get_config(self):
-        return {"type": "_ScriptedOptimizer"}
+        return {}
 
     def save_state(self, checkpoint_dir):
         pass

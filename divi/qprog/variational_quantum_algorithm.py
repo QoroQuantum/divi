@@ -49,16 +49,13 @@ from divi.qprog.checkpointing.read import _locate_checkpoint, load_checkpoint_mo
 from divi.qprog.checkpointing.write import atomic_write, write_program_completion
 from divi.qprog.mixins import ObservableMeasuringMixin, SolutionSamplingMixin
 from divi.qprog.optimizers import (
-    GridSearchOptimizer,
-    MonteCarloOptimizer,
+    CheckpointableOptimizer,
     Optimizer,
-    PymooOptimizer,
-    RosalinOptimizer,
-    RotosolveOptimizer,
     ScipyMethod,
     ScipyOptimizer,
     argmin_finite,
 )
+from divi.qprog.optimizers._base import _CHECKPOINTABLE_OPTIMIZERS
 from divi.qprog.quantum_program import QuantumProgram
 from divi.reporting._events import (
     ProgressEvent,
@@ -69,16 +66,6 @@ from divi.viz import ProgramViz
 logger = logging.getLogger(__name__)
 
 _RUN_INSTRUCTION = "Call run() to execute the optimisation."
-
-# Every optimizer whose ``supports_checkpointing`` is True must appear here, or
-# its checkpoints would be written but never loadable.
-_CHECKPOINTABLE_OPTIMIZERS: dict[str, type[Optimizer]] = {
-    "GridSearchOptimizer": GridSearchOptimizer,
-    "MonteCarloOptimizer": MonteCarloOptimizer,
-    "PymooOptimizer": PymooOptimizer,
-    "RosalinOptimizer": RosalinOptimizer,
-    "RotosolveOptimizer": RotosolveOptimizer,
-}
 
 ParamHistoryMode: TypeAlias = Literal["all_evaluated", "best_per_iteration"]
 
@@ -210,16 +197,11 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     ) -> VQACheckpoint:
         return VQACheckpoint.from_program(self, kind="program_completion")
 
-    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> bool:
+    def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = VQACheckpoint.model_validate_json(checkpoint_json)
-        if checkpoint.program_type != type(self).__name__:
-            raise ValueError(
-                f"Checkpoint is for {checkpoint.program_type}, not {type(self).__name__}."
-            )
         if checkpoint.kind != "program_completion":
             raise ValueError("Expected a completed VQA checkpoint.")
         self._apply_checkpoint_state(checkpoint)
-        return True
 
     def __init__(
         self,
@@ -595,10 +577,21 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         )
         return hashlib.sha256(repr(terms).encode()).hexdigest()
 
+    def _require_checkpointable_optimizer(self) -> CheckpointableOptimizer:
+        """Return the optimizer, raising ``ValueError`` if it cannot checkpoint."""
+        if not isinstance(self.optimizer, CheckpointableOptimizer):
+            raise ValueError(
+                f"{type(self.optimizer).__name__} does not support checkpointing; "
+                "use a CheckpointableOptimizer or drop the checkpoint directory."
+            )
+        return self.optimizer
+
     @property
     def _serialized_optimizer_config(self) -> OptimizerConfig:
-        config_dict = self.optimizer.get_config()
-        return OptimizerConfig(type=config_dict.pop("type"), config=config_dict)
+        optimizer = self._require_checkpointable_optimizer()
+        return OptimizerConfig(
+            type=type(optimizer).__name__, config=optimizer.get_config()
+        )
 
     @property
     def _serialized_subclass_state(self) -> SubclassState:
@@ -715,7 +708,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         checkpoint_path.mkdir(parents=True, exist_ok=True)
 
         # 1. Save optimizer
-        self.optimizer.save_state(checkpoint_path)
+        self._require_checkpointable_optimizer().save_state(checkpoint_path)
 
         # 2. Save Program State (Pydantic pulls data via validation_aliases)
         state = VQACheckpoint.from_program(self, kind="iteration")
@@ -758,7 +751,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     @staticmethod
     def _load_checkpoint_optimizer(
         checkpoint_path: Path, state: VQACheckpoint
-    ) -> Optimizer:
+    ) -> CheckpointableOptimizer:
         """Reconstruct the optimizer recorded in a program checkpoint."""
         opt_config = state.optimizer_config
         if opt_config is None:
@@ -783,10 +776,13 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         supplying the optimizer state needed to continue training. A named
         ``subdirectory`` is an earlier state, so the completion does not apply.
         """
-        self._checkpoint_config = CheckpointConfig(checkpoint_dir=Path(checkpoint_dir))
-        completion = Path(checkpoint_dir) / PROGRAM_COMPLETION_FILE
-        if subdirectory is None and completion.is_file():
-            self._restore_checkpoint(completion.read_text(), Path(checkpoint_dir))
+        checkpoint_dir = Path(checkpoint_dir)
+        self._checkpoint_config = CheckpointConfig(checkpoint_dir=checkpoint_dir)
+        if (
+            subdirectory is None
+            and (checkpoint_dir / PROGRAM_COMPLETION_FILE).is_file()
+        ):
+            self._restore_completion(checkpoint_dir)
 
     def _restore_loaded_checkpoint(
         self, checkpoint_path: Path, state: VQACheckpoint
@@ -1570,17 +1566,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self._validate_state()
         self.optimizer.validate_program(self)
 
-        if (
-            checkpoint_config.checkpoint_dir is not None
-            and not self.optimizer.supports_checkpointing
-        ):
-            raise ValueError(
-                f"{type(self.optimizer).__name__} does not support checkpointing, "
-                "but checkpoint_config.checkpoint_dir was set. Remove the "
-                "checkpoint directory or use an optimizer whose "
-                "supports_checkpointing is True."
-            )
         checkpoint_dir = checkpoint_config.checkpoint_dir
+        if checkpoint_dir is not None:
+            self._require_checkpointable_optimizer()
         self._reject_used_checkpoint_dir(checkpoint_dir, self.current_iteration)
         if self._early_stopping is not None and self.current_iteration == 0:
             self._early_stopping.reset()

@@ -16,7 +16,7 @@ from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
 
-from ._base import Optimizer, argmin_finite
+from ._base import CheckpointableOptimizer, argmin_finite
 
 
 class GridSearchState(BaseModel):
@@ -30,7 +30,7 @@ class GridSearchState(BaseModel):
     best_loss: float | None
 
 
-class GridSearchOptimizer(Optimizer):
+class GridSearchOptimizer(CheckpointableOptimizer):
     """Exhaustive grid search optimizer.
 
     Evaluates all parameter combinations on a user-supplied grid in a
@@ -151,10 +151,7 @@ class GridSearchOptimizer(Optimizer):
 
     def get_config(self) -> dict[str, Any]:
         """Get optimizer configuration."""
-        return {
-            "type": "GridSearchOptimizer",
-            "grid_size": len(self._param_grid),
-        }
+        return {"grid_size": len(self._param_grid)}
 
     def save_state(self, checkpoint_dir: Path | str) -> None:
         """Save grid search state (grid + results)."""

@@ -11,11 +11,7 @@ import numpy as np
 from divi.circuits import MetaCircuit
 from divi.hamiltonians._term_ops import _split_identity_terms
 from divi.hamiltonians.trotterization import QDrift, TrotterizationStrategy, TrotterSpec
-from divi.pipeline._result_keys_operations import (
-    group_by_base_key,
-    reduce_mean,
-    reduce_merge_histograms,
-)
+from divi.pipeline._result_keys_operations import group_by_base_key, reduce_mean
 from divi.pipeline.abc import (
     ChildResults,
     MetaCircuitBatch,
@@ -185,9 +181,4 @@ class TrotterSpecStage(SpecStage[TrotterSpec]):
     ) -> ChildResults:
         if self.axis_name in env.axes_to_preserve:
             return results
-        grouped = group_by_base_key(results, self.axis_name, indexed=False)
-        # Auto-detect: scalar results → average, dict results → merge histograms
-        sample = next((v for vals in grouped.values() for v in vals), None)
-        if isinstance(sample, dict):
-            return reduce_merge_histograms(grouped)
-        return reduce_mean(grouped)
+        return reduce_mean(group_by_base_key(results, self.axis_name, indexed=False))
