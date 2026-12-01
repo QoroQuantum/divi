@@ -103,36 +103,46 @@ def lower_to_basis_gates(
 
 
 def qiskit_to_meta(
-    circuit: QuantumCircuit, precision: int = DEFAULT_PRECISION
+    circuit: QuantumCircuit,
+    precision: int = DEFAULT_PRECISION,
+    *,
+    observable: SparsePauliOp | None = None,
+    parameters: Sequence[Parameter] | None = None,
 ) -> MetaCircuit:
-    """Convert a Qiskit circuit into a :class:`~divi.circuits.MetaCircuit` sampling its measured qubits.
+    """Convert a Qiskit circuit into a :class:`~divi.circuits.MetaCircuit`.
 
-    A circuit without measurements samples every qubit, with a warning. Gates
-    the QASM emitter does not support are lowered to basis gates.
+    The MetaCircuit measures ``observable`` when one is given, else samples the
+    circuit's measured qubits; a circuit without measurements samples every
+    qubit, with a warning. Gates the QASM emitter does not support are lowered
+    to basis gates.
 
     Args:
         circuit: The circuit to convert.
         precision: See :attr:`~divi.circuits.MetaCircuit.precision`.
-
-    Returns:
-        A MetaCircuit whose ``parameters`` are ``circuit.parameters``.
+        observable: Observable to measure instead of sampling.
+        parameters: The order values bind to the circuit's parameters;
+            defaults to ``circuit.parameters``.
     """
-    measured_wires = sorted(
-        {
-            circuit.find_bit(qubit).index
-            for instruction in circuit.data
-            if instruction.operation.name == "measure"
-            for qubit in instruction.qubits
-        }
-    )
-    if not measured_wires:
-        warn(
-            "Provided QuantumCircuit has no measurement operations. "
-            "Defaulting to all wires.",
-            UserWarning,
-            stacklevel=2,
+    measured_wires = None
+    if observable is None:
+        measured_wires = tuple(
+            sorted(
+                {
+                    circuit.find_bit(qubit).index
+                    for instruction in circuit.data
+                    if instruction.operation.name == "measure"
+                    for qubit in instruction.qubits
+                }
+            )
         )
-        measured_wires = list(range(circuit.num_qubits))
+        if not measured_wires:
+            warn(
+                "Provided QuantumCircuit has no measurement operations. "
+                "Defaulting to all wires.",
+                UserWarning,
+                stacklevel=2,
+            )
+            measured_wires = tuple(range(circuit.num_qubits))
 
     body = circuit.copy_empty_like()
     for instruction in circuit.data:
@@ -145,8 +155,9 @@ def qiskit_to_meta(
 
     return MetaCircuit(
         circuit_bodies=(((), circuit_to_dag(body)),),
-        parameters=tuple(circuit.parameters),
-        measured_wires=tuple(measured_wires),
+        parameters=tuple(circuit.parameters if parameters is None else parameters),
+        observable=observable,
+        measured_wires=measured_wires,
         precision=precision,
     )
 

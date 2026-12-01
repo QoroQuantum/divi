@@ -456,3 +456,20 @@ def test_qiskit_to_meta_lowers_unsupported_gates_and_keeps_parameter_order():
     assert set(dag_to_circuit(dag).parameters) == {a, b}
     assert meta.measured_wires == (0, 2)
     assert {node.op.name for node in dag.op_nodes()} <= set(_QISKIT_TO_QASM2)
+
+
+def test_qiskit_to_meta_measures_an_observable_in_the_given_parameter_order(recwarn):
+    """An observable replaces sampling, so a circuit without measurements is no
+    cause for a warning; values bind in the given parameter order."""
+    gamma, beta = Parameter("γ"), Parameter("β")
+    circuit = QuantumCircuit(2)
+    circuit.rzz(gamma, 0, 1)
+    circuit.rx(beta, [0, 1])
+    observable = SparsePauliOp("ZZ")
+
+    meta = qiskit_to_meta(circuit, observable=observable, parameters=(gamma, beta))
+
+    assert not recwarn
+    assert meta.observable == (observable,)
+    assert meta.measured_wires is None
+    assert meta.parameters == (gamma, beta)
