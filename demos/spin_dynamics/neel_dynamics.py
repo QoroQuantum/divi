@@ -25,7 +25,7 @@ import os
 
 import numpy as np
 from plotting import plot_dynamics
-from qiskit import QuantumCircuit
+from qiskit import QuantumCircuit, transpile
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 from spin_dynamics import build_tfim_hamiltonian
@@ -72,8 +72,8 @@ def build_neel_qasm_body(hamiltonian, neel_state, time, n_steps, order):
         n_steps=n_steps,
         order=order,
         qubits=list(range(n_qubits)),
-        basis_gates=BASIS_GATES,
     )
+    circuit = transpile(circuit, basis_gates=BASIS_GATES, optimization_level=0)
     return dag_to_qasm_body(circuit_to_dag(circuit), precision=10)
 
 

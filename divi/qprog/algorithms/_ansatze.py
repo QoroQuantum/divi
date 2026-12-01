@@ -42,7 +42,6 @@ from scipy.optimize import least_squares
 
 from divi._optional import import_optional
 from divi.circuits import MetaCircuit
-from divi.circuits._conversions import lower_to_basis_gates
 from divi.hamiltonians._term_ops import _HALF_PI
 
 
@@ -127,9 +126,7 @@ class Ansatz(ABC):
             [ParameterVector("w", self.n_params_per_layer(n_qubits, reference))],
             dtype=object,
         )
-        layer = lower_to_basis_gates(
-            self.build(weights, n_qubits=n_qubits, n_layers=1, reference=reference)
-        )
+        layer = self.build(weights, n_qubits=n_qubits, n_layers=1, reference=reference)
         return MetaCircuit(
             circuit_bodies=(((), circuit_to_dag(layer)),),
             parameters=tuple(weights.flatten()),

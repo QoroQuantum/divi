@@ -20,7 +20,7 @@ qp = pytest.importorskip("pennylane")
 
 import divi.circuits
 from divi.circuits import build_template, dag_to_qasm_body, render_template
-from divi.circuits._conversions import _QISKIT_TO_QASM2
+from divi.circuits._core import _QISKIT_TO_QASM2
 from divi.circuits._pennylane import (
     _PL_TO_QISKIT_GATE,
     _SHAPE_HINT,
@@ -728,7 +728,7 @@ class TestQScriptToDag:
         ids=["one-qubit-unitary", "two-qubit-unitary", "state-prep"],
     )
     def test_matrix_operations_lower_to_the_qasm2_basis(self, operation):
-        dag, _ = _qscript_to_dag(_expval_script([operation]))
+        _, dag = qscript_to_meta(_expval_script([operation])).circuit_bodies[0]
         names = [name for name, _ in _gate_list(dag)]
         assert names
         assert set(names) <= set(_QISKIT_TO_QASM2)

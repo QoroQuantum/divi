@@ -12,7 +12,6 @@ entry of :func:`_node_ids`, its node labels for networkx and its node indices
 for rustworkx.
 """
 
-import functools
 import math
 from collections import defaultdict
 from collections.abc import Sequence
@@ -22,10 +21,9 @@ from typing import Any, TypeAlias
 import networkx as nx
 import numpy as np
 import rustworkx as rx
-from qiskit.circuit import Parameter, QuantumCircuit
+from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.circuits._conversions import lower_to_basis_gates
 from divi.hamiltonians import (
     bit_driver,
     edge_driver,
@@ -181,19 +179,6 @@ def maxcut_hamiltonians(graph: GraphLike) -> tuple[SparsePauliOp, SparsePauliOp]
     return SparsePauliOp.from_list(terms), x_mixer(n_qubits)
 
 
-@functools.lru_cache(maxsize=None)
-def _lowered_controlled_rx(n_controls: int) -> tuple[QuantumCircuit, Parameter]:
-    """``Rx(θ)`` on the last qubit controlled on the first ``n_controls`` being
-    ``|1⟩``, in divi's basis gates, with its angle parameter ``θ``."""
-    theta = Parameter("θ")
-    circuit = QuantumCircuit(n_controls + 1)
-    if n_controls:
-        circuit.mcrx(theta, list(range(n_controls)), n_controls)
-    else:
-        circuit.rx(theta, 0)
-    return lower_to_basis_gates(circuit), theta
-
-
 def apply_bit_flip_mixer(
     circuit: QuantumCircuit, graph: nx.Graph, b: int, beta, qubits: Sequence[int]
 ) -> None:
@@ -206,15 +191,13 @@ def apply_bit_flip_mixer(
     """
     for vertex in graph.nodes():
         neighbours = [qubits[w] for w in graph.neighbors(vertex)]
-        template, theta = _lowered_controlled_rx(len(neighbours))
         flipped = neighbours if b == 0 else []
         for qubit in flipped:
             circuit.x(qubit)
-        circuit.compose(
-            template.assign_parameters({theta: 2 * beta}),
-            qubits=[*neighbours, qubits[vertex]],
-            inplace=True,
-        )
+        if neighbours:
+            circuit.mcrx(2 * beta, neighbours, qubits[vertex])
+        else:
+            circuit.rx(2 * beta, qubits[vertex])
         for qubit in flipped:
             circuit.x(qubit)
 

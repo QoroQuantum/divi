@@ -5,104 +5,17 @@
 """Qiskit DAG conversion helpers and parametric QASM2 emission."""
 
 from collections.abc import Mapping, Sequence
-from functools import lru_cache
 from typing import cast
 from warnings import warn
 
 import numpy as np
 import sympy as sp
 from qiskit.circuit import Parameter, ParameterExpression, QuantumCircuit
-from qiskit.circuit.controlflow import (
-    CONTROL_FLOW_OP_NAMES,
-    get_control_flow_name_mapping,
-)
-from qiskit.circuit.equivalence_library import SessionEquivalenceLibrary
 from qiskit.converters import circuit_to_dag
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
-from qiskit.transpiler import PassManager, Target
-from qiskit.transpiler.passes import (
-    BasisTranslator,
-    HighLevelSynthesis,
-    UnitarySynthesis,
-)
 
-from divi.circuits._core import DEFAULT_PRECISION, MetaCircuit
-
-# QASM2 gate name per Qiskit instruction name, for the body emitter.  Matches
-# the old OPENQASM_GATES values.  Any instruction outside this map is an
-# error — the caller is responsible for ensuring the DAG only contains
-# supported gates (typically by running PennyLane decompose beforehand).
-_QISKIT_TO_QASM2 = {
-    "id": "id",
-    "x": "x",
-    "y": "y",
-    "z": "z",
-    "h": "h",
-    "s": "s",
-    "sdg": "sdg",
-    "sx": "sx",
-    "sxdg": "sxdg",
-    "t": "t",
-    "tdg": "tdg",
-    "rx": "rx",
-    "ry": "ry",
-    "rz": "rz",
-    "p": "u1",  # QASM2's qelib1.inc spells PhaseShift as u1
-    "u2": "u2",
-    "u": "u3",  # QASM2's qelib1.inc spells U(θ,φ,λ) as u3
-    "cx": "cx",
-    "cz": "cz",
-    "crx": "crx",
-    "cry": "cry",
-    "crz": "crz",
-    "swap": "swap",
-    "rzz": "rzz",
-    "rxx": "rxx",
-    "ccx": "ccx",
-    "cswap": "cswap",
-}
-
-# Every instruction the body emitter writes: the basis gates plus barriers.
-_QASM2_EMITTED = {**_QISKIT_TO_QASM2, "barrier": "barrier"}
-
-
-@lru_cache(maxsize=None)
-def _basis_target(basis_gates: frozenset[str]) -> tuple[list[str], Target]:
-    """Instructions and target ``transpile`` builds from ``basis_gates``."""
-    instructions = sorted(
-        {*basis_gates, "measure", "delay", "reset", *CONTROL_FLOW_OP_NAMES}
-    )
-    target = Target.from_configuration(
-        basis_gates=instructions, custom_name_mapping=get_control_flow_name_mapping()
-    )
-    return instructions, target
-
-
-def lower_to_basis_gates(
-    circuit: QuantumCircuit, basis_gates: Sequence[str] = tuple(_QISKIT_TO_QASM2)
-) -> QuantumCircuit:
-    """Rewrite ``circuit`` gate by gate into ``basis_gates``.
-
-    Runs the passes ``transpile(..., optimization_level=0)`` runs without a
-    coupling map, without loading qiskit's transpiler plugins. Clifford+T bases
-    are not supported: ``transpile`` routes them through a separate synthesis
-    pipeline.
-    """
-    basis, target = _basis_target(frozenset(basis_gates))
-    return PassManager(
-        [
-            UnitarySynthesis(basis, approximation_degree=1.0, target=target),
-            HighLevelSynthesis(
-                target=target,
-                use_qubit_indices=True,
-                equivalence_library=SessionEquivalenceLibrary,
-                basis_gates=basis,
-                qubits_initially_zero=True,
-            ),
-            BasisTranslator(SessionEquivalenceLibrary, basis, target),
-        ]
-    ).run(circuit)
+from divi.circuits._core import _QASM2_EMITTED, DEFAULT_PRECISION, MetaCircuit
 
 
 def qiskit_to_meta(
@@ -142,11 +55,6 @@ def qiskit_to_meta(
             UserWarning,
             stacklevel=2,
         )
-
-    if not all(
-        instruction.operation.name in _QASM2_EMITTED for instruction in body.data
-    ):
-        body = lower_to_basis_gates(body)
 
     return MetaCircuit(
         circuit_bodies=(((), circuit_to_dag(body)),),

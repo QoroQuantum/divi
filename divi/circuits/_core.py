@@ -7,16 +7,108 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from functools import cached_property
+from functools import cached_property, lru_cache
 from math import gcd, lcm
 
 import numpy as np
-from qiskit.circuit import Parameter, ParameterExpression
+from qiskit.circuit import Parameter, ParameterExpression, QuantumCircuit
+from qiskit.circuit.controlflow import (
+    CONTROL_FLOW_OP_NAMES,
+    get_control_flow_name_mapping,
+)
+from qiskit.circuit.equivalence_library import SessionEquivalenceLibrary
+from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import PauliList, SparsePauliOp
+from qiskit.transpiler import PassManager, Target
+from qiskit.transpiler.passes import (
+    BasisTranslator,
+    HighLevelSynthesis,
+    UnitarySynthesis,
+)
 
 from divi.circuits._types import QASMTag, ResultFormat
 from divi.hamiltonians._term_ops import _assert_hermitian_spo
+
+# QASM2 gate name per Qiskit gate name: the basis every MetaCircuit body is
+# lowered to.
+_QISKIT_TO_QASM2 = {
+    "id": "id",
+    "x": "x",
+    "y": "y",
+    "z": "z",
+    "h": "h",
+    "s": "s",
+    "sdg": "sdg",
+    "sx": "sx",
+    "sxdg": "sxdg",
+    "t": "t",
+    "tdg": "tdg",
+    "rx": "rx",
+    "ry": "ry",
+    "rz": "rz",
+    "p": "u1",  # QASM2's qelib1.inc spells PhaseShift as u1
+    "u2": "u2",
+    "u": "u3",  # QASM2's qelib1.inc spells U(θ,φ,λ) as u3
+    "cx": "cx",
+    "cz": "cz",
+    "crx": "crx",
+    "cry": "cry",
+    "crz": "crz",
+    "swap": "swap",
+    "rzz": "rzz",
+    "rxx": "rxx",
+    "ccx": "ccx",
+    "cswap": "cswap",
+}
+
+# Every instruction the body emitter writes: the basis gates plus barriers.
+_QASM2_EMITTED = {**_QISKIT_TO_QASM2, "barrier": "barrier"}
+
+
+@lru_cache(maxsize=None)
+def _basis_target(basis_gates: frozenset[str]) -> tuple[list[str], Target]:
+    """Instructions and target ``transpile`` builds from ``basis_gates``."""
+    instructions = sorted(
+        {*basis_gates, "measure", "delay", "reset", *CONTROL_FLOW_OP_NAMES}
+    )
+    target = Target.from_configuration(
+        basis_gates=instructions, custom_name_mapping=get_control_flow_name_mapping()
+    )
+    return instructions, target
+
+
+def lower_to_basis_gates(
+    circuit: QuantumCircuit, basis_gates: Sequence[str] = tuple(_QISKIT_TO_QASM2)
+) -> QuantumCircuit:
+    """Rewrite ``circuit`` gate by gate into ``basis_gates``.
+
+    Runs the passes ``transpile(..., optimization_level=0)`` runs without a
+    coupling map, without loading qiskit's transpiler plugins. Clifford+T bases
+    are not supported: ``transpile`` routes them through a separate synthesis
+    pipeline.
+    """
+    basis, target = _basis_target(frozenset(basis_gates))
+    return PassManager(
+        [
+            UnitarySynthesis(basis, approximation_degree=1.0, target=target),
+            HighLevelSynthesis(
+                target=target,
+                use_qubit_indices=True,
+                equivalence_library=SessionEquivalenceLibrary,
+                basis_gates=basis,
+                qubits_initially_zero=True,
+            ),
+            BasisTranslator(SessionEquivalenceLibrary, basis, target),
+        ]
+    ).run(circuit)
+
+
+def _lower_to_emitted_gates(dag: DAGCircuit) -> DAGCircuit:
+    """``dag``, rewritten into basis gates if it holds any other instruction."""
+    if all(node.op.name in _QASM2_EMITTED for node in dag.op_nodes()):
+        return dag
+    return circuit_to_dag(lower_to_basis_gates(dag_to_circuit(dag)))
 
 
 def flatten_observable_tuple(
@@ -83,11 +175,8 @@ _GATE_FREQUENCY_GAPS: dict[str, tuple[float, ...]] = {
     "ry": (1.0,),
     "rz": (1.0,),
     "rxx": (1.0,),
-    "ryy": (1.0,),
     "rzz": (1.0,),
-    "rzx": (1.0,),
     "p": (1.0,),
-    "cp": (1.0,),
     "u": (1.0,),
     "u2": (1.0,),
     "crx": (0.5, 1.0),
@@ -160,6 +249,10 @@ class MetaCircuit:
     it builds a :class:`~divi.circuits.QASMTemplate` — and once at
     compilation time when bound bodies are concatenated with the
     pre-serialised measurement QASMs.
+
+    Construction rewrites any body holding an instruction outside the QASM
+    emitter's basis gates (and barriers) into those gates, so every stage sees
+    the same gate set.
     """
 
     circuit_bodies: tuple[tuple[QASMTag, DAGCircuit], ...]
@@ -240,10 +333,26 @@ class MetaCircuit:
     )
     """The observable already checked, so copies that keep it skip the check."""
 
+    _validated_bodies: tuple[tuple[QASMTag, DAGCircuit], ...] | None = field(
+        default=None, compare=False, repr=False
+    )
+    """The bodies already lowered, so copies that keep them skip the check."""
+
     def __post_init__(self):
-        """Minimal shape validation — caller owns correctness of the DAGs."""
+        """Lower the bodies to the emitter's gates and validate the shape."""
         if not self.circuit_bodies:
             raise ValueError("MetaCircuit requires at least one circuit body.")
+
+        if self.circuit_bodies is not self._validated_bodies:
+            bodies = tuple(
+                (tag, _lower_to_emitted_gates(dag)) for tag, dag in self.circuit_bodies
+            )
+            if any(
+                lowered is not dag
+                for (_, lowered), (_, dag) in zip(bodies, self.circuit_bodies)
+            ):
+                object.__setattr__(self, "circuit_bodies", bodies)
+            object.__setattr__(self, "_validated_bodies", self.circuit_bodies)
 
         # Wrap a bare SparsePauliOp in a 1-tuple to match the canonical shape.
         if isinstance(self.observable, SparsePauliOp):
@@ -303,15 +412,14 @@ class MetaCircuit:
         the gates it drives.
 
         A parameter that drives no gate gets ``(1, 1)``. An entry is ``None``
-        for a gate outside the supported rotations, a non-linear or
-        symbol-dependent angle, or incommensurate frequencies.
+        for a non-linear or symbol-dependent angle, or incommensurate
+        frequencies.
         """
         indices = {parameter: index for index, parameter in enumerate(self.parameters)}
         occurrences = [[[] for _ in self.parameters] for _ in self.circuit_bodies]
         unsupported: set[int] = set()
         for body, (_, dag) in zip(occurrences, self.circuit_bodies):
             for node in dag.op_nodes():
-                gaps = _GATE_FREQUENCY_GAPS.get(node.op.name)
                 for angle in node.op.params:
                     if not isinstance(angle, ParameterExpression):
                         continue
@@ -320,9 +428,10 @@ class MetaCircuit:
                         if index is None:
                             continue
                         slope = angle.gradient(symbol)
-                        if gaps is None or isinstance(slope, ParameterExpression):
+                        if isinstance(slope, ParameterExpression):
                             unsupported.add(index)
                             continue
+                        gaps = _GATE_FREQUENCY_GAPS[node.op.name]
                         body[index].append([abs(float(slope)) * gap for gap in gaps])
         return tuple(
             None

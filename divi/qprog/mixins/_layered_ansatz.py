@@ -12,7 +12,6 @@ from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
-from divi.circuits._conversions import lower_to_basis_gates
 from divi.qprog._parameter_space import ParameterSpace
 
 if TYPE_CHECKING:
@@ -98,9 +97,6 @@ class LayeredAnsatzMixin:
             ),
             inplace=True,
         )
-
-        # Ansatzes such as LUCJAnsatz emit gates outside the QASM emitter's basis.
-        qc = lower_to_basis_gates(qc)
 
         return MetaCircuit(
             circuit_bodies=(((), circuit_to_dag(qc)),),

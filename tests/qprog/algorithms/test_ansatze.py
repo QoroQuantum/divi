@@ -25,7 +25,7 @@ from qiskit.quantum_info import Operator, SparsePauliOp, Statevector
 from scipy.linalg import expm
 from scipy.stats import unitary_group
 
-from divi.circuits._conversions import _QISKIT_TO_QASM2
+from divi.circuits._core import _QISKIT_TO_QASM2
 from divi.hamiltonians._openfermion import _spo_from_integrals
 from divi.qprog.algorithms import (
     VQE,

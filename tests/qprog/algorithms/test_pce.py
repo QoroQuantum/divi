@@ -11,7 +11,7 @@ from qiskit.circuit.library import CXGate, CYGate, RYGate, RZGate
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.backends import MaestroConfig
-from divi.circuits._conversions import _QISKIT_TO_QASM2
+from divi.circuits._core import _QISKIT_TO_QASM2
 from divi.hamiltonians._polynomial import _evaluate_binary_polynomial
 from divi.pipeline import ResultFormat
 from divi.pipeline.stages import MeasurementStage

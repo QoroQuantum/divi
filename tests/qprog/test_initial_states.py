@@ -13,7 +13,7 @@ import scipy.linalg
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import PauliList, SparsePauliOp
 
-from divi.circuits._conversions import _QISKIT_TO_QASM2
+from divi.circuits._core import _QISKIT_TO_QASM2
 from divi.hamiltonians import xy_mixer
 from divi.qprog.algorithms import QAOA, VQE, QAOAAnsatz, TimeEvolution
 from divi.qprog.initial_states import (

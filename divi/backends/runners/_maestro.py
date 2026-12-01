@@ -28,10 +28,8 @@ from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._config import describe_unknown, reject_unknown_reset
 from divi.backends._pauli_serde import pad_ham_ops
 from divi.backends._results_processing import _fit_counts_width
-from divi.circuits._conversions import (
-    _sparse_pauli_op_to_ham_string,
-    lower_to_basis_gates,
-)
+from divi.circuits._conversions import _sparse_pauli_op_to_ham_string
+from divi.circuits._core import lower_to_basis_gates
 from divi.circuits._payloads import CircuitBatch, CircuitPayload, flatten_bound_payloads
 from divi.circuits._qasm_template import bind_template, build_template
 from divi.exceptions import IncrementalEvolutionUnavailableError, VJPUnavailableError

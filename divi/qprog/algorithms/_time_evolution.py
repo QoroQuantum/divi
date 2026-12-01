@@ -14,7 +14,6 @@ from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
-from divi.circuits._conversions import _QISKIT_TO_QASM2
 from divi.hamiltonians._term_ops import _require_qiskit_num_qubits, to_spo
 from divi.hamiltonians.trotterization import (
     ExactTrotterization,
@@ -161,7 +160,6 @@ class _EvolutionProgram(ObservableMeasuringMixin, QuantumProgram):
                 n_steps=self.n_steps,
                 order=self.order,
                 qubits=list(range(self.n_qubits)),
-                basis_gates=list(_QISKIT_TO_QASM2.keys()),
             )
         )
 

@@ -15,7 +15,6 @@ from qiskit.circuit.library import PauliEvolutionGate
 from qiskit.quantum_info import SparsePauliOp
 from qiskit.synthesis import LieTrotter, SuzukiTrotter
 
-from divi.circuits._conversions import lower_to_basis_gates
 from divi.hamiltonians._term_ops import (
     _assert_hermitian_spo,
     _spo_to_qiskit_basis_gates,
@@ -81,9 +80,8 @@ class TrotterizationResult:
         n_steps: int,
         order: int,
         qubits: Sequence[int],
-        basis_gates: Sequence[str],
     ) -> QuantumCircuit:
-        """Append this result's time-evolution gates to ``qc``.
+        """Append this result's time-evolution gates to ``qc`` and return it.
 
         Every path approximates ``exp(-i t H)``. A sampling result
         (``sampled_terms`` set) is first order and carries its own step count:
@@ -92,12 +90,10 @@ class TrotterizationResult:
         kept). A deterministic result synthesises ``effective_hamiltonian`` via
         :class:`~qiskit.circuit.library.PauliEvolutionGate` over ``n_steps``
         steps (:class:`~qiskit.synthesis.LieTrotter` for ``order == 1``, else
-        :class:`~qiskit.synthesis.SuzukiTrotter`). Every path is then lowered
-        to ``basis_gates``; the returned circuit is a new object.
+        :class:`~qiskit.synthesis.SuzukiTrotter`).
 
         Raises:
             ValueError: If a sampling result is synthesised with ``order != 1``.
-            RuntimeError: If the circuit cannot be lowered to ``basis_gates``.
         """
         if self.sampled_terms is not None:
             if order != 1:
@@ -125,16 +121,7 @@ class TrotterizationResult:
             )
         else:
             _spo_to_qiskit_basis_gates(qc, self.effective_hamiltonian, time, qubits)
-
-        try:
-            return lower_to_basis_gates(qc, basis_gates)
-        except Exception as exc:
-            raise RuntimeError(
-                "Failed to lower the Trotter-synthesised circuit to the "
-                "requested basis-gate set. This usually means "
-                "PauliEvolutionGate synthesis emitted a gate the QASM2 "
-                f"emitter does not handle. Supported gates: {sorted(basis_gates)}."
-            ) from exc
+        return qc
 
 
 def _warn_truncation_no_op(

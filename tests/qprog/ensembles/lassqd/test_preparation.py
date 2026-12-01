@@ -16,7 +16,7 @@ ffsim = pytest.importorskip("ffsim")
 
 from pyscf import cc, gto, lib, scf
 
-from divi.circuits._conversions import lower_to_basis_gates
+from divi.circuits._core import lower_to_basis_gates
 from divi.qprog.ensembles.lassqd import _preparation as preparation
 from divi.qprog.ensembles.lassqd._preparation import (
     LUCJFragmentProgram,

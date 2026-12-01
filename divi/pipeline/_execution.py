@@ -20,8 +20,8 @@ from divi.circuits._conversions import (
     _format_bound_param,
     _sparse_pauli_op_to_ham_string,
     dag_to_qasm_body,
-    lower_to_basis_gates,
 )
+from divi.circuits._core import lower_to_basis_gates
 from divi.circuits._payloads import CircuitPayload, flatten_bound_payloads, is_bound
 from divi.exceptions import (
     ExecutionCancelledError,

@@ -9,10 +9,12 @@ import itertools
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
+from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 from scipy.linalg import expm
 
-from divi.circuits._conversions import _QISKIT_TO_QASM2
+from divi.circuits import MetaCircuit
+from divi.circuits._core import _QISKIT_TO_QASM2
 from divi.hamiltonians.trotterization import ExactTrotterization, QDrift, TrotterSpec
 from tests._helpers import equal_up_to_phase, exact_match, unitary
 from tests.hamiltonians.trotterization._helpers import (
@@ -171,7 +173,6 @@ def _synthesize(
         n_steps=n_steps,
         order=order,
         qubits=list(range(n_qubits)),
-        basis_gates=list(_QISKIT_TO_QASM2),
     )
 
 
@@ -251,7 +252,8 @@ def test_every_pauli_synthesizes_into_the_qasm_basis(default_test_simulator, pau
         order=1,
         n_qubits=len(pauli),
     )
-    assert {inst.operation.name for inst in qc.data} <= set(_QISKIT_TO_QASM2)
+    _, dag = MetaCircuit(circuit_bodies=(((), circuit_to_dag(qc)),)).circuit_bodies[0]
+    assert {node.op.name for node in dag.op_nodes()} <= set(_QISKIT_TO_QASM2)
     assert equal_up_to_phase(
         unitary(default_test_simulator, qc), _evolution(hamiltonian), atol=1e-10
     )

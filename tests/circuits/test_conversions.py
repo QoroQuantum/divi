@@ -18,13 +18,12 @@ from qiskit.quantum_info import PauliList, SparsePauliOp
 from qiskit.synthesis import SuzukiTrotter
 
 from divi.circuits import (
-    _conversions,
+    _core,
     dag_to_qasm_body,
     measurement_qasms_from_groups,
     qiskit_to_meta,
 )
 from divi.circuits._conversions import (
-    _QISKIT_TO_QASM2,
     _assert_finite,
     _bind_op_params,
     _format_bound_param,
@@ -33,8 +32,8 @@ from divi.circuits._conversions import (
     _sparse_pauli_op_to_ham_string,
     _sympy_to_qiskit,
     bind_parameters_in_dag,
-    lower_to_basis_gates,
 )
+from divi.circuits._core import _QISKIT_TO_QASM2, lower_to_basis_gates
 from tests._helpers import exact_match
 
 
@@ -373,7 +372,7 @@ class TestLowerToBasisGates:
         script = (
             "import sys\n"
             "from qiskit import QuantumCircuit\n"
-            "from divi.circuits._conversions import lower_to_basis_gates\n"
+            "from divi.circuits._core import lower_to_basis_gates\n"
             "qc = QuantumCircuit(3)\n"
             "qc.ccx(0, 1, 2)\n"
             "lower_to_basis_gates(qc)\n"
@@ -417,7 +416,7 @@ def test_sparse_pauli_op_to_ham_string_renders_empty_op_as_empty_string():
 
 def test_qiskit_to_meta_keeps_a_supported_circuit_as_written(mocker):
     """Supported gates are kept as written, on bare bits too."""
-    lower = mocker.spy(_conversions, "lower_to_basis_gates")
+    lower = mocker.spy(_core, "lower_to_basis_gates")
     qubits, clbits = [Qubit(), Qubit()], [Clbit(), Clbit()]
     circuit = QuantumCircuit(qubits, clbits)
     circuit.h(0)

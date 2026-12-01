@@ -7,7 +7,7 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.circuit.library import U2Gate
-from qiskit.converters import circuit_to_dag
+from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit, _core
@@ -58,7 +58,7 @@ _FREQUENCY_CASES = {
     "xx-rotation": (lambda qc: qc.rxx(_THETA, 0, 1), (1.0, 1)),
     "yy-rotation": (lambda qc: qc.ryy(_THETA, 0, 1), (1.0, 1)),
     "zx-rotation": (lambda qc: qc.rzx(_THETA, 0, 1), (1.0, 1)),
-    "controlled-phase": (lambda qc: qc.cp(_THETA, 0, 1), (1.0, 1)),
+    "controlled-phase": (lambda qc: qc.cp(_THETA, 0, 1), (0.5, 3)),
     "u2-gate-angle": (lambda qc: qc.append(U2Gate(_THETA, 0.4), [0]), (1.0, 1)),
     "shared-symbol": (lambda qc: (qc.rx(_THETA, 0), qc.ry(2 * _THETA, 1)), (1.0, 3)),
     "constant-offset": (lambda qc: qc.rx(_THETA + 0.3, 0), (1.0, 1)),
@@ -70,7 +70,7 @@ _FREQUENCY_CASES = {
         lambda qc: (qc.rx(_THETA, 0), qc.ry(np.pi * _THETA, 1)),
         None,
     ),
-    "unsupported-gate": (lambda qc: qc.cu(_THETA, 0.0, 0.0, 0.0, 0, 1), None),
+    "lowered-gate": (lambda qc: qc.cu(_THETA, 0.0, 0.0, 0.0, 0, 1), (0.5, 2)),
     "absent": (lambda qc: qc.h(0), (1.0, 1)),
 }
 
@@ -202,6 +202,46 @@ class TestMetaCircuit:
         assert orig.circuit_bodies == (((), plain_dag),)
         # set_circuit_bodies doesn't mutate parameters — caller re-wraps if needed.
         assert orig.parameters == ()
+
+    def test_keeps_a_body_of_emittable_instructions_as_built(self, plain_dag):
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
+
+        assert meta.circuit_bodies[0][1] is plain_dag
+
+    def test_lowers_a_body_outside_the_emitted_gates(self):
+        theta = Parameter("theta")
+        qc = QuantumCircuit(3)
+        qc.mcrx(theta, [0, 1], 2)
+        qc.barrier()
+        qc.ryy(0.3, 0, 2)
+
+        meta = MetaCircuit(circuit_bodies=(((), circuit_to_dag(qc)),))
+
+        _, dag = meta.circuit_bodies[0]
+        names = {node.op.name for node in dag.op_nodes()}
+        assert names <= set(_core._QASM2_EMITTED)
+        assert "barrier" in names
+        assert set(dag_to_circuit(dag).parameters) == {theta}
+
+    def test_set_circuit_bodies_lowers_new_bodies(self, plain_dag):
+        qc = QuantumCircuit(2)
+        qc.ryy(0.3, 0, 1)
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
+
+        out = meta.set_circuit_bodies((((("qem", 0),), circuit_to_dag(qc)),))
+
+        _, dag = out.circuit_bodies[0]
+        assert {node.op.name for node in dag.op_nodes()} <= set(_core._QASM2_EMITTED)
+
+    def test_copies_with_the_same_bodies_are_not_lowered_again(self, mocker):
+        qc = QuantumCircuit(2)
+        qc.ryy(0.3, 0, 1)
+        lower = mocker.spy(_core, "lower_to_basis_gates")
+        meta = MetaCircuit(circuit_bodies=(((), circuit_to_dag(qc)),))
+
+        meta.set_result_format(None).set_measurement_groups(((),))
+
+        assert lower.call_count == 1
 
     def test_set_measurement_bodies_returns_new_instance(self, plain_dag):
         meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
