@@ -26,6 +26,7 @@ from divi.qprog.problems import MolecularProblem
 
 from ._preparation import run_fragment_coupled_cluster, run_fragment_mean_field
 from ._state import FragmentSpec, FragmentState
+from ._warnings import _outside_divi_stacklevel
 
 # Below this the embedding potential's spin channels are the same to seeding precision.
 _SEED_SPIN_ASYMMETRY_TOL = 1e-6
@@ -89,9 +90,16 @@ class _FragmentVQE(VQE):
         return np.eye(self._fragment_problem.n_orbitals)
 
 
+class _SeedUnavailable(Exception):
+    """A fragment gets no CCSD seed; the message is the reason, one sentence."""
+
+
 def _unrestricted_ccsd(h_eff: np.ndarray, g_frag: np.ndarray, spec: FragmentSpec):
-    """Unrestricted CCSD on the fragment's reference determinant, or ``None``
-    (with a ``UserWarning``) if PySCF fails; non-convergence only warns."""
+    """Unrestricted CCSD on the fragment's reference determinant.
+
+    Raises:
+        _SeedUnavailable: If PySCF fails; non-convergence only warns.
+    """
     n_orb = spec.n_orbitals
     occupations = np.zeros((2, n_orb))
     occupations[0, : spec.n_alpha] = 1.0
@@ -104,24 +112,20 @@ def _unrestricted_ccsd(h_eff: np.ndarray, g_frag: np.ndarray, spec: FragmentSpec
         occupations,
         unrestricted=True,
     )
-    return _coupled_cluster(cc.UCCSD, "UCCSD", mean_field, spec, stacklevel=4)
+    return _coupled_cluster(cc.UCCSD, "UCCSD", mean_field, spec)
 
 
-def _coupled_cluster(
-    solver, name: str, mean_field, spec: FragmentSpec, stacklevel: int
-):
-    """``solver`` run on ``mean_field``, or ``None`` (with a ``UserWarning``) if
-    PySCF raises a numerical or runtime error; non-convergence only warns."""
+def _coupled_cluster(solver, name: str, mean_field, spec: FragmentSpec):
+    """``solver`` run on ``mean_field``.
+
+    Raises:
+        _SeedUnavailable: If PySCF raises a numerical or runtime error;
+            non-convergence only warns.
+    """
     try:
         return run_fragment_coupled_cluster(solver, name, mean_field, spec)
     except _CC_FAILURES as exc:
-        warn(
-            f"CCSD seeding failed for fragment {spec.orbitals}: {exc}. "
-            "Falling back to VQE's default start.",
-            UserWarning,
-            stacklevel=stacklevel,
-        )
-        return None
+        raise _SeedUnavailable(f"the coupled-cluster solve raised: {exc}.") from exc
 
 
 def _embedded_mean_field(
@@ -192,8 +196,8 @@ def _compute_ccsd_seed_params(
     g_frag: np.ndarray,
     spec: FragmentSpec,
     n_params: int,
-    ansatz: Ansatz | None = None,
-) -> np.ndarray | None:
+    ansatz: Ansatz,
+) -> np.ndarray:
     """Map a fragment's CCSD amplitudes onto an ansatz parameter vector.
 
     A fresh fragment's first round is seeded from coupled-cluster amplitudes
@@ -202,7 +206,8 @@ def _compute_ccsd_seed_params(
 
     The ansatz maps the amplitudes onto its own parameters
     (:meth:`~divi.qprog.algorithms.AmplitudeSeededAnsatz.params_from_amplitudes`).
-    Any ansatz without that capability warns and uses VQE's default start.
+    A spin-imbalanced fragment (``n_alpha != n_beta``) is seeded from
+    unrestricted CCSD, a balanced one from restricted CCSD.
 
     CCSD runs in the fragment's own orbitals on the ansatz's reference
     determinant, not on SCF canonical orbitals, which would permute the
@@ -220,28 +225,21 @@ def _compute_ccsd_seed_params(
             parameter layout the seed has to fill.
 
     Returns:
-        A length-``n_params`` vector, or ``None`` (with a ``UserWarning``) if
-        ``ansatz`` is not an
-        :class:`~divi.qprog.algorithms.AmplitudeSeededAnsatz`, if the
-        coupled-cluster calculation raises, or if the ansatz cannot map the
-        amplitudes. Non-convergence only warns. A spin-imbalanced fragment
-        (``n_alpha != n_beta``) is seeded from unrestricted CCSD, a balanced
-        one from restricted CCSD.
+        A length-``n_params`` vector.
+
+    Raises:
+        _SeedUnavailable: If ``ansatz`` is not an
+            :class:`~divi.qprog.algorithms.AmplitudeSeededAnsatz`, the
+            coupled-cluster calculation raises, or the ansatz cannot map the
+            amplitudes. Non-convergence only warns.
     """
     if not isinstance(ansatz, AmplitudeSeededAnsatz):
-        warn(
-            f"CCSD seeding skipped for fragment {spec.orbitals}: no CCSD "
-            f"correspondence is defined for {type(ansatz).__name__}. Falling "
-            "back to VQE's default start.",
-            UserWarning,
-            stacklevel=2,
+        raise _SeedUnavailable(
+            f"no CCSD correspondence is defined for {type(ansatz).__name__}."
         )
-        return None
 
     if spec.n_alpha != spec.n_beta:
         coupled_cluster = _unrestricted_ccsd(h_eff, g_frag, spec)
-        if coupled_cluster is None:
-            return None
         t1, t2 = coupled_cluster.t1, coupled_cluster.t2
     else:
         n_orb = spec.n_orbitals
@@ -250,11 +248,7 @@ def _compute_ccsd_seed_params(
         mean_field = _embedded_mean_field(
             h_eff, g_frag, spec, np.eye(n_orb), occupations, unrestricted=False
         )
-        coupled_cluster = _coupled_cluster(
-            cc.CCSD, "CCSD", mean_field, spec, stacklevel=3
-        )
-        if coupled_cluster is None:
-            return None
+        coupled_cluster = _coupled_cluster(cc.CCSD, "CCSD", mean_field, spec)
         t1, t2 = _unrestricted_amplitudes(coupled_cluster)
 
     try:
@@ -265,13 +259,7 @@ def _compute_ccsd_seed_params(
             ElectronCounts(spec.n_alpha + spec.n_beta, spec.n_alpha, spec.n_beta),
         )
     except AmplitudeSeedError as error:
-        warn(
-            f"CCSD seeding skipped for fragment {spec.orbitals}: {error} "
-            "Falling back to VQE's default start.",
-            UserWarning,
-            stacklevel=2,
-        )
-        return None
+        raise _SeedUnavailable(str(error)) from error
 
     seed = np.zeros(n_params)
     take = min(n_params, len(first_layer))
@@ -300,6 +288,10 @@ def build_fragment_vqe(
     starting point; the optimised Hamiltonian keeps both channels. A materially
     asymmetric embedding is warned about, since the seed can land in a
     different basin than the symmetry-broken solution.
+
+    Warns:
+        UserWarning: If the embedding's spin channels differ materially, or the
+            fragment gets no CCSD seed and falls back to VQE's default start.
     """
     h_alpha, h_beta = problem.one_body, problem.one_body_beta
 
@@ -321,16 +313,16 @@ def build_fragment_vqe(
                 "different basin than the symmetry-broken solution; the "
                 "optimised Hamiltonian keeps both channels.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=_outside_divi_stacklevel(),
             )
-        seed_params = _compute_ccsd_seed_params(
-            0.5 * (h_alpha + h_beta),
-            problem.two_body,
-            fragment.spec,
-            n_params,
-            ansatz,
-        )
-        if seed_params is not None:
+        try:
+            seed_params = _compute_ccsd_seed_params(
+                0.5 * (h_alpha + h_beta),
+                problem.two_body,
+                fragment.spec,
+                n_params,
+                ansatz,
+            )
             gain = _seed_energy_gain(
                 seed_params,
                 problem.hamiltonian,
@@ -340,16 +332,18 @@ def build_fragment_vqe(
                 electron_counts,
             )
             if gain is not None and gain < _SEED_ACCEPTANCE_MARGIN:
-                warn(
-                    f"CCSD seeding rejected for fragment "
-                    f"{fragment.spec.orbitals}: the seed gains {gain:.3e} "
-                    "Hartree over the reference determinant, below the "
-                    f"{_SEED_ACCEPTANCE_MARGIN:g} required. Falling back to "
-                    "VQE's default start.",
-                    UserWarning,
-                    stacklevel=2,
+                raise _SeedUnavailable(
+                    f"the seed gains {gain:.3e} Hartree over the reference "
+                    f"determinant, below the {_SEED_ACCEPTANCE_MARGIN:g} required."
                 )
-                seed_params = None
+        except _SeedUnavailable as reason:
+            warn(
+                f"CCSD seeding skipped for fragment {fragment.spec.orbitals}: "
+                f"{reason} Falling back to VQE's default start.",
+                UserWarning,
+                stacklevel=_outside_divi_stacklevel(),
+            )
+            seed_params = None
 
     return _FragmentVQE(
         problem,

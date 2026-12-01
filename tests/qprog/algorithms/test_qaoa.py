@@ -16,6 +16,7 @@ from divi.hamiltonians.trotterization import (
     ExactTrotterization,
     QDrift,
 )
+from divi.pipeline import ContractViolation
 from divi.pipeline.stages import TrotterSpecStage, _trotter_spec_stage
 from divi.qprog.algorithms import QAOA
 from divi.qprog.algorithms import _qaoa as _qaoa_module
@@ -31,6 +32,7 @@ from divi.qprog.problems import (
 )
 from divi.reporting._events import EventKind, TerminalStatus
 from tests._helpers import exact_match
+from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog._program_contracts import (
     ObservableMeasuringContractsBase,
     edit_checkpointed_subclass_state,
@@ -44,11 +46,7 @@ from tests.qprog.algorithms._helpers import (
 )
 from tests.qprog.problems._helpers import QUBO_MATRIX, make_bull_graph
 
-_INCOMMENSURATE_MESSAGE = exact_match(
-    "Parameters [0] have no parameter-shift rule: each drives a gate outside the "
-    "supported rotations, enters an angle non-linearly or through another symbol, "
-    "or carries incommensurate frequencies. Use a gradient-free optimizer or SPSA."
-)
+_UNKNOWN_COST_FREQUENCY = exact_match(build_unknown_frequencies_message([0]))
 
 
 class TestGeneralQAOA:
@@ -184,7 +182,7 @@ class TestGeneralQAOA:
         qaoa.cost_hamiltonian = SparsePauliOp(["ZI", "IZ"], coeffs=[0.5, np.sqrt(2)])
 
         assert qaoa.parameter_space.frequencies[0] is None
-        with pytest.raises(NotImplementedError, match=_INCOMMENSURATE_MESSAGE):
+        with pytest.raises(ContractViolation, match=_UNKNOWN_COST_FREQUENCY):
             qaoa._grad_shift_rule
 
     def test_parameter_space_follows_the_layer_count(
@@ -244,13 +242,7 @@ class TestGeneralQAOA:
         )
 
         assert qaoa.parameter_space.frequencies[0] is None
-        with pytest.raises(
-            NotImplementedError,
-            match=exact_match(
-                "QAOA has no parameter-shift gradient for stochastic or approximate "
-                "trotterization. Use a gradient-free optimizer or SPSA."
-            ),
-        ):
+        with pytest.raises(ContractViolation, match=_UNKNOWN_COST_FREQUENCY):
             qaoa._grad_shift_rule
 
     @pytest.mark.parametrize("attribute", ["cost_hamiltonian", "mixer_hamiltonian"])

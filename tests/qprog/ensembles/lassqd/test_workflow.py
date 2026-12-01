@@ -2803,10 +2803,12 @@ def test_a_seed_with_no_energy_gain_is_rejected(dummy_expval_backend, mocker):
     mocker.patch.object(_vqe_preparation, "_seed_energy_gain", return_value=0.0)
     ensemble = _lassqd(dummy_expval_backend)
 
-    with pytest.warns(UserWarning, match="seeding rejected"):
+    with pytest.warns(UserWarning, match="CCSD seeding skipped") as record:
         ensemble.create_programs(ensemble.initial_state())
 
     assert all(program._seed_params is None for program in ensemble.programs.values())
+    seeding = [w for w in record if "CCSD seeding skipped" in str(w.message)]
+    assert {w.filename for w in seeding} == {__file__}
 
 
 def test_orbital_indices_are_validated_against_the_mean_field_register(

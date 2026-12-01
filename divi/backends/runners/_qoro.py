@@ -41,7 +41,6 @@ from divi.backends._job_status import (
     JobFailedError,
     JobStatus,
     JobTimedOutError,
-    QoroJobError,
 )
 from divi.backends._pauli_serde import compress_ham_ops, compress_text, pad_ham_ops
 from divi.backends._results_processing import (
@@ -1344,9 +1343,7 @@ class QoroService(AsyncJobBackend):
             tag: Job tag used during initialisation.
 
         Returns:
-            The raw characterisation response. A failed or cancelled fetch
-            returns a minimal ``{"job_id": ..., "status": ...}`` response so
-            the high-level wrapper can raise the corresponding domain error.
+            The raw characterisation response of the completed job.
 
         Raises:
             ValueError: If submit mode lacks a QUBO or reference state.
@@ -1356,6 +1353,10 @@ class QoroService(AsyncJobBackend):
                 and failed ``phase``.
             ~divi.backends.InsufficientCreditsError: If the account lacks the
                 credits to run the job, at submission or while waiting.
+            ~divi.backends.JobFailedError: If the job failed on the server.
+            ~divi.backends.JobCancelledError: If the job was cancelled on the
+                server.
+            ~divi.backends.JobTimedOutError: If server-side execution timed out.
             requests.exceptions.HTTPError: For definite client-side rejections
                 and failures before a recoverable job ID exists.
 
@@ -1428,8 +1429,6 @@ class QoroService(AsyncJobBackend):
                 loop_until_complete=True,
                 cancellation_event=Event(),
             )
-        except QoroJobError as exc:
-            return {"job_id": job_id, "status": exc.status}
         except MaxRetriesReachedError as exc:
             raise CharacterizationSubmitError(
                 job_id, exc, phase="status polling"

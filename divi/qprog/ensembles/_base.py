@@ -2168,22 +2168,3 @@ class ProgramEnsemble(ABC):
                 results yet.
         """
         self._check_ready_for_aggregation()
-
-    def get_top_solutions(self, n=10):
-        """Get the top-N global solutions from partition aggregation.
-
-        Available on subclasses that aggregate per-partition results
-        (e.g., ``PartitioningProgramEnsemble``).
-
-        Args:
-            n (int): Number of top solutions to return. Must be >= 1.
-
-        Returns:
-            Subclass-specific format. See subclass documentation.
-
-        Raises:
-            NotImplementedError: If the subclass does not override this method.
-        """
-        raise NotImplementedError(
-            f"{type(self).__name__} does not support get_top_solutions."
-        )

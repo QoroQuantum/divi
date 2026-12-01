@@ -39,6 +39,7 @@ from divi.qprog.problems import MolecularProblem
 from divi.reporting._events import ProgressEvent
 
 from ._state import FragmentSpec, require_orthonormal
+from ._warnings import _outside_divi_stacklevel
 
 _CC_MAX_CYCLE = 500
 # Re-optimisations from an unstable fragment ROHF solution's descent direction.
@@ -579,7 +580,7 @@ def run_fragment_coupled_cluster(
             f"{name} did not converge for fragment {spec.orbitals} after "
             f"{_CC_MAX_CYCLE} cycles; using its best available amplitudes.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=_outside_divi_stacklevel(),
         )
     return coupled_cluster
 

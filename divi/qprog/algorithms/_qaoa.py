@@ -223,18 +223,6 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             frequencies[1::2] = [mixer] * self.n_layers
         return ParameterSpace(tuple(frequencies))
 
-    @cached_property
-    def _grad_shift_rule(
-        self,
-    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        """The exact rule, refused under stochastic or approximate trotterization."""
-        if not isinstance(self.trotterization_strategy, ExactTrotterization):
-            raise NotImplementedError(
-                "QAOA has no parameter-shift gradient for stochastic or "
-                "approximate trotterization. Use a gradient-free optimizer or SPSA."
-            )
-        return super()._grad_shift_rule
-
     def _spec_stage(self) -> Stage:
         # QAOA trotterizes the cost Hamiltonian into the ansatz: seeded with
         # the Hamiltonian, not a pre-built MetaCircuit.

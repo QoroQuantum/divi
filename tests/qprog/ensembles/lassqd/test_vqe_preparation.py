@@ -98,30 +98,18 @@ def test_fragment_vqe_samples_its_own_problem_in_its_own_basis(
 _FALLBACK = "Falling back to VQE's default start."
 
 
-@pytest.mark.parametrize(
-    "n_beta, n_params, ansatz, message",
-    [
-        # Neither the t1/t2 read-off nor the factorization means anything for an
-        # ansatz whose parameters are unrelated to coupled-cluster amplitudes.
-        pytest.param(
-            1,
-            6,
-            QCCAnsatz(),
-            "CCSD seeding skipped for fragment (0, 1): no CCSD correspondence is "
-            f"defined for QCCAnsatz. {_FALLBACK}",
-            id="qcc",
-        ),
-    ],
-)
-def test_ccsd_seed_params_warns_and_skips(n_beta, n_params, ansatz, message):
-    spec = FragmentSpec(orbitals=(0, 1), n_alpha=1, n_beta=n_beta)
+def test_an_ansatz_without_a_ccsd_correspondence_gets_no_seed():
+    # Neither the t1/t2 read-off nor the factorization means anything for an
+    # ansatz whose parameters are unrelated to coupled-cluster amplitudes.
+    spec = FragmentSpec(orbitals=(0, 1), n_alpha=1, n_beta=1)
 
-    with pytest.warns(UserWarning, match=exact_match(message)):
-        result = _vqe_preparation._compute_ccsd_seed_params(
-            np.eye(2), np.zeros((2,) * 4), spec, n_params, ansatz
+    with pytest.raises(
+        _vqe_preparation._SeedUnavailable,
+        match=exact_match("no CCSD correspondence is defined for QCCAnsatz."),
+    ):
+        _vqe_preparation._compute_ccsd_seed_params(
+            np.eye(2), np.zeros((2,) * 4), spec, 6, QCCAnsatz()
         )
-
-    assert result is None
 
 
 def _h4_as_one_fragment(mean_field):
@@ -162,7 +150,6 @@ def test_ccsd_seed_params_uses_amplitude_correspondence_for_uccsd(
         h_eff, g_frag, spec, n_params, UCCSDAnsatz()
     )
 
-    assert seed is not None
     coupled_cluster = cc.CCSD(h4_chain_mean_field)
     coupled_cluster.kernel()
     ccsd_electronic_energy = (
@@ -217,7 +204,6 @@ def test_a_spin_polarised_uccsd_seed_recovers_correlation(
         h_eff, g_frag, spec, n_params, UCCSDAnsatz()
     )
 
-    assert seed is not None
     exact = fci.direct_spin1.kernel(h_eff, g_frag, 4, (3, 1))[0]
     reference, seeded = (
         ansatz_energy(default_test_simulator, params, h_eff, g_frag, spec)
@@ -302,7 +288,6 @@ def _seed_gain(
     seed = _vqe_preparation._compute_ccsd_seed_params(
         h_seed, g_seed, spec, n_params, ansatz
     )
-    assert seed is not None
     if permute:
         seed = np.random.default_rng(0).permutation(seed)
     hamiltonian = _spo_from_integrals(
@@ -420,7 +405,6 @@ def test_uccsd_seed_singles_match_the_ccsd_t1_amplitudes(h4_chain_mean_field):
     seed = _vqe_preparation._compute_ccsd_seed_params(
         h_eff, g_frag, spec, n_params, UCCSDAnsatz()
     )
-    assert seed is not None
 
     embedded = embedded_fragment_ccsd(h_eff, g_frag, spec)
     t1_spin = cc_addons.spatial2spin(embedded.t1)
@@ -471,21 +455,25 @@ def test_an_unconverged_seed_calculation_warns_but_still_seeds(
             h_eff, g_frag, H4_WHOLE_SPACE, n_params, ansatz
         )
 
-    assert seed is not None
     assert seed.shape == (n_params,)
 
 
 @pytest.mark.parametrize("ansatz", _SEEDED_ANSATZES)
-def test_a_failed_seed_calculation_falls_back_with_a_warning(mocker, ansatz):
-    mocker.patch.object(_vqe_preparation.cc, "CCSD", side_effect=RuntimeError("boom"))
-    message = f"CCSD seeding failed for fragment (0, 1): boom. {_FALLBACK}"
+@pytest.mark.parametrize(
+    "solver, spec",
+    [("CCSD", _ONE_PAIR_SPEC), ("UCCSD", FragmentSpec((0, 1), n_alpha=1, n_beta=0))],
+    ids=["restricted", "open-shell"],
+)
+def test_a_failed_seed_calculation_gives_no_seed(mocker, ansatz, solver, spec):
+    mocker.patch.object(_vqe_preparation.cc, solver, side_effect=RuntimeError("boom"))
 
-    with pytest.warns(UserWarning, match=exact_match(message)):
-        seed = _vqe_preparation._compute_ccsd_seed_params(
-            np.eye(2), np.zeros((2,) * 4), _ONE_PAIR_SPEC, 6, ansatz
+    with pytest.raises(
+        _vqe_preparation._SeedUnavailable,
+        match=exact_match("the coupled-cluster solve raised: boom."),
+    ):
+        _vqe_preparation._compute_ccsd_seed_params(
+            np.eye(2), np.zeros((2,) * 4), spec, 6, ansatz
         )
-
-    assert seed is None
 
 
 def _trailing_rotation_warning():
@@ -496,28 +484,25 @@ def _trailing_rotation_warning():
     )
 
 
-def test_a_seed_the_ansatz_cannot_map_skips_the_fragment_with_a_warning(mocker):
+def test_a_seed_the_ansatz_cannot_map_gives_no_seed(mocker):
     mocker.patch.object(
         _vqe_preparation,
         "_coupled_cluster",
         return_value=mocker.Mock(t1=np.full((1, 1), 0.0), t2=np.full((1,) * 4, 0.3)),
     )
     message = (
-        "CCSD seeding skipped for fragment (0, 1): the double factorisation gives "
-        "each spin sector its own rotation, which shared_spin_params cannot hold. "
-        f"{_FALLBACK}"
+        "the double factorisation gives each spin sector its own rotation, which "
+        "shared_spin_params cannot hold."
     )
 
-    with pytest.warns(UserWarning, match=exact_match(message)):
-        seed = _vqe_preparation._compute_ccsd_seed_params(
+    with pytest.raises(_vqe_preparation._SeedUnavailable, match=exact_match(message)):
+        _vqe_preparation._compute_ccsd_seed_params(
             np.eye(2),
             np.zeros((2,) * 4),
             _ONE_PAIR_SPEC,
             6,
             LUCJAnsatz(shared_spin_params=True),
         )
-
-    assert seed is None
 
 
 _ONE_PAIR_REFERENCE = ElectronCounts(2, 1, 1)
@@ -675,15 +660,17 @@ def test_lucj_seed_keeps_the_beta_trailing_rotation_when_only_alpha_fails(mocker
     np.testing.assert_allclose(seed, _three_orbital_layout(False), atol=1e-12)
 
 
-def _h4_fragment_vqe(backend, h_alpha, h_beta, g_frag, optimizer=None, params=None):
-    """``build_fragment_vqe`` for H4's whole space as a UCCSD fragment."""
+def _h4_fragment_vqe(
+    backend, h_alpha, h_beta, g_frag, optimizer=None, params=None, ansatz=None
+):
+    """``build_fragment_vqe`` for H4's whole space, a UCCSD fragment by default."""
     spec = H4_WHOLE_SPACE
     return _vqe_preparation.build_fragment_vqe(
         fragment_problem(h_alpha, h_beta, g_frag, spec),
         FragmentState(
             spec=spec, rdm1=np.zeros((4, 4)), rdm2=np.zeros((4,) * 4), params=params
         ),
-        ansatz=UCCSDAnsatz(),
+        ansatz=UCCSDAnsatz() if ansatz is None else ansatz,
         optimizer=cobyla() if optimizer is None else optimizer,
         max_iterations=1,
         backend=backend,
@@ -724,21 +711,43 @@ def test_seed_from_a_spin_symmetric_embedding_does_not_warn(
     assert program._seed_params is not None
 
 
-def test_a_seed_above_the_reference_is_rejected(
-    h4_chain_mean_field, dummy_expval_backend, mocker
+@pytest.mark.filterwarnings("ignore::scipy.sparse.SparseEfficiencyWarning")
+@pytest.mark.parametrize(
+    "patch, ansatz, reason",
+    [
+        (
+            ("_seed_energy_gain", {"return_value": -2e-3}),
+            None,
+            "the seed gains -2.000e-03 Hartree over the reference determinant, "
+            "below the 0.0001 required.",
+        ),
+        (
+            ("cc.CCSD", {"side_effect": RuntimeError("boom")}),
+            None,
+            "the coupled-cluster solve raised: boom.",
+        ),
+        (None, QCCAnsatz(), "no CCSD correspondence is defined for QCCAnsatz."),
+    ],
+    ids=["seed-above-reference", "failed-ccsd", "no-correspondence"],
+)
+def test_a_fragment_without_a_seed_warns_once_and_starts_by_default(
+    h4_chain_mean_field, dummy_expval_backend, mocker, patch, ansatz, reason
 ):
-    mocker.patch.object(_vqe_preparation, "_seed_energy_gain", return_value=-2e-3)
+    if patch is not None:
+        target, kwargs = patch
+        mocker.patch(f"{_vqe_preparation.__name__}.{target}", **kwargs)
     h_eff, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
-    message = (
-        "CCSD seeding rejected for fragment (0, 1, 2, 3): the seed gains "
-        "-2.000e-03 Hartree over the reference determinant, below the 0.0001 "
-        f"required. {_FALLBACK}"
-    )
+    message = f"CCSD seeding skipped for fragment (0, 1, 2, 3): {reason} {_FALLBACK}"
 
-    with pytest.warns(UserWarning, match=exact_match(message)):
-        program = _h4_fragment_vqe(dummy_expval_backend, h_eff, h_eff, g_frag)
+    with pytest.warns(UserWarning) as record:
+        program = _h4_fragment_vqe(
+            dummy_expval_backend, h_eff, h_eff, g_frag, ansatz=ansatz
+        )
 
     assert program._seed_params is None
+    assert [str(w.message) for w in record if "CCSD seeding" in str(w.message)] == [
+        message
+    ]
 
 
 def test_each_fragment_vqe_gets_its_own_optimizer_state(

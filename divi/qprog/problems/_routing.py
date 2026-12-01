@@ -2045,6 +2045,10 @@ class TSPProblem(BinaryOptimizationProblem):
     def _has_reproducible_decomposition(self) -> bool:
         return True
 
+    def order_partitions(self, prog_ids: Sequence[Hashable]) -> list[Hashable]:
+        """Clusters in the order given; cycle patching joins them afterwards."""
+        return list(prog_ids)
+
     def initial_solution_size(self) -> int:
         return self._n_cities
 

@@ -22,7 +22,7 @@ from divi.backends import MaestroConfig
 from divi.circuits import MetaCircuit
 from divi.exceptions import ExecutionCancelledError
 from divi.hamiltonians.trotterization import QDrift
-from divi.pipeline import CircuitPreprocessor, CostEstimate
+from divi.pipeline import CircuitPreprocessor, ContractViolation, CostEstimate
 from divi.qprog import EarlyStopping, ParameterSpace, StopReason
 from divi.qprog._program_checkpoint import VQACheckpoint
 from divi.qprog.algorithms import (
@@ -49,6 +49,7 @@ from divi.reporting._events import ProgressEvent, TerminalStatus
 from tests._helpers import exact_match
 from tests.pipeline._helpers import meta_from_circuit, metric_compatible_vqe
 from tests.qprog._helpers import (
+    build_unknown_frequencies_message,
     central_difference_of_loss,
     restore_iteration_checkpoint,
 )
@@ -3204,13 +3205,8 @@ class TestGradShiftRule(BaseVariationalQuantumAlgorithmTest):
             return_value=ParameterSpace(((1.0, 1), None, None, (1.0, 1))),
         )
         with pytest.raises(
-            NotImplementedError,
-            match=exact_match(
-                "Parameters [1, 2] have no parameter-shift rule: each drives a gate "
-                "outside the supported rotations, enters an angle non-linearly or "
-                "through another symbol, or carries incommensurate frequencies. "
-                "Use a gradient-free optimizer or SPSA."
-            ),
+            ContractViolation,
+            match=exact_match(build_unknown_frequencies_message([1, 2])),
         ):
             program._grad_shift_rule
 
@@ -3414,11 +3410,7 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
         )
 
         with pytest.raises(
-            NotImplementedError,
-            match=exact_match(
-                "QAOA has no parameter-shift gradient for stochastic or approximate "
-                "trotterization. Use a gradient-free optimizer or SPSA."
-            ),
+            ContractViolation, match=exact_match(build_unknown_frequencies_message([0]))
         ):
             qaoa._evaluate_gradients(np.zeros(qaoa.n_params))
 

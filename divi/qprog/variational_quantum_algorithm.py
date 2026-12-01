@@ -1128,17 +1128,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         """The ``(shifts, weights)`` this program differentiates with.
 
         Raises:
-            NotImplementedError: If a parameter's frequencies are unknown.
+            ~divi.pipeline.ContractViolation: If a parameter's frequencies are
+                unknown.
         """
-        frequencies = self.parameter_space.frequencies
-        unknown = [index for index, entry in enumerate(frequencies) if entry is None]
-        if unknown:
-            raise NotImplementedError(
-                f"Parameters {unknown} have no parameter-shift rule: each drives a "
-                "gate outside the supported rotations, enters an angle "
-                "non-linearly or through another symbol, or carries "
-                "incommensurate frequencies. Use a gradient-free optimizer or SPSA."
-            )
         return self.parameter_space.compute_shift_rule()
 
     def _evaluate_gradients(

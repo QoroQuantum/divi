@@ -7,8 +7,10 @@
 import numpy as np
 import pytest
 
+from divi.pipeline import ContractViolation
 from divi.qprog import ParameterSpace
 from tests._helpers import exact_match
+from tests.qprog._helpers import build_unknown_frequencies_message
 
 _TWO_PI = 2 * np.pi
 
@@ -82,15 +84,22 @@ def test_build_population_spread_scales_with_the_search_width():
     np.testing.assert_allclose(spread / spread[0], [1.0, 2.0, 0.5, 1.0], rtol=0.05)
 
 
-def test_shift_rule_needs_every_frequency():
-    with pytest.raises(
-        ValueError,
-        match=exact_match(
-            "Parameters [1, 3] have no known frequencies, so no parameter-shift "
-            "rule exists for them."
-        ),
-    ):
-        ParameterSpace(((1.0, 1), None, (1.0, 1), None)).compute_shift_rule()
+def test_require_known_frequencies_narrows_a_fully_known_space():
+    assert ParameterSpace(((1.0, 1), (0.5, 2))).require_known_frequencies() == (
+        (1.0, 1),
+        (0.5, 2),
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [ParameterSpace.require_known_frequencies, ParameterSpace.compute_shift_rule],
+    ids=["frequencies", "rule"],
+)
+def test_unknown_frequencies_are_a_contract_violation(call):
+    message = build_unknown_frequencies_message([1, 3])
+    with pytest.raises(ContractViolation, match=exact_match(message)):
+        call(ParameterSpace(((1.0, 1), None, (1.0, 1), None)))
 
 
 def test_unit_frequency_reproduces_the_two_term_rule():

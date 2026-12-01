@@ -16,6 +16,18 @@ from divi.reporting._session import ProgressSession
 from divi.reporting._state import ProgressState
 
 
+def build_unknown_frequencies_message(unknown: list[int]) -> str:
+    """The ``ContractViolation`` text for parameters ``unknown`` lacking frequencies."""
+    return (
+        f"Parameters {unknown} have no known frequencies: each drives a gate "
+        "outside the supported rotations, enters an angle non-linearly or through "
+        "another symbol, carries incommensurate frequencies, or is a cost angle "
+        "under stochastic or approximate trotterisation. Use an optimizer that "
+        "does not need them, such as SPSA, or adjoint differentiation for "
+        "gradients."
+    )
+
+
 def central_difference_of_loss(program, params, step=1e-4):
     """Central differences of ``program``'s loss at ``params``, one per parameter."""
     rows = np.vstack(

@@ -65,10 +65,14 @@ Program-Specific Constraints
 ----------------------------
 
 - A parameter in an unsupported gate or a non-linear angle, or with
-  incommensurate frequencies, has no parameter-shift rule; its program needs
-  adjoint differentiation, SPSA or a gradient-free method. QAOA has a rule only
-  under exact trotterization. An optimizer that needs the parameter-shift
-  gradient raises :exc:`NotImplementedError` for a program without one.
+  incommensurate frequencies, has no known frequencies and so no
+  parameter-shift rule; its program needs adjoint differentiation, SPSA or a
+  gradient-free method. QAOA's cost angles have known frequencies only under
+  exact trotterisation. Such a program raises
+  :class:`~divi.pipeline.ContractViolation`: from ``run()`` and
+  :meth:`~divi.qprog.QuantumProgram.dry_run` for Rotosolve, ROSALIN and QNG
+  with the pullback metric, and at the first gradient for other gradient-based
+  optimizers when adjoint differentiation is unavailable.
 - A loss computed from raw measurement counts has no gradient, so it needs a
   gradient-free optimizer.
 - Checkpointing requires a
@@ -87,8 +91,9 @@ either way each gradient component draws its own operator samples.
 instead (see :ref:`measuring-observables`). Another ``shot_distribution``,
 ``grouping_strategy="derandomised_shadows"`` or a backend that computes
 expectation values itself raises :class:`~divi.pipeline.ContractViolation` from
-``run()`` and :meth:`~divi.qprog.QuantumProgram.dry_run`, as does a
-data-binding loss other than a plain mean or sum of predictions.
+``run()`` and :meth:`~divi.qprog.QuantumProgram.dry_run`, as do a
+data-binding loss other than a plain mean or sum of predictions and a parameter
+of unknown frequency.
 
 Early Stopping
 --------------

@@ -188,6 +188,22 @@ def test_get_top_solutions_defaults_to_ten(mocker, dummy_simulator):
     assert len(ensemble.get_top_solutions()) == 10
 
 
+@pytest.mark.parametrize(
+    "n, n_expected", [pytest.param(None, 12, id="all"), pytest.param(0, 0, id="none")]
+)
+def test_get_top_solutions_n_bounds_the_results(mocker, dummy_simulator, n, n_expected):
+    problem = _make_stub_problem(mocker, solution_size=4)
+    ensemble = _make_ensemble(problem, dummy_simulator)
+    ensemble.create_programs()
+    _attach_program_with_candidates(
+        ensemble,
+        mocker,
+        [[(index >> bit) & 1 for bit in range(4)] for index in range(12)],
+    )
+
+    assert len(ensemble.get_top_solutions(n)) == n_expected
+
+
 class TestPartitioningProgramEnsemble:
     def test_program_factory_receives_the_ensemble_wiring(
         self, mocker, dummy_simulator
@@ -373,14 +389,6 @@ class TestPartitioningProgramEnsemble:
             match="Not all final probabilities computed yet",
         ):
             ensemble.aggregate_results()
-
-    def test_get_top_solutions_raises_on_invalid_n(self, mocker, dummy_simulator):
-        problem = _make_stub_problem(mocker)
-        ensemble = _make_ensemble(problem, dummy_simulator)
-        ensemble.create_programs()
-
-        with pytest.raises(ValueError, match="n must be >= 1"):
-            ensemble.get_top_solutions(n=0)
 
     def test_get_top_solutions_raises_if_not_run(self, mocker, dummy_simulator):
         problem = _make_stub_problem(mocker)

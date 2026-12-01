@@ -272,9 +272,10 @@ class RosalinOptimizer(CheckpointableOptimizer):
         return 1
 
     def validate_program(self, program) -> None:
-        """Require a data-binding loss to be the mean or sum of predictions, and a
-        measurement stage that random estimator samples can run through on the
-        program's backend."""
+        """Require known frequencies for every parameter, a data-binding loss
+        that is the mean or sum of predictions, and a measurement stage that
+        random estimator samples can run through on the program's backend."""
+        program.parameter_space.require_known_frequencies()
         if (
             isinstance(program, DataBindingMixin)
             and program.feature_batch is not None

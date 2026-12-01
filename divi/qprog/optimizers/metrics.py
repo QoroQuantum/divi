@@ -280,7 +280,7 @@ class PullbackMetricEstimator(MetricEstimator):
     Measurement-only and PSD by construction (rank at most the number of terms).
 
     Requires a loss built from the cost observables' expectation values (not a
-    supervised data-binding loss).
+    supervised data-binding loss) and a known frequency for every parameter.
 
     When the cost fans out into several measurement branches (QDrift sampling,
     a data cohort), the loss gradient averages linearly across branches while
@@ -328,6 +328,7 @@ class PullbackMetricEstimator(MetricEstimator):
                 "The pullback metric requires the cost circuit to carry a loss "
                 "observable."
             )
+        program.parameter_space.require_known_frequencies()
 
     def bind(self, program: "VariationalQuantumAlgorithm") -> Evaluators:
         shifts, weights = program._grad_shift_rule

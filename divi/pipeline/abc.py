@@ -313,7 +313,8 @@ class PipelineEnv:
 
 
 class ContractViolation(ValueError):
-    """Raised when a stage's positional requirements are not met."""
+    """Raised when a program does not meet what a stage, optimizer or metric
+    requires of it."""
 
 
 class DiviPerformanceWarning(UserWarning):

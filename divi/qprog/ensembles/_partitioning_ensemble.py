@@ -197,7 +197,7 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
 
     def get_top_solutions(
         self,
-        n=10,
+        n: int | None = 10,
         *,
         strategy: AggregationStrategy = BeamSearchStrategy(),
         strict: bool = False,
@@ -205,7 +205,9 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
         """Get the top-N global solutions from partition aggregation.
 
         Args:
-            n: Number of top solutions to return (>= 1).
+            n: Maximum number of solutions to return. ``None`` returns every
+                solution the strategy retains; ``0`` returns an empty list.
+                Must be non-negative.
             strategy: An :class:`~divi.qprog.ensembles.AggregationStrategy` controlling how
                 per-partition candidates are combined. Defaults to
                 :class:`~divi.qprog.ensembles.BeamSearchStrategy`.
@@ -217,10 +219,12 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
         Returns:
             Problem-specific post-processed results (see
             ``QAOAProblem.postprocess_candidates``).
-        """
-        if n < 1:
-            raise ValueError(f"n must be >= 1, got {n}")
 
+        Raises:
+            RuntimeError: If the ensemble has not run or its final
+                probabilities are missing.
+            ValueError: If ``n`` is negative.
+        """
         self._check_ready_for_aggregation()
         self._check_best_probs_available()
 

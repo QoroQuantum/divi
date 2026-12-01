@@ -30,12 +30,8 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from divi.backends._job_status import InsufficientCreditsError, JobTimedOutError
 from divi.backends.runners._qoro import QoroService
-from divi.exceptions import (
-    CharacterizationFailedError,
-    ExecutionCancelledError,
-)
+from divi.exceptions import CharacterizationFailedError
 from divi.qprog.problems import BinaryOptimizationProblem, QAOAProblem
 
 logger = logging.getLogger(__name__)
@@ -336,8 +332,8 @@ def _attach_penalty_components(
 class CharacterizationResult:
     """The characterisation report of a QUBO/HUBO, as Maestro's characterisation service words it.
 
-    Returned by :meth:`~divi.backends.QoroService.characterize_and_validate` and
-    :func:`~divi.backends.characterization.characterize_and_validate`. The
+    Returned by :func:`~divi.backends.characterization.characterize_and_validate`
+    and :func:`~divi.backends.characterization.get_characterization_result`. The
     report's sections are exposed as they arrive, and shortcuts read individual
     values. Evaluating the result in Jupyter shows the
     server-rendered HTML report.
@@ -779,27 +775,9 @@ def _wrap_response(data: dict, service: QoroService) -> CharacterizationResult:
     # silently fabricating defaults. Optional metadata stays as ``.get()``.
     job_id = data["job_id"]
     status = data["status"]
-    if status == "FAILED":
+    if status != "COMPLETED" or not data.get("report"):
         raise CharacterizationFailedError(
-            job_id, status, "the analysis did not complete on the server."
-        )
-    if status == "CANCELLED":
-        raise ExecutionCancelledError(
-            f"Characterisation job {job_id} was cancelled before completion."
-        )
-    if status == "INSUFFICIENT_CREDITS":
-        raise InsufficientCreditsError(job_id)
-    if status == "TIMED_OUT":
-        raise JobTimedOutError(job_id)
-    if status != "COMPLETED":
-        raise CharacterizationFailedError(
-            job_id,
-            status,
-            "the job has not finished; re-fetch it once it reaches COMPLETED.",
-        )
-    if not data.get("report"):
-        raise CharacterizationFailedError(
-            job_id, status, "the job completed but carried no report."
+            job_id, status, "the job returned no completed report."
         )
 
     try:
@@ -894,9 +872,10 @@ def characterize_and_validate(
             submission, status polling (including exhausting the service's
             ``max_retries``), or result retrieval failed ambiguously. Its
             ``job_id`` identifies the existing job to re-fetch.
-        ~divi.exceptions.CharacterizationFailedError: If the job failed or
-            completed carrying no report.
-        ~divi.exceptions.ExecutionCancelledError: If the job was cancelled.
+        ~divi.exceptions.CharacterizationFailedError: If the job returned no
+            completed report.
+        ~divi.backends.JobFailedError: If the job failed on the server.
+        ~divi.backends.JobCancelledError: If the job was cancelled on the server.
         ~divi.backends.InsufficientCreditsError: If the account lacks the
             credits required to run the job.
         ~divi.backends.JobTimedOutError: If server-side execution timed out.
@@ -965,9 +944,10 @@ def get_characterization_result(
         CharacterizationResult: The stored structured and rendered report.
 
     Raises:
-        ~divi.exceptions.CharacterizationFailedError: If the job failed or
-            completed without a report.
-        ~divi.exceptions.ExecutionCancelledError: If the job was cancelled.
+        ~divi.exceptions.CharacterizationFailedError: If the job returned no
+            completed report.
+        ~divi.backends.JobFailedError: If the job failed on the server.
+        ~divi.backends.JobCancelledError: If the job was cancelled on the server.
         ~divi.backends.InsufficientCreditsError: If the account lacks the
             credits required to run the job.
         ~divi.backends.JobTimedOutError: If server-side execution timed out.

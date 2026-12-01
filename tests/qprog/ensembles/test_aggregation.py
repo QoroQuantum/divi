@@ -6,6 +6,7 @@ import pytest
 
 from divi.qprog.ensembles import BeamSearchStrategy, HierarchicalStrategy
 from divi.qprog.mixins import SolutionEntry
+from tests._helpers import exact_match
 
 # ──────────────────────────────────────────────────────────────────────
 #  Helpers: lightweight mock VQA programs for testing
@@ -812,7 +813,6 @@ class TestBeamSearchAggregateTopN:
 @pytest.mark.parametrize(
     "kwargs, match",
     [
-        ({"top_n": 0}, "top_n must be >= 1"),
         ({"group_size": 0}, "group_size must be >= 1"),
         ({"k_per_partition": 0}, "k_per_partition must be >= 1"),
         ({"max_per_group": 0}, "max_per_group must be >= 1"),
@@ -1304,3 +1304,34 @@ def test_candidate_kwargs_reach_every_program(mocker, strategy):
 
     for spy in spies:
         spy.assert_called_once_with(n=1, include_decoded=True, feasibility="repair")
+
+
+_default_strategies = pytest.mark.parametrize(
+    "strategy",
+    [BeamSearchStrategy(), HierarchicalStrategy()],
+    ids=["beam", "hierarchical"],
+)
+
+
+def _aggregate_two_partitions(strategy, top_n):
+    programs, var_maps = _single_var_programs(2)
+    return strategy.aggregate(
+        programs, [0, 0], _write_extend(var_maps), _sum_evaluate, top_n=top_n
+    )
+
+
+@_default_strategies
+@pytest.mark.parametrize("top_n, n_expected", [(None, 4), (0, 0)], ids=["all", "none"])
+def test_top_n_bounds_the_returned_solutions(strategy, top_n, n_expected):
+    scores = [score for score, _ in _aggregate_two_partitions(strategy, top_n)]
+
+    assert len(scores) == n_expected
+    assert scores == sorted(scores)
+
+
+@_default_strategies
+def test_a_negative_top_n_is_rejected(strategy):
+    with pytest.raises(
+        ValueError, match=exact_match("top_n must be non-negative, got -1")
+    ):
+        _aggregate_two_partitions(strategy, -1)

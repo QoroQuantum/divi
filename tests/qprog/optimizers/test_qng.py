@@ -61,6 +61,7 @@ from divi.qprog.problems import (
     MolecularProblem,
 )
 from tests._helpers import exact_match
+from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog.optimizers._helpers import (
     bowl_jac,
     bowl_metric,
@@ -1413,7 +1414,10 @@ def test_qaoa_qdrift_qng_refuses_upfront(dummy_simulator):
         max_iterations=1,
         backend=dummy_simulator,
     )
-    with pytest.raises(NotImplementedError, match="no parameter-shift gradient"):
+    message = exact_match(build_unknown_frequencies_message([0]))
+    with pytest.raises(ContractViolation, match=message):
+        qaoa.dry_run()
+    with pytest.raises(ContractViolation, match=message):
         qaoa.run()
 
 

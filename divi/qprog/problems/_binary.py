@@ -103,7 +103,9 @@ def _sanitize_problem_input(qubo):
                 else:
                     quadratic[(u, v)] = quadratic.get((u, v), 0.0) + float(coeff)
             else:
-                raise ValueError("Decomposition only supports quadratic problems.")
+                raise ValueError(
+                    "Partitioned solving only supports quadratic problems."
+                )
         return qubo, dimod.BinaryQuadraticModel(
             linear, quadratic, 0.0, vartype=dimod.Vartype.BINARY
         )
@@ -185,7 +187,7 @@ class BinaryOptimizationProblem(QAOAProblem):
     partitioned solving via :meth:`decompose`. For structure-aware decomposition of
     QUBOs with community structure, pass
     :class:`~divi.qprog.problems.CommunityDecomposer` as the ``decomposer``.
-    Without a decomposer, the decomposition-related methods raise ``RuntimeError``.
+    Without a decomposer, :meth:`decompose` raises ``ValueError``.
 
     ``constraints`` (:class:`~divi.qprog.problems.LinearConstraint`) join the
     penalty component. Slack qubits follow the decision variables when those
@@ -227,7 +229,8 @@ class BinaryOptimizationProblem(QAOAProblem):
         ImportError: If ``decomposer`` is given but the ``qubo-decompose``
             extra is not installed.
         ValueError: If a constraint is infeasible, its slack range cannot be
-            encoded, or ``constraints`` is combined with a ``decomposer``.
+            encoded, ``constraints`` is combined with a ``decomposer``, or a
+            ``decomposer`` is given for a problem that is not quadratic.
 
     Examples:
         >>> import numpy as np
@@ -335,17 +338,13 @@ class BinaryOptimizationProblem(QAOAProblem):
             )
         self._decomposer = decomposer
         self._local_search = bool(local_search)
-        self._polish_cache: tuple | None = None
-        self._bqm: dimod.BinaryQuadraticModel | None
         if hybrid is not None:
-            _, bqm = _sanitize_problem_input(self._raw_problem)
-            self._bqm = _ordered_bqm(bqm, self._canonical_problem.variable_order)
+            # Built now so a problem that cannot be decomposed fails at construction.
+            self._bqm
             self._partitioning = hybrid.Unwind(decomposer)
             self._aggregating = hybrid.Reduce(hybrid.Lambda(_merge_substates)) | (
                 composer or hybrid.SplatComposer()
             )
-        else:
-            self._bqm = None
 
         self._variable_maps = {}
         self._bqm_subproblem_states = {}
@@ -362,6 +361,16 @@ class BinaryOptimizationProblem(QAOAProblem):
         lo = math.fsum(v for v in values if v < 0)
         hi = math.fsum(v for v in values if v > 0)
         return lo, hi
+
+    @cached_property
+    def _bqm(self) -> BinaryQuadraticModel:
+        """The problem as a BQM in canonical variable order.
+
+        Raises:
+            ValueError: If the problem is not quadratic.
+        """
+        _, bqm = _sanitize_problem_input(self._raw_problem)
+        return _ordered_bqm(bqm, self._canonical_problem.variable_order)
 
     @property
     def hamiltonian_builder(self) -> Literal["native", "quadratized"]:
@@ -666,7 +675,7 @@ class BinaryOptimizationProblem(QAOAProblem):
         Raises:
             ValueError: If no decomposer was provided at construction.
         """
-        if self._decomposer is None or self._bqm is None:
+        if self._decomposer is None:
             raise ValueError(
                 "Cannot decompose: no decomposer was provided at construction."
             )
@@ -712,14 +721,8 @@ class BinaryOptimizationProblem(QAOAProblem):
 
     def order_partitions(self, prog_ids: Sequence[Hashable]) -> list[Hashable]:
         """Partitions ordered so each next one has the largest summed ``|J|``
-        coupling to those already placed.
-
-        Problems decomposed without the ``hybrid`` decomposer keep the given order.
-        """
-        if not self._variable_maps or self._bqm is None:
-            return list(prog_ids)
-        _variables, _h, j = bqm_to_sparse(self._bqm)
-        coo = j.tocoo()
+        coupling to those already placed."""
+        coo = self._polish_fields[1].tocoo()
         couplings = ((u, v, w) for u, v, w in zip(coo.row, coo.col, coo.data) if u < v)
         groups = [self._variable_maps[pid] for pid in prog_ids]
         return place_by_coupling(prog_ids, groups, couplings)
@@ -727,17 +730,9 @@ class BinaryOptimizationProblem(QAOAProblem):
     def initial_solution_size(self) -> int:
         """Number of variables in the global solution vector.
 
-        Equals the number of variables in the underlying BQM. Only
-        defined when a decomposer was provided at construction.
-
         Raises:
-            RuntimeError: If no decomposer was provided.
+            ValueError: If the problem is not quadratic.
         """
-        if self._bqm is None:
-            raise RuntimeError(
-                "initial_solution_size requires a decomposer to have been "
-                "provided at construction."
-            )
         return len(self._bqm.variables)
 
     def extend_solution(
@@ -763,14 +758,10 @@ class BinaryOptimizationProblem(QAOAProblem):
         """Energy of a global bit assignment under the underlying BQM.
 
         Raises:
-            RuntimeError: If no decomposer was provided at construction.
+            ValueError: If the problem is not quadratic, or ``solution`` has the
+                wrong length.
         """
-        if self._bqm is None:
-            raise RuntimeError(
-                "evaluate_global_solution requires a decomposer to have been "
-                "provided at construction."
-            )
-        h, j, _, _ = self._polish_fields()
+        h, j, _, _ = self._polish_fields
         x = np.array(solution, dtype=np.float64)
         if x.shape != h.shape:
             raise ValueError(
@@ -781,7 +772,7 @@ class BinaryOptimizationProblem(QAOAProblem):
 
     def _fill_free_variables(self, x: np.ndarray) -> None:
         """Set, in place, each interaction-free variable to its best response."""
-        h, j, _, _ = self._polish_fields()
+        h, j, _, _ = self._polish_fields
         for i in self._free_variables:
             s, e = j.indptr[i], j.indptr[i + 1]
             x[i] = float(h[i] + j.data[s:e] @ x[j.indices[s:e]] < 0)
@@ -829,8 +820,9 @@ class BinaryOptimizationProblem(QAOAProblem):
         sol, energy, _ = final_state.samples.record[0]
         return np.array(sol, dtype=np.int32), float(energy)
 
+    @cached_property
     def _polish_fields(self):
-        """Cache ``(h, J, J_csc, tol)`` for the incremental single-bit-flip polish.
+        """``(h, J, J_csc, tol)`` for the incremental single-bit-flip polish.
 
         ``tol`` is a PER-NODE improvement threshold, ``1e-12 * (|h_i| + sum_j
         |J[i,j]|)``. The incremental field's floating-point drift scales with each
@@ -839,14 +831,12 @@ class BinaryOptimizationProblem(QAOAProblem):
         (a single global bound would let one huge outlier coupling reject genuine
         improvements across the whole problem).
         """
-        if self._polish_cache is None:
-            _variables, h, j = bqm_to_sparse(self._bqm)
-            j_abs = j.copy()
-            j_abs.data = np.abs(j_abs.data)
-            node_scale = np.abs(h) + np.asarray(j_abs.sum(axis=1)).ravel()
-            tol = 1e-12 * np.maximum(1.0, node_scale)
-            self._polish_cache = (h, j, j.tocsc(), tol)
-        return self._polish_cache
+        _variables, h, j = bqm_to_sparse(self._bqm)
+        j_abs = j.copy()
+        j_abs.data = np.abs(j_abs.data)
+        node_scale = np.abs(h) + np.asarray(j_abs.sum(axis=1)).ravel()
+        tol = 1e-12 * np.maximum(1.0, node_scale)
+        return h, j, j.tocsc(), tol
 
     def _greedy_bit_flip(self, solution) -> tuple[np.ndarray, float]:
         """Greedy single-bit-flip descent to a local minimum of the full BQM.
@@ -856,7 +846,7 @@ class BinaryOptimizationProblem(QAOAProblem):
         per-node improvement threshold (see :meth:`_polish_fields`) stays above the
         incremental field's floating-point drift at any coefficient scale.
         """
-        h, j, jc, tol = self._polish_fields()
+        h, j, jc, tol = self._polish_fields
         x = np.array(solution, dtype=np.float64)
         g = h + j.dot(x)
         indptr, indices, data = jc.indptr, jc.indices, jc.data

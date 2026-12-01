@@ -23,6 +23,7 @@ from divi.qprog.optimizers._rosalin import (
 )
 from divi.qprog.problems import HamiltonianProblem
 from tests._helpers import exact_match
+from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog.optimizers._checkpointing_contracts import (
     verify_load_state_rejects_corrupted_state,
     verify_save_creates_directory_if_needed,
@@ -503,7 +504,17 @@ def test_rosalin_reports_budget_exhaustion_only_when_no_iteration_fits(
     assert result.message == message
 
 
-@pytest.mark.parametrize("entry_point", ["run", "dry_run"])
+_entry_points = pytest.mark.parametrize(
+    "start",
+    [
+        lambda program: program.run(perform_final_computation=False),
+        lambda program: program.dry_run(),
+    ],
+    ids=["run", "dry_run"],
+)
+
+
+@_entry_points
 @pytest.mark.parametrize(
     ("measurement_kwargs", "message"),
     [
@@ -521,15 +532,12 @@ def test_rosalin_reports_budget_exhaustion_only_when_no_iteration_fits(
     ids=["shot-distribution", "derandomised-shadows"],
 )
 def test_rosalin_rejects_measurement_it_cannot_sample(
-    sampling_test_simulator, entry_point, measurement_kwargs, message
+    sampling_test_simulator, start, measurement_kwargs, message
 ):
     program = small_vqe(sampling_test_simulator, _rosalin(), **measurement_kwargs)
 
     with pytest.raises(ContractViolation, match=exact_match(message)):
-        if entry_point == "run":
-            program.run(perform_final_computation=False)
-        else:
-            program.dry_run()
+        start(program)
 
 
 def test_rosalin_rejects_an_analytic_backend(dummy_expval_backend):
@@ -544,6 +552,19 @@ def test_rosalin_rejects_an_analytic_backend(dummy_expval_backend):
         ),
     ):
         program.dry_run()
+
+
+@_entry_points
+def test_rosalin_rejects_parameters_with_unknown_frequencies(
+    sampling_test_simulator, mocker, start
+):
+    program = small_vqe(sampling_test_simulator, _rosalin())
+    unknown = ParameterSpace((None,) * program.n_params)
+    mocker.patch.object(type(program), "_build_parameter_space", return_value=unknown)
+    message = build_unknown_frequencies_message(list(range(program.n_params)))
+
+    with pytest.raises(ContractViolation, match=exact_match(message)):
+        start(program)
 
 
 @pytest.mark.parametrize(

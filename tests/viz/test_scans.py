@@ -24,6 +24,7 @@ from divi.qprog.problems import BinaryOptimizationProblem, MaxCutProblem
 from divi.reporting._events import EventKind, ProgressEvent
 from divi.viz import (
     compute_hessian,
+    run_neb,
     scan_1d,
     scan_2d,
     scan_interp_1d,
@@ -36,6 +37,7 @@ from divi.viz._api import (
     _resolve_2d_directions,
     _resolve_center,
 )
+from tests._helpers import exact_match
 
 
 @pytest.fixture
@@ -596,6 +598,23 @@ class TestScanInterp2D:
         with pytest.raises(ValueError, match="must be distinct"):
             scan_interp_2d(vqe_program, t, t, grid_shape=(3, 3))
 
+    def test_accepts_nearby_points(self, vqe_program):
+        t2 = np.array([1e-16, 0.0])
+        result = scan_interp_2d(vqe_program, np.zeros(2), t2, grid_shape=(2, 2))
+
+        np.testing.assert_allclose(result.direction_x, t2)
+
+    def test_rejects_a_direction_y_parallel_to_the_interpolation(self, vqe_program):
+        message = "theta_2 - theta_1 and direction_y must be linearly independent."
+        with pytest.raises(ValueError, match=exact_match(message)):
+            scan_interp_2d(vqe_program, np.zeros(2), np.ones(2), direction_y=[2, 2])
+
+    def test_rejects_single_parameter_program(self, vqe_program, mocker):
+        mocker.patch("divi.viz._api._n_program_params", return_value=1)
+
+        with pytest.raises(ValueError, match="2D scans need at least 2 parameters"):
+            scan_interp_2d(vqe_program, np.zeros(1), np.ones(1))
+
     def test_fluent_api(self, vqe_program):
         t1 = np.zeros(2)
         t2 = np.ones(2)
@@ -723,6 +742,22 @@ def test_scan_2d_rejects_single_parameter_program(vqe_program, mocker):
 
 
 @pytest.mark.parametrize(
+    "scan, direction",
+    [(scan_1d, "direction"), (scan_2d, "direction_x")],
+    ids=["scan_1d", "scan_2d"],
+)
+def test_a_direction_whose_norm_underflows_is_zero(vqe_program, scan, direction):
+    with pytest.raises(ValueError, match=f"{direction} must be non-zero"):
+        scan(vqe_program, center=np.zeros(2), **{direction: [1e-200, 0.0]})
+
+
+def test_a_tiny_orthogonal_sample_stays_orthogonal():
+    dx, dy = _resolve(direction_x=1e-16 * np.array([1.0, 0.0, 0.0]))
+
+    _assert_orthogonal(dx, dy)
+
+
+@pytest.mark.parametrize(
     "normalize, expected_x, expected_y",
     [(True, [1.0, 0.0], [0.0, 1.0]), (False, [2.0, 0.0], [0.0, 3.0])],
     ids=["normalised", "raw"],
@@ -759,8 +794,8 @@ def test_resolve_2d_random_pair(normalize):
 @pytest.mark.parametrize(
     "direction_x, direction_y, match",
     [
-        ([1.0, 0.0], [0.0, 1.0, 0.0], "direction_x and direction_y must have shape"),
-        ([1.0, 0.0, 0.0], [0.0, 1.0], "direction_x and direction_y must have shape"),
+        ([1.0, 0.0], [0.0, 1.0, 0.0], "direction_x must have shape"),
+        ([1.0, 0.0, 0.0], [0.0, 1.0], "direction_y must have shape"),
         ([1.0, 0.0], None, "direction_x must have shape"),
         (None, [1.0, 0.0], "direction_y must have shape"),
         ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], "must be non-zero"),
@@ -1054,24 +1089,52 @@ def test_scan_2d_accepts_every_seed_numpy_does(vqe_program, seed):
 _COMPLEX_CENTER = np.array([1.0 + 0.5j, 2.0])
 
 
+_ZEROS, _ONES, _COMPLEX = np.zeros(2), np.ones(2), [1j, 0.0]
+
+
 @pytest.mark.parametrize(
-    "operation",
+    "operation, kwargs, source",
     [
-        lambda program: _resolve_center(program, _COMPLEX_CENTER),
-        lambda program: scan_1d(program, center=_COMPLEX_CENTER, n_points=2),
-        lambda program: scan_pca(
-            program, samples=_PCA_SAMPLES, center=_COMPLEX_CENTER, grid_shape=(2, 2)
+        (_resolve_center, {"center": _COMPLEX_CENTER}, "center"),
+        (scan_1d, {"center": _COMPLEX_CENTER, "n_points": 2}, "center"),
+        (scan_1d, {"center": _ZEROS, "direction": _COMPLEX}, "direction"),
+        (scan_2d, {"center": _ZEROS, "direction_x": _COMPLEX}, "direction_x"),
+        (scan_interp_1d, {"theta_1": _COMPLEX, "theta_2": _ONES}, "theta_1"),
+        (
+            scan_interp_2d,
+            {"theta_1": _ZEROS, "theta_2": _ONES, "direction_y": _COMPLEX},
+            "direction_y",
         ),
-        lambda program: compute_hessian(program, _COMPLEX_CENTER),
-        lambda program: program.viz.scan_pca(
-            samples=_PCA_SAMPLES, center=_COMPLEX_CENTER, grid_shape=(2, 2)
+        (run_neb, {"theta_1": _ZEROS, "theta_2": _COMPLEX}, "theta_2"),
+        (scan_pca, {"samples": _PCA_SAMPLES, "center": _COMPLEX_CENTER}, "center"),
+        (scan_pca, {"samples": _PCA_SAMPLES * (1 + 1j)}, "samples"),
+        (compute_hessian, {"center": _COMPLEX_CENTER}, "center"),
+        (
+            lambda program, **kwargs: program.viz.scan_pca(**kwargs),
+            {"samples": _PCA_SAMPLES, "center": _COMPLEX_CENTER},
+            "center",
         ),
     ],
-    ids=["resolve_center", "scan_1d", "scan_pca", "compute_hessian", "viz_scan_pca"],
+    ids=[
+        "resolve_center",
+        "scan_1d-center",
+        "scan_1d-direction",
+        "scan_2d",
+        "scan_interp_1d",
+        "scan_interp_2d",
+        "run_neb",
+        "scan_pca-center",
+        "scan_pca-samples",
+        "compute_hessian",
+        "viz_scan_pca",
+    ],
 )
-def test_a_complex_center_is_rejected(vqe_program, operation):
-    with pytest.raises(ValueError, match="center must be real; got complex values"):
-        operation(vqe_program)
+def test_complex_vectors_are_rejected(vqe_program, operation, kwargs, source):
+    message = (
+        f"{source} must be real; got complex values with a non-zero imaginary part."
+    )
+    with pytest.raises(ValueError, match=exact_match(message)):
+        operation(vqe_program, **kwargs)
 
 
 def test_a_center_with_no_imaginary_part_is_taken_as_real(vqe_program):

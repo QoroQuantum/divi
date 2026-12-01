@@ -218,24 +218,33 @@ def _resolve_center(
     center: OptionalArray,
 ) -> npt.NDArray[np.float64]:
     """Return *center* as a flat float64 array, defaulting to ``program._best_params``."""
-    n_params = _n_program_params(program)
-
     if center is None:
         if not program._has_run_optimization() or len(program._best_params) == 0:
             raise ValueError(
                 "center must be provided unless the program already has best_params "
                 "from a previous optimisation run."
             )
-        center_arr = np.asarray(program._best_params, dtype=np.float64).reshape(-1)
-    else:
-        center_arr = _real_float_array(center, source="center").reshape(-1)
+        center = program._best_params
+    return _resolve_param_vector(
+        center, n_params=_n_program_params(program), source="center"
+    )
 
-    if center_arr.shape != (n_params,):
-        raise ValueError(
-            f"center must have shape ({n_params},), got {center_arr.shape}"
-        )
 
-    return center_arr
+def _resolve_param_vector(
+    values: npt.ArrayLike, *, n_params: int, source: str, nonzero: bool = False
+) -> npt.NDArray[np.float64]:
+    """*values* as a real, flat ``(n_params,)`` float64 vector.
+
+    Raises:
+        ValueError: If *values* is complex with a non-zero imaginary part, has
+            another shape, or has a zero norm when *nonzero* is set.
+    """
+    vector = _real_float_array(values, source=source).reshape(-1)
+    if vector.shape != (n_params,):
+        raise ValueError(f"{source} must have shape ({n_params},), got {vector.shape}")
+    if nonzero and np.linalg.norm(vector) == 0.0:
+        raise ValueError(f"{source} must be non-zero.")
+    return vector
 
 
 def _resolve_viz_rng(rng: VizRng) -> np.random.Generator:
@@ -264,42 +273,26 @@ def _resolve_1d_direction(
     if direction is None:
         direction_arr = _sample_gaussian_direction(n_params, rng)
     else:
-        direction_arr = np.asarray(direction, dtype=np.float64).reshape(-1)
-
-    if direction_arr.shape != (n_params,):
-        raise ValueError(
-            f"direction must have shape ({n_params},), got {direction_arr.shape}"
+        direction_arr = _resolve_param_vector(
+            direction, n_params=n_params, source="direction", nonzero=True
         )
-
-    norm = float(np.linalg.norm(direction_arr))
-    if norm == 0.0:
-        raise ValueError("direction must be non-zero.")
-
     if normalize_directions:
-        return direction_arr / norm
-
+        return direction_arr / np.linalg.norm(direction_arr)
     return direction_arr
-
-
-def _gram_schmidt_remove_component(
-    v: npt.NDArray[np.float64], ref: npt.NDArray[np.float64]
-) -> npt.NDArray[np.float64]:
-    ref_sq = float(np.dot(ref, ref))
-    if ref_sq < 1e-30:
-        return v
-    return v - (float(np.dot(v, ref)) / ref_sq) * ref
 
 
 def _sample_orthogonal_direction(
     ref: npt.NDArray[np.float64], rng: np.random.Generator
 ) -> npt.NDArray[np.float64]:
-    """Sample a random Gaussian direction with its component along *ref* removed."""
-    v = _gram_schmidt_remove_component(_sample_gaussian_direction(ref.size, rng), ref)
-    if float(np.linalg.norm(v)) < 1e-15:  # practically impossible for >= 2 params
+    """Sample a random Gaussian direction orthogonal to *ref*, at *ref*'s norm."""
+    v = _sample_gaussian_direction(ref.size, rng)
+    v = v - (v @ ref) / (ref @ ref) * ref
+    norm = float(np.linalg.norm(v))
+    if norm < 1e-15:  # practically impossible for >= 2 params
         raise RuntimeError(
             "Sampled a direction parallel to the reference; try a different rng seed."
         )
-    return v
+    return v * (float(np.linalg.norm(ref)) / norm)
 
 
 def _resolve_2d_directions(
@@ -309,78 +302,36 @@ def _resolve_2d_directions(
     n_params: int,
     rng: np.random.Generator,
     normalize_directions: bool,
+    x_source: str = "direction_x",
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Validate or generate orthogonal 2D scan directions."""
+    """Validate or generate 2D scan directions.
+
+    A missing direction is drawn orthogonal to the other, at its norm; with
+    neither given, ``direction_x`` is drawn first. Errors name ``direction_x``
+    as *x_source*.
+    """
     if n_params < 2:
         raise ValueError(f"2D scans need at least 2 parameters, got {n_params}.")
 
-    has_x = direction_x is not None
-    has_y = direction_y is not None
-
-    if has_x and has_y:
-        dx = np.asarray(direction_x, dtype=np.float64).reshape(-1)
-        dy = np.asarray(direction_y, dtype=np.float64).reshape(-1)
-        if dx.shape != (n_params,) or dy.shape != (n_params,):
-            raise ValueError(
-                f"direction_x and direction_y must have shape ({n_params},), "
-                f"got {dx.shape} and {dy.shape}"
-            )
-        nx = float(np.linalg.norm(dx))
-        ny = float(np.linalg.norm(dy))
-        if nx == 0.0 or ny == 0.0:
-            raise ValueError("direction_x and direction_y must be non-zero.")
-        if normalize_directions:
-            dx = dx / nx
-            dy = dy / ny
-    elif has_x:
-        dx = np.asarray(direction_x, dtype=np.float64).reshape(-1)
-        if dx.shape != (n_params,):
-            raise ValueError(
-                f"direction_x must have shape ({n_params},), got {dx.shape}"
-            )
-        nx = float(np.linalg.norm(dx))
-        if nx == 0.0:
-            raise ValueError("direction_x must be non-zero.")
+    resolve = partial(_resolve_param_vector, n_params=n_params, nonzero=True)
+    if direction_x is not None and direction_y is not None:
+        dx = resolve(direction_x, source=x_source)
+        dy = resolve(direction_y, source="direction_y")
+    elif direction_x is not None:
+        dx = resolve(direction_x, source=x_source)
         dy = _sample_orthogonal_direction(dx, rng)
-        ny = float(np.linalg.norm(dy))
-        if normalize_directions:
-            dx = dx / nx
-            dy = dy / ny
-        else:
-            dy = (dy / ny) * nx
-    elif has_y:
-        dy = np.asarray(direction_y, dtype=np.float64).reshape(-1)
-        if dy.shape != (n_params,):
-            raise ValueError(
-                f"direction_y must have shape ({n_params},), got {dy.shape}"
-            )
-        ny = float(np.linalg.norm(dy))
-        if ny == 0.0:
-            raise ValueError("direction_y must be non-zero.")
+    elif direction_y is not None:
+        dy = resolve(direction_y, source="direction_y")
         dx = _sample_orthogonal_direction(dy, rng)
-        nx = float(np.linalg.norm(dx))
-        if normalize_directions:
-            dx = dx / nx
-            dy = dy / ny
-        else:
-            dx = (dx / nx) * ny
     else:
         dx = _sample_gaussian_direction(n_params, rng)
-        nx = float(np.linalg.norm(dx))
         dy = _sample_orthogonal_direction(dx, rng)
-        ny = float(np.linalg.norm(dy))
-        if normalize_directions:
-            dx = dx / nx
-            dy = dy / ny
-        else:
-            dy = (dy / ny) * nx
 
-    nxu = float(np.linalg.norm(dx))
-    nyu = float(np.linalg.norm(dy))
-    overlap = abs(float(np.dot(dx, dy)) / (nxu * nyu))
-    if overlap > 1.0 - 1e-8:
-        raise ValueError("direction_x and direction_y must be linearly independent.")
-
+    nx, ny = float(np.linalg.norm(dx)), float(np.linalg.norm(dy))
+    if abs(float(np.dot(dx, dy))) / (nx * ny) > 1.0 - 1e-8:
+        raise ValueError(f"{x_source} and direction_y must be linearly independent.")
+    if normalize_directions:
+        return dx / nx, dy / ny
     return dx, dy
 
 
@@ -399,7 +350,7 @@ def _resolve_samples(
     n_params: int,
 ) -> npt.NDArray[np.float64]:
     """Validate and convert *samples* to a ``(n_samples, n_params)`` float64 array."""
-    sample_arr = np.asarray(samples, dtype=np.float64)
+    sample_arr = _real_float_array(samples, source="samples")
     if sample_arr.ndim != 2:
         raise ValueError("samples must be a 2D array of shape (n_samples, n_params).")
     if sample_arr.shape[1] != n_params:
@@ -516,8 +467,9 @@ def scan_1d(
         TypeError: If ``program`` is not a supported
             :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If ``center`` or ``direction`` has the wrong shape, if
-            ``direction`` is zero, or if ``n_points`` is invalid.
+        ValueError: If ``center`` or ``direction`` has the wrong shape or a
+            non-zero imaginary part, if ``direction`` is zero, or if
+            ``n_points`` is invalid.
     """
     if n_points < 2:
         raise ValueError(f"n_points must be >= 2, got {n_points}")
@@ -604,8 +556,10 @@ def scan_2d(
     Raises:
         TypeError: If ``program`` is not a supported variational program.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If the directions have the wrong shape, are zero, are not
-            linearly independent, or if ``grid_shape`` is invalid.
+        ValueError: If the program has fewer than 2 parameters, if ``center``
+            or a direction has the wrong shape or a non-zero imaginary part, if
+            a direction is zero or the two are not linearly independent, or if
+            ``grid_shape`` is invalid.
     """
     n_x, n_y = grid_shape
     if n_x < 2 or n_y < 2:
@@ -705,7 +659,8 @@ def scan_pca(
     Raises:
         TypeError: If ``program`` is not a supported variational program.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If shapes, ranks, ``grid_shape``, or span arguments are invalid.
+        ValueError: If shapes, ranks, ``grid_shape``, or span arguments are
+            invalid, or ``samples`` or ``center`` has a non-zero imaginary part.
     """
     n_x, n_y = grid_shape
     if n_x < 2 or n_y < 2:
@@ -742,11 +697,7 @@ def scan_pca(
     if center is None:
         anchor = mean.astype(np.float64, copy=True)
     else:
-        anchor = _real_float_array(center, source="center").reshape(-1)
-        if anchor.shape != (n_params,):
-            raise ValueError(
-                f"center must have shape ({n_params},), got {anchor.shape}"
-            )
+        anchor = _resolve_param_vector(center, n_params=n_params, source="center")
     shift = anchor - mean
 
     # Project the shift onto the selected PCs so that projected_samples and
@@ -834,19 +785,15 @@ def scan_interp_1d(
     Raises:
         TypeError: If ``program`` is not a supported variational program.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If shapes do not match or ``n_points`` is invalid.
+        ValueError: If shapes do not match, a vector has a non-zero imaginary
+            part, or ``n_points`` is invalid.
     """
     if n_points < 2:
         raise ValueError(f"n_points must be >= 2, got {n_points}")
 
     n_params = _n_program_params(program)
-    t1 = np.asarray(theta_1, dtype=np.float64).reshape(-1)
-    t2 = np.asarray(theta_2, dtype=np.float64).reshape(-1)
-
-    if t1.shape != (n_params,):
-        raise ValueError(f"theta_1 must have shape ({n_params},), got {t1.shape}")
-    if t2.shape != (n_params,):
-        raise ValueError(f"theta_2 must have shape ({n_params},), got {t2.shape}")
+    t1 = _resolve_param_vector(theta_1, n_params=n_params, source="theta_1")
+    t2 = _resolve_param_vector(theta_2, n_params=n_params, source="theta_2")
 
     direction = t2 - t1
     offsets = np.linspace(0.0, 1.0, n_points, dtype=np.float64)
@@ -912,54 +859,28 @@ def scan_interp_2d(
     Raises:
         TypeError: If ``program`` is not a supported variational program.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If shapes do not match, directions are zero/parallel, or
-            ``grid_shape`` is invalid.
+        ValueError: If the program has fewer than 2 parameters, shapes do not
+            match, a vector has a non-zero imaginary part, ``theta_1`` equals
+            ``theta_2``, ``direction_y`` is zero or parallel to
+            ``theta_2 - theta_1``, or ``grid_shape`` is invalid.
     """
     n_x, n_y = grid_shape
     if n_x < 2 or n_y < 2:
         raise ValueError(f"grid_shape entries must be >= 2, got {grid_shape}")
 
     n_params = _n_program_params(program)
-    t1 = np.asarray(theta_1, dtype=np.float64).reshape(-1)
-    t2 = np.asarray(theta_2, dtype=np.float64).reshape(-1)
-    if t1.shape != (n_params,):
-        raise ValueError(f"theta_1 must have shape ({n_params},), got {t1.shape}")
-    if t2.shape != (n_params,):
-        raise ValueError(f"theta_2 must have shape ({n_params},), got {t2.shape}")
-
-    interp_dir = t2 - t1
-    interp_norm = float(np.linalg.norm(interp_dir))
-    if interp_norm < 1e-15:
+    t1 = _resolve_param_vector(theta_1, n_params=n_params, source="theta_1")
+    t2 = _resolve_param_vector(theta_2, n_params=n_params, source="theta_2")
+    if np.array_equal(t1, t2):
         raise ValueError("theta_1 and theta_2 must be distinct.")
-
-    rng_gen = _resolve_viz_rng(rng)
-
-    if direction_y is not None:
-        dy = np.asarray(direction_y, dtype=np.float64).reshape(-1)
-        if dy.shape != (n_params,):
-            raise ValueError(
-                f"direction_y must have shape ({n_params},), got {dy.shape}"
-            )
-        dy_norm = float(np.linalg.norm(dy))
-        if dy_norm < 1e-15:
-            raise ValueError("direction_y must be non-zero.")
-    else:
-        dy_raw = _sample_gaussian_direction(n_params, rng_gen)
-        dy = _gram_schmidt_remove_component(dy_raw, interp_dir)
-        dy_norm = float(np.linalg.norm(dy))
-        if dy_norm < 1e-15:
-            # Extremely unlikely with random vectors; retry once.
-            dy_raw = _sample_gaussian_direction(n_params, rng_gen)
-            dy = _gram_schmidt_remove_component(dy_raw, interp_dir)
-            dy_norm = float(np.linalg.norm(dy))
-        # Match orqviz: random y-direction has same norm as the interpolation vector.
-        dy = (dy / dy_norm) * interp_norm
-
-    overlap = abs(
-        float(np.dot(interp_dir, dy)) / (interp_norm * float(np.linalg.norm(dy)))
+    interp_dir, dy = _resolve_2d_directions(
+        t2 - t1,
+        direction_y,
+        n_params=n_params,
+        rng=_resolve_viz_rng(rng),
+        normalize_directions=False,
+        x_source="theta_2 - theta_1",
     )
-    if overlap > 1.0 - 1e-8:
-        raise ValueError("direction_y must not be parallel to theta_2 - theta_1.")
 
     x_offsets = np.linspace(span_x[0], span_x[1], n_x, dtype=np.float64)
     y_offsets = np.linspace(span_y[0], span_y[1], n_y, dtype=np.float64)
@@ -1021,12 +942,13 @@ def compute_hessian(
 
     Raises:
         TypeError: If ``program`` is not a supported variational program.
-        NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance,
-            or has no exact derivatives (such as QAOA with stochastic
-            trotterisation) under :attr:`GradientMethod.PROGRAM`; use
+        NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
+        ~divi.pipeline.ContractViolation: If ``program`` has a parameter of
+            unknown frequency (such as QAOA with stochastic trotterisation)
+            under :attr:`GradientMethod.PROGRAM`; use
             :attr:`GradientMethod.FINITE_DIFFERENCE` instead.
-        ValueError: If ``center`` has the wrong shape, ``eps`` is non-positive,
-            or an evaluation is not finite.
+        ValueError: If ``center`` has the wrong shape or a non-zero imaginary
+            part, ``eps`` is non-positive, or an evaluation is not finite.
     """
     gradient_method = GradientMethod(gradient_method)
 
@@ -1034,9 +956,7 @@ def compute_hessian(
         raise ValueError(f"eps must be positive, got {eps}")
 
     n_params = _n_program_params(program)
-    c = _real_float_array(center, source="center").reshape(-1)
-    if c.shape != (n_params,):
-        raise ValueError(f"center must have shape ({n_params},), got {c.shape}")
+    c = _resolve_param_vector(center, n_params=n_params, source="center")
 
     program._progress_emitter(
         ProgressEvent.show(program._progress_key, "💸 divi.viz Hessian: evaluating")
@@ -1118,7 +1038,8 @@ def run_neb(
     Raises:
         TypeError: If ``program`` is not a supported variational program.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If shapes mismatch or ``n_pivots < 3``.
+        ValueError: If shapes mismatch, an endpoint has a non-zero imaginary
+            part, or ``n_pivots < 3``.
     """
     gradient_method = GradientMethod(gradient_method)
 
@@ -1126,12 +1047,8 @@ def run_neb(
         raise ValueError(f"n_pivots must be >= 3, got {n_pivots}")
 
     n_params = _n_program_params(program)
-    t1 = np.asarray(theta_1, dtype=np.float64).reshape(-1)
-    t2 = np.asarray(theta_2, dtype=np.float64).reshape(-1)
-    if t1.shape != (n_params,):
-        raise ValueError(f"theta_1 must have shape ({n_params},), got {t1.shape}")
-    if t2.shape != (n_params,):
-        raise ValueError(f"theta_2 must have shape ({n_params},), got {t2.shape}")
+    t1 = _resolve_param_vector(theta_1, n_params=n_params, source="theta_1")
+    t2 = _resolve_param_vector(theta_2, n_params=n_params, source="theta_2")
 
     # Initialise: straight-line interpolation.
     chain = np.linspace(t1, t2, n_pivots).astype(np.float64)
@@ -1278,7 +1195,9 @@ class ProgramViz:
                 # Shift the trajectory into the periodic copy holding ``center``.
                 center = kwargs.get("center")
                 if center is not None:
-                    ref = _real_float_array(center, source="center").reshape(-1)
+                    ref = _resolve_param_vector(
+                        center, n_params=samples.shape[1], source="center"
+                    )
                     samples = samples + space.wrap(samples[-1], ref) - samples[-1]
             kwargs["samples"] = samples
         return scan_pca(self.program, **kwargs)

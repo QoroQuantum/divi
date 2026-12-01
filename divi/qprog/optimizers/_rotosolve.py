@@ -6,15 +6,13 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Self, cast
+from typing import Any, Self
 
 import numpy as np
 import numpy.typing as npt
 from pydantic import BaseModel, ConfigDict
 from scipy.optimize import OptimizeResult
 
-from divi.pipeline import ContractViolation
-from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
@@ -47,20 +45,6 @@ def _find_trigonometric_minimum(samples: npt.NDArray[np.float64]) -> float:
     if values[best] >= values[0] - _FLAT_TOLERANCE * max(1.0, abs(values[0])):
         return 0.0
     return float(candidates[best])
-
-
-def _require_known_frequencies(
-    space: ParameterSpace,
-) -> tuple[tuple[float, int], ...]:
-    """Return ``space.frequencies``, raising ``ContractViolation`` for any unknown."""
-    unknown = [index for index, entry in enumerate(space.frequencies) if entry is None]
-    if unknown:
-        raise ContractViolation(
-            f"RotosolveOptimizer needs the frequencies of every parameter, but "
-            f"those of parameters {unknown} are unknown. Use a gradient-free "
-            "optimizer or SPSA."
-        )
-    return cast(tuple[tuple[float, int], ...], space.frequencies)
 
 
 class RotosolveState(BaseModel):
@@ -119,12 +103,13 @@ class RotosolveOptimizer(CheckpointableOptimizer):
 
     def validate_program(self, program) -> None:
         """Require a known frequency for every parameter."""
-        _require_known_frequencies(program.parameter_space)
+        program.parameter_space.require_known_frequencies()
 
     def build_evaluators(self, program) -> dict[str, Callable[..., Any]]:
-        """Bind the program's parameter space, which fixes each parameter's
-        frequencies."""
-        return {"parameter_space": lambda: program.parameter_space}
+        """Bind each parameter's ``(omega, order)`` from the program."""
+        return {
+            "frequencies": lambda: program.parameter_space.require_known_frequencies()
+        }
 
     def optimize(
         self,
@@ -139,7 +124,7 @@ class RotosolveOptimizer(CheckpointableOptimizer):
         sweep.
         """
         max_iterations = self._resolve_max_iterations(kwargs)
-        parameter_space = kwargs.pop("parameter_space", None)
+        frequencies_fn = kwargs.pop("frequencies", None)
         rng = kwargs.pop("rng", None)
         if not self.shuffle:
             rng = None
@@ -162,10 +147,8 @@ class RotosolveOptimizer(CheckpointableOptimizer):
         else:
             x, best_x = self._x.copy(), self._best_x.copy()
             fun, best_fun, nit = self._fun, self._best_fun, self._nit
-        frequencies = _require_known_frequencies(
-            ParameterSpace(((1.0, 1),) * x.size)
-            if parameter_space is None
-            else parameter_space()
+        frequencies = (
+            ((1.0, 1),) * x.size if frequencies_fn is None else frequencies_fn()
         )
         if len(frequencies) != x.size:
             raise ValueError(

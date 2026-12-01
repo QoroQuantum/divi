@@ -14,6 +14,7 @@ from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import RotosolveOptimizer
 from divi.qprog.problems import HamiltonianProblem, MolecularProblem
 from tests._helpers import H2_ATOM, exact_match, run_mean_field
+from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog.algorithms._helpers import needs_qiskit_nature
 from tests.qprog.optimizers._checkpointing_contracts import (
     verify_load_state_rejects_corrupted_state,
@@ -87,7 +88,7 @@ def test_one_sweep_reaches_the_global_minimum_of_one_parameter(omega, order):
     result = RotosolveOptimizer().optimize(
         cost_fn,
         np.array([0.4]),
-        parameter_space=lambda: ParameterSpace(((omega, order),)),
+        frequencies=lambda: ((omega, order),),
         max_iterations=1,
     )
 
@@ -103,7 +104,7 @@ def test_each_step_batches_equidistant_shifts_of_one_parameter():
     RotosolveOptimizer().optimize(
         cost_fn,
         initial,
-        parameter_space=lambda: ParameterSpace(((0.5, 2),) * 3),
+        frequencies=lambda: ((0.5, 2),) * 3,
         max_iterations=1,
     )
 
@@ -175,7 +176,7 @@ def test_a_flat_direction_keeps_its_parameter():
     result = RotosolveOptimizer().optimize(
         lambda params: 1.0 + noise[: len(np.atleast_2d(params))],
         np.array([0.4]),
-        parameter_space=lambda: ParameterSpace(((1.0, 3),)),
+        frequencies=lambda: ((1.0, 3),),
         max_iterations=1,
     )
 
@@ -228,37 +229,32 @@ def test_reports_failure_when_no_measurement_is_finite():
     assert not result.success
 
 
-def test_binds_the_program_parameter_space(mocker):
-    space = ParameterSpace(((1.0, 2),))
-    program = mocker.Mock(parameter_space=space)
+def test_binds_the_program_frequencies(mocker):
+    program = mocker.Mock(parameter_space=ParameterSpace(((1.0, 2),)))
 
     evaluators = RotosolveOptimizer().build_evaluators(program)
 
-    assert evaluators["parameter_space"]() is space
+    assert evaluators["frequencies"]() == ((1.0, 2),)
 
 
-def test_vqe_passes_its_parameter_space_to_the_optimizer(
-    default_test_simulator, mocker
-):
+def test_vqe_passes_its_frequencies_to_the_optimizer(default_test_simulator, mocker):
     vqe = small_vqe(default_test_simulator, RotosolveOptimizer())
     vqe.max_iterations = 1
     optimize = mocker.spy(RotosolveOptimizer, "optimize")
 
     vqe.run(perform_final_computation=False)
 
-    assert optimize.call_args.kwargs["parameter_space"]() is vqe.parameter_space
+    assert (
+        optimize.call_args.kwargs["frequencies"]()
+        == vqe.parameter_space.require_known_frequencies()
+    )
 
 
 def test_rejects_parameters_with_unknown_frequencies(mocker):
     program = mocker.Mock(parameter_space=ParameterSpace(((1.0, 1), None, None)))
 
     with pytest.raises(
-        ContractViolation,
-        match=exact_match(
-            "RotosolveOptimizer needs the frequencies of every parameter, but "
-            "those of parameters [1, 2] are unknown. Use a gradient-free "
-            "optimizer or SPSA."
-        ),
+        ContractViolation, match=exact_match(build_unknown_frequencies_message([1, 2]))
     ):
         RotosolveOptimizer().validate_program(program)
 
@@ -297,7 +293,7 @@ def test_rejects_a_parameter_space_of_the_wrong_length(resumed, tmp_path):
         optimizer.optimize(
             _compute_coupled_cost,
             initial,
-            parameter_space=lambda: ParameterSpace(((1.0, 1),) * 2),
+            frequencies=lambda: ((1.0, 1),) * 2,
         )
 
 

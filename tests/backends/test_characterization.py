@@ -29,6 +29,8 @@ from rich.console import Console
 from divi.backends import (
     ExecutionResult,
     InsufficientCreditsError,
+    JobCancelledError,
+    JobFailedError,
     JobStatus,
     JobTimedOutError,
     JobType,
@@ -51,11 +53,7 @@ from divi.backends.characterization._characterization import (
     _serialize_qubo_legacy,
     _wrap_response,
 )
-from divi.exceptions import (
-    CharacterizationFailedError,
-    CharacterizationSubmitError,
-    ExecutionCancelledError,
-)
+from divi.exceptions import CharacterizationFailedError, CharacterizationSubmitError
 from divi.qprog.problems import BinaryOptimizationProblem, MaxCutProblem
 from tests._helpers import exact_match
 from tests.backends._helpers import (
@@ -845,22 +843,21 @@ class TestWrapResponse:
     """Turning the service's response into a result, or into the matching error."""
 
     @pytest.mark.parametrize(
-        ("status", "error"),
+        "payload",
         [
-            ("FAILED", CharacterizationFailedError),
-            ("CANCELLED", ExecutionCancelledError),
-            ("INSUFFICIENT_CREDITS", InsufficientCreditsError),
-            ("TIMED_OUT", JobTimedOutError),
-            ("RUNNING", CharacterizationFailedError),
+            pytest.param({"status": "RUNNING", "report": REPORT}, id="unfinished"),
+            pytest.param({"status": "COMPLETED"}, id="no-report"),
         ],
     )
-    def test_unfinished_jobs_raise(self, mocker, status, error):
-        with pytest.raises(error):
-            _wrap_response({"job_id": "j", "status": status}, mocker.MagicMock())
-
-    def test_a_completed_job_without_a_report_raises(self, mocker):
-        with pytest.raises(CharacterizationFailedError, match="carried no report"):
-            _wrap_response({"job_id": "j", "status": "COMPLETED"}, mocker.MagicMock())
+    def test_a_result_without_a_completed_report_raises(self, mocker, payload):
+        with pytest.raises(
+            CharacterizationFailedError,
+            match=exact_match(
+                f"Characterization job j ({payload['status']}): the job returned "
+                "no completed report."
+            ),
+        ):
+            _wrap_response({"job_id": "j", **payload}, mocker.MagicMock())
 
     def test_the_report_and_html_are_kept(self, mocker):
         service = mocker.MagicMock()
@@ -976,8 +973,8 @@ class TestQoroServiceCharacterize:
     @pytest.mark.parametrize(
         ("status", "error_type"),
         [
-            ("FAILED", CharacterizationFailedError),
-            ("CANCELLED", ExecutionCancelledError),
+            ("FAILED", JobFailedError),
+            ("CANCELLED", JobCancelledError),
             ("INSUFFICIENT_CREDITS", InsufficientCreditsError),
             ("TIMED_OUT", JobTimedOutError),
         ],
@@ -1013,11 +1010,12 @@ class TestQoroServiceCharacterize:
             ],
         )
 
-        result = service.characterize_and_validate(
-            qubo={"0,0": -1.0}, reference_states=["0"]
-        )
+        with pytest.raises(JobFailedError) as info:
+            service.characterize_and_validate(
+                qubo={"0,0": -1.0}, reference_states=["0"]
+            )
 
-        assert result == {"job_id": "char-1", "status": "FAILED"}
+        assert info.value.job_id == "char-1"
         assert mock_req.call_count == 4
 
     def test_credit_rejection_at_submit_raises_insufficient_credits(

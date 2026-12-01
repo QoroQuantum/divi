@@ -367,12 +367,12 @@ class TestEvaluateSolution:
         ],
     )
     def test_energy(self, make_qubo, solution, expected):
-        problem = make_decomposed_problem(make_qubo())
+        problem = BinaryOptimizationProblem(make_qubo())
         assert problem.evaluate_global_solution(solution) == pytest.approx(expected)
 
     @pytest.mark.parametrize("solution", [[1, 1, 0], [1, 1, 0, 0, 0]])
     def test_wrong_length_solution_raises(self, solution):
-        problem = make_decomposed_problem(make_known_qubo_bqm())
+        problem = BinaryOptimizationProblem(make_known_qubo_bqm())
         with pytest.raises(
             ValueError,
             match=exact_match(
@@ -383,7 +383,7 @@ class TestEvaluateSolution:
 
     def test_lower_energy_is_better(self):
         """Verify that optimal solution has lowest energy."""
-        problem = make_decomposed_problem(make_known_qubo_bqm())
+        problem = BinaryOptimizationProblem(make_known_qubo_bqm())
         optimal = problem.evaluate_global_solution([1, 1, 0, 0])
         suboptimal = problem.evaluate_global_solution([1, 0, 0, 0])
         all_ones = problem.evaluate_global_solution([1, 1, 1, 1])
@@ -476,10 +476,21 @@ class TestDecomposeQUBO:
         assert energy == pytest.approx(-4.0)
 
 
-def test_returns_number_of_variables(sample_qubo_matrix):
-    problem = make_decomposed_problem(sample_qubo_matrix)
+def test_initial_solution_size_needs_no_decomposer(sample_qubo_matrix):
+    problem = BinaryOptimizationProblem(sample_qubo_matrix)
 
     assert problem.initial_solution_size() == 4
+
+
+@pytest.mark.parametrize(
+    "hook, args",
+    [("initial_solution_size", ()), ("evaluate_global_solution", ([0, 0, 0],))],
+    ids=["size", "evaluate"],
+)
+def test_partitioned_solving_hooks_reject_a_hubo(hook, args):
+    message = "Partitioned solving only supports quadratic problems."
+    with pytest.raises(ValueError, match=exact_match(message)):
+        getattr(BinaryOptimizationProblem(HUBO_CUBIC), hook)(*args)
 
 
 class TestExtendSolutionQUBO:

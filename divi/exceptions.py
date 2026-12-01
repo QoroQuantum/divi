@@ -48,9 +48,8 @@ class CircuitTooWideError(requests.HTTPError):
 class CharacterizationFailedError(Exception):
     """A characterisation job did not produce a usable report.
 
-    Raised when the server reports the job as failed, or returns it as
-    complete with no analysis attached. Carries the ``job_id`` so the job
-    can be inspected or re-fetched.
+    Raised when the server returns the job's result without a completed
+    analysis. Carries the ``job_id`` so the job can be inspected or re-fetched.
     """
 
     job_id: str

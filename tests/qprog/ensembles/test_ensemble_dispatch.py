@@ -985,13 +985,6 @@ class TestProgramEnsemble:
             call.kwargs["show_traceback"] for call in render_failure.call_args_list
         ] == [False, True]
 
-    def test_base_ensemble_has_no_top_solutions(self, program_ensemble):
-        with pytest.raises(
-            NotImplementedError,
-            match="SampleProgramEnsemble does not support get_top_solutions",
-        ):
-            program_ensemble.get_top_solutions()
-
     def test_off_prints_no_failure_panels(self, dummy_simulator, mocker):
         ensemble = SampleProgramEnsemble(
             backend=dummy_simulator, reporting_level=ReportingLevel.OFF

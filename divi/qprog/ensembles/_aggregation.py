@@ -56,19 +56,19 @@ def _fetch_candidates(
 class AggregationStrategy(ABC):
     """Combines per-partition candidates into scored global solutions.
 
-    Subclasses implement :meth:`aggregate`, which receives the executed programs
-    plus the problem-specific hooks needed to build and score global solutions,
-    and returns the top-N ``(score, solution)`` pairs.
+    Subclasses implement :meth:`_aggregate`, which receives the executed
+    programs plus the problem-specific hooks needed to build and score global
+    solutions, and returns ``(score, solution)`` pairs best first; ``top_n`` is
+    validated before it is called.
     """
 
-    @abstractmethod
     def aggregate(
         self,
         programs: Mapping[Any, SolutionSamplingMixin],
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int = 1,
+        top_n: int | None = 1,
         **candidate_kwargs: Any,
     ) -> list[tuple[float, list[int]]]:
         """Aggregate per-partition candidates into the top-N global solutions.
@@ -80,16 +80,34 @@ class AggregationStrategy(ABC):
             extend_fn: ``(current_solution, prog_id, candidate) -> extended_solution``;
                 splices a partition's candidate into the global vector.
             evaluate_fn: ``(solution) -> float``. Lower is better.
-            top_n: Number of top solutions to return.
+            top_n: Maximum number of solutions to return. ``None`` returns every
+                solution the strategy retains; ``0`` returns an empty list.
             **candidate_kwargs: Passed to every program's ``get_top_solutions``.
 
         Returns:
             List of ``(score, solution)`` tuples sorted ascending by score
             (best first), with at most ``top_n`` entries.
+
+        Raises:
+            ValueError: If ``top_n`` is negative.
         """
-        raise NotImplementedError(
-            f"{type(self).__name__} does not implement aggregate()."
+        if top_n is not None and top_n < 0:
+            raise ValueError(f"top_n must be non-negative, got {top_n}")
+        return self._aggregate(
+            programs, initial_solution, extend_fn, evaluate_fn, top_n, candidate_kwargs
         )
+
+    @abstractmethod
+    def _aggregate(
+        self,
+        programs: Mapping[Any, SolutionSamplingMixin],
+        initial_solution: Sequence[int],
+        extend_fn: ExtendFn,
+        evaluate_fn: EvaluateFn,
+        top_n: int | None,
+        candidate_kwargs: Mapping[str, Any],
+    ) -> list[tuple[float, list[int]]]:
+        """Aggregate as :meth:`aggregate` describes, for a validated ``top_n``."""
 
 
 @dataclass(frozen=True)
@@ -130,26 +148,24 @@ class BeamSearchStrategy(AggregationStrategy):
                 f"{self.n_partition_candidates}"
             )
 
-    def aggregate(
+    def _aggregate(
         self,
         programs: Mapping[Any, SolutionSamplingMixin],
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int = 1,
-        **candidate_kwargs: Any,
+        top_n: int | None,
+        candidate_kwargs: Mapping[str, Any],
     ) -> list[tuple[float, list[int]]]:
-        if top_n < 1:
-            raise ValueError(f"top_n must be >= 1, got {top_n}")
-
         # Ensure the beam retains enough candidates for top_n.
+        wanted = top_n or 0
         beam_width = self.beam_width
-        if beam_width is not None and beam_width < top_n:
-            beam_width = top_n
+        if beam_width is not None:
+            beam_width = max(beam_width, wanted)
 
         n_partition_candidates = self.n_partition_candidates
         if n_partition_candidates is not None:
-            n_fetch = max(n_partition_candidates, top_n)
+            n_fetch = max(n_partition_candidates, wanted)
         elif beam_width is not None:
             n_fetch = beam_width
         else:
@@ -251,22 +267,19 @@ class HierarchicalStrategy(AggregationStrategy):
                 f"merge_width must be >= 1 or None, got {self.merge_width}"
             )
 
-    def aggregate(
+    def _aggregate(
         self,
         programs: Mapping[Any, SolutionSamplingMixin],
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int = 1,
-        **candidate_kwargs: Any,
+        top_n: int | None,
+        candidate_kwargs: Mapping[str, Any],
     ) -> list[tuple[float, list[int]]]:
-        if top_n < 1:
-            raise ValueError(f"top_n must be >= 1, got {top_n}")
-
         # Search width is fixed; top_n only widens the *final* pool (a sort+slice
         # that adds no scoring), so it never inflates the per-stage cost.
         search_cap = self.max_per_group
-        result_cap = max(self.max_per_group, top_n)
+        result_cap = max(self.max_per_group, top_n or 0)
         merge_width = self.merge_width
         initial_list = list(initial_solution)
 

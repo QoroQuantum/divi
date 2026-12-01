@@ -212,12 +212,13 @@ that job by id:
        result = get_characterization_result(exc.job_id, service=QoroService())
 
 Fetching waits through intermediate states and costs no credits.
-``FAILED`` raises :exc:`~divi.exceptions.CharacterizationFailedError`;
-``CANCELLED`` raises :exc:`~divi.exceptions.ExecutionCancelledError`;
+``FAILED`` raises :exc:`~divi.backends.JobFailedError`;
+``CANCELLED`` raises :exc:`~divi.backends.JobCancelledError`;
 ``INSUFFICIENT_CREDITS`` raises :exc:`~divi.backends.InsufficientCreditsError`,
 including when the account is rejected at submission; ``TIMED_OUT`` raises
 :exc:`~divi.backends.JobTimedOutError`.
-A completed job without a report also raises.
+A completed job without a report raises
+:exc:`~divi.exceptions.CharacterizationFailedError`.
 
 Cost
 ----
