@@ -53,8 +53,6 @@ def test_projected_matrix_matches_dense_reference(odd_y):
     subspace = ConfigurationSubspace(hamiltonian)
     subspace.add_configurations(configs)
 
-    subspace.extend_hamiltonian_matrix()
-
     index = [compute_basis_index(c) for c in configs]
     expected = hamiltonian.to_matrix()[np.ix_(index, index)]
     np.testing.assert_allclose(
@@ -68,11 +66,9 @@ def test_extending_matrix_equals_building_it_whole():
     grown = ConfigurationSubspace(hamiltonian)
     for chunk in (configs[:5], configs[5:]):
         grown.add_configurations(chunk)
-        grown.extend_hamiltonian_matrix()
 
     whole = ConfigurationSubspace(hamiltonian)
     whole.add_configurations(configs)
-    whole.extend_hamiltonian_matrix()
 
     np.testing.assert_allclose(
         grown.hamiltonian_matrix.toarray(),
@@ -104,9 +100,7 @@ def test_penalty_follows_extension():
     grown = ConfigurationSubspace(hamiltonian, penalty=penalty)
     for chunk in (configs[:7], configs[7:]):
         grown.add_configurations(chunk)
-        grown.extend_hamiltonian_matrix()
-
-    grown.solve_eigensystem()
+        grown.solve_eigensystem(warm_start=True)
 
     whole = solve_subspace(hamiltonian, configs, penalty=penalty)
     assert grown.energy == pytest.approx(whole.energy, abs=1e-10)
@@ -122,6 +116,13 @@ def test_penalty_follows_pruning():
 
     rebuilt = solve_subspace(hamiltonian, subspace.configs, penalty=penalty)
     assert subspace.energy == pytest.approx(rebuilt.energy, abs=1e-10)
+
+
+def test_solving_an_empty_subspace_raises():
+    with pytest.raises(
+        ValueError, match=exact_match("Add configurations before solving.")
+    ):
+        ConfigurationSubspace(H_SMALL).solve_eigensystem()
 
 
 def test_penalty_on_another_register_is_rejected():
@@ -159,12 +160,12 @@ def test_wide_register_matches_four_qubit_reference():
 
 
 @pytest.mark.parametrize("odd_y", [False, True], ids=["real", "complex"])
-def test_external_contributions_match_dense_second_order(odd_y):
+def test_compute_external_contributions_match_dense_second_order(odd_y):
     hamiltonian = build_random_hamiltonian(N_QUBITS, 21, odd_y=odd_y)
     configs = list_all_configs(N_QUBITS)[1::5]
     subspace = solve_subspace(hamiltonian, configs)
 
-    dets, contributions = subspace.external_contributions(amplitude_cutoff=0)
+    dets, contributions = subspace.compute_external_contributions(amplitude_cutoff=0)
 
     dense = hamiltonian.to_matrix()
     psi = np.zeros(2**N_QUBITS, dtype=complex)
@@ -194,7 +195,7 @@ def test_external_contributions_match_dense_second_order(odd_y):
 def test_a_determinant_degenerate_with_the_energy_contributes_without_bound():
     subspace = solve_subspace(SparsePauliOp("X"), ["0"])
 
-    dets, contributions = subspace.external_contributions()
+    dets, contributions = subspace.compute_external_contributions()
 
     assert limbs_to_configs(dets, 1) == ["1"]
     assert contributions.tolist() == [-np.inf]

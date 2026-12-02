@@ -482,6 +482,8 @@ class AsyncJobBackend(CircuitRunner):
         verbose: bool = True,
         progress_callback: Callable[[int, str], None] | None = None,
         cancellation_event: Event | None = None,
+        *,
+        cancel_on_abort: bool = True,
     ) -> JobStatus:
         """Inspect once, or wait for success and raise on terminal failure.
 
@@ -499,6 +501,9 @@ class AsyncJobBackend(CircuitRunner):
                 :class:`~divi.exceptions.ExecutionCancelledError`. In-flight
                 HTTP requests are not interrupted — cancellation latency is
                 bounded by the per-request timeout.
+            cancel_on_abort: When ``True``, cancel the remote job if the wait
+                ends without the job reaching a terminal status. Pass
+                ``False`` when the caller cancels the job itself.
 
         Returns:
             The current status for a one-shot poll, or ``COMPLETED`` when waiting.

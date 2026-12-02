@@ -60,6 +60,7 @@ from divi.qprog.optimizers.metrics import (
     StochasticFidelityMetricEstimator,
 )
 from divi.qprog.problems import BinaryOptimizationProblem, MaxCutProblem
+from divi.reporting._events import discard_progress_event
 from tests.pipeline._helpers import (
     DummySpecStage,
     FanoutAndSumStage,
@@ -190,7 +191,7 @@ def test_preview_env_is_silent_and_uses_a_throwaway_rng(
 
     assert spy.call_count > 0
     for call in spy.call_args_list:
-        assert call.kwargs["progress_emitter"] is None
+        assert call.kwargs["progress_emitter"] is discard_progress_event
         assert isinstance(call.kwargs["rng"], np.random.Generator)
         assert call.kwargs["rng"] is not getattr(program, "_rng", None)
 

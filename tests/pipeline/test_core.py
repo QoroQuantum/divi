@@ -4,8 +4,6 @@
 
 """Tests for CircuitPipeline: validation, compilation, execution and format_pipeline_tree."""
 
-import signal
-import threading
 import warnings
 from dataclasses import replace
 from functools import partial
@@ -57,7 +55,7 @@ from divi.pipeline._compilation import (
     batch_lineage,
     reject_colliding_body_tags,
 )
-from divi.pipeline._core import _scope_token, _sigint_to_cancellation
+from divi.pipeline._core import _scope_token
 from divi.pipeline._execution import (
     _build_shot_groups,
     _default_execute_fn,
@@ -73,7 +71,13 @@ from divi.pipeline.stages import (
     TrotterSpecStage,
 )
 from divi.reporting._events import ProgressEvent
-from tests._helpers import FakeAsyncBackend, exact_match, raise_after_running
+from tests._helpers import (
+    FakeAsyncBackend,
+    block_until_cancelled,
+    exact_match,
+    press_ctrl_c,
+    raise_after_running,
+)
 
 from ._helpers import (
     DummySpecStage,
@@ -101,14 +105,16 @@ def test_pipeline_env_keeps_progress_transport_out_of_public_constructor(
     parameters = signature(PipelineEnv).parameters
     assert "progress_emitter" not in parameters
     assert "progress_key" not in parameters
+    assert "_progress" not in parameters
 
     events: list[ProgressEvent] = []
     emitter = events.append
     env = PipelineEnv(backend=dummy_simulator)
-    env._bind_progress(emitter, "program")
+    assert env._progress is None
 
-    assert env._progress_emitter is emitter
-    assert env._progress_key == "program"
+    env._progress = (emitter, "program")
+
+    assert env._progress == (emitter, "program")
 
 
 def _compile_bound(batch):
@@ -1109,7 +1115,7 @@ class TestPipelineProgressEvents:
 
     def test_reports_spec_stage_name_on_forward_pass(self, dummy_pipeline_env):
         events: list[ProgressEvent] = []
-        dummy_pipeline_env._bind_progress(events.append, "program")
+        dummy_pipeline_env._progress = (events.append, "program")
 
         pipeline = CircuitPipeline(stages=two_group_pipeline_stages())
         pipeline.run_forward_pass("x", dummy_pipeline_env)
@@ -1121,7 +1127,7 @@ class TestPipelineProgressEvents:
 
     def test_reports_spec_stage_name_on_spec_only_expansion(self, dummy_pipeline_env):
         events: list[ProgressEvent] = []
-        dummy_pipeline_env._bind_progress(events.append, "program")
+        dummy_pipeline_env._progress = (events.append, "program")
 
         pipeline = CircuitPipeline(stages=two_group_pipeline_stages())
         pipeline.run_spec_stage("x", dummy_pipeline_env)
@@ -1130,7 +1136,7 @@ class TestPipelineProgressEvents:
 
     def test_reports_each_bundle_stage_in_order(self, dummy_pipeline_env):
         events: list[ProgressEvent] = []
-        dummy_pipeline_env._bind_progress(events.append, "program")
+        dummy_pipeline_env._progress = (events.append, "program")
 
         pipeline = CircuitPipeline(
             stages=two_group_pipeline_stages(fanout=("fold", 2)),
@@ -1145,7 +1151,7 @@ class TestPipelineProgressEvents:
 
     def test_run_clears_phase_in_finally_on_success(self, dummy_pipeline_env):
         events: list[ProgressEvent] = []
-        dummy_pipeline_env._bind_progress(events.append, "program")
+        dummy_pipeline_env._progress = (events.append, "program")
 
         def execute_after_checkpoint(trace, env):
             events.clear()
@@ -1161,7 +1167,7 @@ class TestPipelineProgressEvents:
         assert events == [ProgressEvent.show("program", "")]
 
     def test_missing_emitter_does_not_break_forward_pass(self, dummy_pipeline_env):
-        assert dummy_pipeline_env._progress_emitter is None
+        assert dummy_pipeline_env._progress is None
 
         pipeline = CircuitPipeline(stages=two_group_pipeline_stages())
         trace = pipeline.run_forward_pass("x", dummy_pipeline_env)
@@ -1169,7 +1175,7 @@ class TestPipelineProgressEvents:
 
     def test_run_clears_phase_in_finally_on_exception(self, dummy_pipeline_env):
         events: list[ProgressEvent] = []
-        dummy_pipeline_env._bind_progress(events.append, "program")
+        dummy_pipeline_env._progress = (events.append, "program")
 
         def boom(trace, env):
             events.clear()
@@ -1360,6 +1366,7 @@ class TestWaitForAsyncResult:
             verbose,
             progress_callback,
             cancellation_event=None,
+            cancel_on_abort=True,
         ):
             progress_callback(3, JobStatus.RUNNING.value)
             return JobStatus.COMPLETED
@@ -1367,7 +1374,7 @@ class TestWaitForAsyncResult:
         backend.poll_job_status.side_effect = fake_poll
         events: list[ProgressEvent] = []
         env = PipelineEnv(backend=backend)
-        env._bind_progress(events.append, "program")
+        env._progress = (events.append, "program")
 
         _wait_for_async_result(backend, ExecutionResult(job_id="job_poll"), env)
 
@@ -1396,6 +1403,7 @@ class TestWaitForAsyncResult:
             verbose,
             progress_callback,
             cancellation_event=None,
+            cancel_on_abort=True,
         ):
             progress_callback(3, "BACKEND_SPECIFIC_WAIT")
             return JobStatus.COMPLETED
@@ -1403,7 +1411,7 @@ class TestWaitForAsyncResult:
         backend.poll_job_status.side_effect = fake_poll
         events: list[ProgressEvent] = []
         env = PipelineEnv(backend=backend)
-        env._bind_progress(events.append, "program")
+        env._progress = (events.append, "program")
 
         _wait_for_async_result(backend, ExecutionResult(job_id="job_poll"), env)
 
@@ -1417,7 +1425,7 @@ class TestWaitForAsyncResult:
     def test_default_max_retries_reports_an_unlimited_limit(self, async_backend):
         events: list[ProgressEvent] = []
         env = PipelineEnv(backend=async_backend)
-        env._bind_progress(events.append, "program")
+        env._progress = (events.append, "program")
 
         job = async_backend.submit_circuits({})
 
@@ -1518,7 +1526,7 @@ class TestWaitForAsyncResult:
         mock_backend.max_retries = 100
         env = PipelineEnv(backend=mock_backend)
         if bind_progress:
-            env._bind_progress([].append, "program")
+            env._progress = ([].append, "program")
 
         _wait_for_async_result(mock_backend, ExecutionResult(job_id="job"), env)
 
@@ -1527,23 +1535,17 @@ class TestWaitForAsyncResult:
         assert kwargs["verbose"] is not bind_progress
         assert callable(kwargs["progress_callback"]) is bind_progress
 
-    def test_cancellation_event_is_forwarded_to_backend(self, mocker):
+    def test_cancellation_event_is_forwarded_to_backend(self, async_backend):
         """The env's cancellation_event must reach backend.poll_job_status
         so the polling loop can exit promptly when the user signals cancel."""
-        mock_backend = mocker.Mock()
-        mock_backend.poll_job_status.return_value = JobStatus.COMPLETED
-        mock_backend.max_retries = 100
-        mock_backend.get_job_results.return_value = ExecutionResult(
-            results=[], job_id="job"
-        )
-
         event = Event()
-        env = PipelineEnv(backend=mock_backend, cancellation_event=event)
+        env = PipelineEnv(backend=async_backend, cancellation_event=event)
+        job = async_backend.submit_circuits({})
 
-        _wait_for_async_result(mock_backend, ExecutionResult(job_id="job"), env)
+        _wait_for_async_result(async_backend, job, env)
 
-        _, kwargs = mock_backend.poll_job_status.call_args
-        assert kwargs["cancellation_event"] is event
+        (poll,) = async_backend.poll_calls
+        assert poll["cancellation_event"] is event
 
 
 class _TimedBackend(FakeBackend):
@@ -1604,55 +1606,6 @@ def test_execute_cancels_the_job_unless_it_already_ended(error_type, cancelled):
     assert [job.job_id for job in backend.cancelled_jobs] == cancelled
 
 
-def _noop_handler(signum, frame):
-    pass
-
-
-class TestSigintToCancellation:
-    """Tests for the SIGINT → cancellation_event funnel."""
-
-    def test_noop_outside_main_thread(self):
-        """``signal.signal`` rejects non-main threads; the context manager
-        must yield without installing a handler."""
-        before = signal.getsignal(signal.SIGINT)
-        observed: dict = {}
-
-        def runner():
-            env = PipelineEnv(backend=object())
-            with _sigint_to_cancellation(env):
-                observed["installed"] = signal.getsignal(signal.SIGINT)
-
-        t = threading.Thread(target=runner)
-        t.start()
-        t.join()
-        assert observed["installed"] is before
-
-    def test_first_sigint_sets_event(self):
-        env = PipelineEnv(backend=object())
-        with _sigint_to_cancellation(env):
-            assert env.cancellation_event is not None
-            handler = signal.getsignal(signal.SIGINT)
-            handler(signal.SIGINT, None)
-            assert env.cancellation_event.is_set()
-
-    def test_second_sigint_raises_keyboard_interrupt(self):
-        env = PipelineEnv(backend=object())
-        with pytest.raises(KeyboardInterrupt):
-            with _sigint_to_cancellation(env):
-                handler = signal.getsignal(signal.SIGINT)
-                handler(signal.SIGINT, None)
-                handler(signal.SIGINT, None)
-
-    def test_defers_to_existing_non_default_handler(self):
-        env = PipelineEnv(backend=object())
-        prev = signal.signal(signal.SIGINT, _noop_handler)
-        try:
-            with _sigint_to_cancellation(env):
-                assert signal.getsignal(signal.SIGINT) is _noop_handler
-        finally:
-            signal.signal(signal.SIGINT, prev)
-
-
 class TestDefaultExecuteFnCancellation:
     """End-to-end: when the poll loop raises, the backend is told to cancel."""
 
@@ -1671,7 +1624,7 @@ class TestDefaultExecuteFnCancellation:
 
     def test_cancel_during_poll_calls_backend_cancel_once(self, mocker):
         backend = self._async_backend(mocker, raise_on_poll=True)
-        env = PipelineEnv(backend=backend, cancellation_event=Event())
+        env = PipelineEnv(backend=backend)
         pipeline = CircuitPipeline(
             stages=[
                 DummySpecStage(meta=two_group_meta()),
@@ -1690,7 +1643,7 @@ class TestDefaultExecuteFnCancellation:
         plain KeyboardInterrupt mid-poll — the cleanup must still fire."""
         backend = self._async_backend(mocker, raise_on_poll=False)
         backend.poll_job_status.side_effect = KeyboardInterrupt
-        env = PipelineEnv(backend=backend, cancellation_event=Event())
+        env = PipelineEnv(backend=backend)
         pipeline = CircuitPipeline(
             stages=[
                 DummySpecStage(meta=two_group_meta()),
@@ -1701,6 +1654,24 @@ class TestDefaultExecuteFnCancellation:
             pipeline.run(initial_spec="x", env=env)
 
         backend.cancel_job.assert_called_once()
+
+
+def test_pipeline_execution_funnels_ctrl_c_into_the_cancellation_event():
+    def press_ctrl_c_then_block(*poll_args):
+        press_ctrl_c()
+        block_until_cancelled(*poll_args)
+
+    backend = FakeAsyncBackend(poll=press_ctrl_c_then_block)
+    env = PipelineEnv(backend=backend)
+    pipeline = CircuitPipeline(
+        stages=[DummySpecStage(meta=two_group_meta()), MeasurementStage()]
+    )
+
+    with pytest.raises(ExecutionCancelledError):
+        pipeline.run(initial_spec="x", env=env)
+
+    assert env.cancellation_event.is_set()
+    assert [job.job_id for job in backend.cancelled_jobs] == ["job-1"]
 
 
 @pytest.mark.parametrize(

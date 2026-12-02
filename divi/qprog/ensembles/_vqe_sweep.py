@@ -25,7 +25,7 @@ from divi.qprog.algorithms import VQE, Ansatz
 from divi.qprog.optimizers import MonteCarloOptimizer, Optimizer
 from divi.qprog.problems import HamiltonianProblem, MolecularProblem
 
-from ._base import ProgramEnsemble, ReportingLevel, _child_seed
+from ._base import ProgramEnsemble, ReportingLevel, _derive_child_seed
 
 
 def _normalise_molecule(molecule):
@@ -604,7 +604,7 @@ class VQEHyperparameterSweep(ProgramEnsemble):
                 problem,
                 ansatz=ansatz,
                 optimizer=self._optimizer_template.copy(),
-                seed=_child_seed(self._seed, slot),
+                seed=_derive_child_seed(self._seed, slot),
             )
 
     def aggregate_results(self):

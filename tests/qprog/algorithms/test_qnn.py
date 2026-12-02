@@ -30,7 +30,8 @@ from divi.qprog.optimizers import (
     ScipyOptimizer,
 )
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
-from tests._helpers import exact_match
+from divi.reporting._events import discard_progress_event
+from tests._helpers import bind_test_run_scope, exact_match
 from tests.qprog._helpers import (
     ReplicaBundleStage,
     central_difference_hessian_of_loss,
@@ -558,7 +559,7 @@ class TestDryRun:
         program = make_qnn()
         emitted = []
 
-        with program._bind_progress_emitter(emitted.append):
+        with bind_test_run_scope(emitted.append):
             program.dry_run()
 
         assert emitted == []
@@ -1089,7 +1090,7 @@ class TestPredict:
         program = make_qnn(backend=default_test_simulator)
         emitted = []
 
-        with program._bind_progress_emitter(emitted.append):
+        with bind_test_run_scope(emitted.append):
             program.predict(feature_batch_2x2, params=np.array([0.5, 1.0, 1.5, 2.0]))
 
         assert emitted == []
@@ -1141,8 +1142,12 @@ def test_data_binding_mixin_wrong_mro_order_rejected():
 def test_build_pipeline_env_honors_silent_override(make_qnn):
     """A caller-supplied silent override must win over the program emitter."""
     program = make_qnn()
-    assert program._build_pipeline_env()._progress_emitter is program._progress_emitter
-    assert program._build_pipeline_env(progress_emitter=None)._progress_emitter is None
+    assert program._build_pipeline_env()._progress == (
+        program._progress_emitter,
+        program._progress_key,
+    )
+    silent = program._build_pipeline_env(progress_emitter=discard_progress_event)
+    assert silent._progress == (discard_progress_event, program._progress_key)
 
 
 _WEIGHTS = np.array([0.5, 1.0, 1.5, 2.0])

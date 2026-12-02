@@ -31,7 +31,7 @@ from divi.qprog.problems import (
     QAOAProblem,
 )
 from divi.reporting._events import EventKind, TerminalStatus
-from tests._helpers import exact_match
+from tests._helpers import bind_test_run_scope, exact_match
 from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog._program_contracts import (
     ObservableMeasuringContractsBase,
@@ -381,7 +381,7 @@ class TestQAOAQDriftMultiSample:
         )
 
         emitted = []
-        with qaoa._bind_progress_emitter(emitted.append):
+        with bind_test_run_scope(emitted.append):
             qaoa.run()
 
         assert qaoa.total_circuit_count > 0

@@ -26,7 +26,8 @@ from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
 from divi.qprog.checkpointing.write import write_program_completion
 from divi.qprog.problems import BinaryOptimizationProblem
-from divi.reporting._events import ProgressEvent, TerminalStatus
+from divi.reporting._events import ProgressEvent
+from divi.reporting._session import run_in_scope
 
 from ._pce import (
     PCE,
@@ -293,6 +294,10 @@ class ProgressivePCE(PCE):
             / f"{STEP_SUBDIR_PREFIX}{step:02d}",
         )
 
+    @run_in_scope(
+        "Progressive PCE",
+        total=lambda program, kwargs: program._expected_total_iterations,
+    )
     def run(
         self,
         initial_params=None,
@@ -321,25 +326,6 @@ class ProgressivePCE(PCE):
         Returns:
             ProgressivePCE: ``self``, for method chaining.
         """
-        with self._ensure_progress_session(
-            label="Progressive PCE", total=self._expected_total_iterations
-        ):
-            result = self._run_steps(
-                initial_params, perform_final_computation, checkpoint_config, **kwargs
-            )
-            self._progress_emitter(
-                ProgressEvent.finish(
-                    self._progress_key,
-                    TerminalStatus.SUCCESS,
-                    detail="Finished successfully!",
-                )
-            )
-            return result
-
-    def _run_steps(
-        self, initial_params, perform_final_computation, checkpoint_config, **kwargs
-    ):
-        """The body of :meth:`run`, inside its progress session."""
         if checkpoint_config is not None:
             self._checkpoint_config = checkpoint_config
         checkpoint_config = self._checkpoint_config or CheckpointConfig()

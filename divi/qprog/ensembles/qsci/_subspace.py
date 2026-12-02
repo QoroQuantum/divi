@@ -192,9 +192,8 @@ class ConfigurationSubspace:
         self.configs: list[str] = []
         self._index: dict[str, int] = {}
         self._dets = np.empty((0, self._n_limbs), dtype=np.uint64)
-        self.hamiltonian_matrix: csc_array | None = None
-        self._matrix_size = 0
-        self.eigenvector: np.ndarray | None = None
+        self.hamiltonian_matrix = csc_array((0, 0), dtype=self._factors.dtype)
+        self.eigenvector = np.empty(0, dtype=self._factors.dtype)
         self._energy: float | None = None
 
     @property
@@ -217,10 +216,12 @@ class ConfigurationSubspace:
         if self._penalty is not None:
             self._penalty.add_configurations(fresh)
         limbs = configs_to_limbs(fresh, self.n_qubits)
+        n_old = len(self.configs)
         for config in fresh:
             self._index[config] = len(self.configs)
             self.configs.append(config)
         self._dets = np.vstack([self._dets, limbs])
+        self._extend_matrix(n_old)
         return len(fresh)
 
     def prune(self, threshold: float) -> int:
@@ -230,7 +231,7 @@ class ConfigurationSubspace:
         Raises:
             ValueError: If the eigenvector does not cover the configurations.
         """
-        if self.eigenvector is None or self.eigenvector.size != len(self.configs):
+        if self.eigenvector.size != len(self.configs):
             raise ValueError("Solve the eigensystem over every configuration first.")
         keep = np.abs(self.eigenvector) > threshold
         if keep.all() or not keep.any():
@@ -248,22 +249,19 @@ class ConfigurationSubspace:
         self.configs = [self.configs[i] for i in kept]
         self._index = {config: i for i, config in enumerate(self.configs)}
         self._dets = self._dets[kept]
-        matrix = self.hamiltonian_matrix
-        if matrix is not None:
-            entries = matrix.tocoo()
-            surviving = keep[entries.row] & keep[entries.col]
-            position = np.cumsum(keep) - 1
-            self.hamiltonian_matrix = csc_array(
+        entries = self.hamiltonian_matrix.tocoo()
+        surviving = keep[entries.row] & keep[entries.col]
+        position = np.cumsum(keep) - 1
+        self.hamiltonian_matrix = csc_array(
+            (
+                entries.data[surviving],
                 (
-                    entries.data[surviving],
-                    (
-                        position[entries.row[surviving]],
-                        position[entries.col[surviving]],
-                    ),
+                    position[entries.row[surviving]],
+                    position[entries.col[surviving]],
                 ),
-                shape=(kept.size, kept.size),
-            )
-            self._matrix_size = kept.size
+            ),
+            shape=(kept.size, kept.size),
+        )
 
     def _lookup(self, flips: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Positions in ``flips`` that some Pauli term flips by, and the term
@@ -286,7 +284,7 @@ class ConfigurationSubspace:
             offsets,
         )
 
-    def _column_entries(
+    def _compute_column_entries(
         self, columns: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``(rows, cols, data)`` of the CI matrix columns indexed by ``columns``.
@@ -326,22 +324,14 @@ class ConfigurationSubspace:
             )
         return np.concatenate(rows), np.concatenate(cols), np.concatenate(data)
 
-    def extend_hamiltonian_matrix(self) -> None:
-        """Bring the CI matrix up to the current configurations.
-
-        Only the columns of configurations added since the last call are
-        computed; the matching rows are their conjugate transposes.
-        """
-        if self._penalty is not None:
-            self._penalty.extend_hamiltonian_matrix()
+    def _extend_matrix(self, n_old: int) -> None:
+        """Add the columns of the configurations after the first ``n_old``; the
+        matching rows are their conjugate transposes."""
         n_configs = len(self.configs)
         matrix = self.hamiltonian_matrix
-        n_old = self._matrix_size
         n_new = n_configs - n_old
-        if n_new == 0:
-            return
 
-        rows, cols, data = self._column_entries(np.arange(n_old, n_configs))
+        rows, cols, data = self._compute_column_entries(np.arange(n_old, n_configs))
         old = rows < n_old
         new_rows, new_cols, new_data = rows[~old] - n_old, cols[~old], data[~old]
         new_new = csc_array(
@@ -355,8 +345,7 @@ class ConfigurationSubspace:
             shape=(n_new, n_new),
             dtype=self._factors.dtype,
         )
-        self._matrix_size = n_configs
-        if matrix is None:
+        if n_old == 0:
             self.hamiltonian_matrix = new_new
             return
         coupling = csc_array(
@@ -380,24 +369,24 @@ class ConfigurationSubspace:
         zero-padded to the current dimension.
 
         Raises:
-            ValueError: If the matrix has not been built.
+            ValueError: If the subspace holds no configurations.
         """
+        if not self.configs:
+            raise ValueError("Add configurations before solving.")
         hamiltonian = self.hamiltonian_matrix
         deviation = None if self._penalty is None else self._penalty.hamiltonian_matrix
-        if hamiltonian is None or (self._penalty is not None and deviation is None):
-            raise ValueError("Build the Hamiltonian matrix before solving.")
         matrix = (
             hamiltonian
             if deviation is None
             else hamiltonian + self.lambda_penalty * (deviation @ deviation)
         )
 
-        n = self._matrix_size
+        n = len(self.configs)
         if n <= _DENSE_SOLVE_THRESHOLD:
             values, vectors = np.linalg.eigh(matrix.toarray())
         else:
             v0 = None
-            if warm_start and self.eigenvector is not None:
+            if warm_start:
                 v0 = np.zeros(n, dtype=self._factors.dtype)
                 v0[: self.eigenvector.size] = self.eigenvector
                 if not v0.any():
@@ -415,7 +404,7 @@ class ConfigurationSubspace:
         )
         self.eigenvector = vector
 
-    def diagonal_of(self, dets: np.ndarray) -> np.ndarray:
+    def compute_diagonal(self, dets: np.ndarray) -> np.ndarray:
         """``<b|H|b>`` for each limb row of ``dets``, from the flip-free terms."""
         out = np.empty(dets.shape[0])
         n_terms = max(1, self._diagonal_z.shape[0])
@@ -429,7 +418,7 @@ class ConfigurationSubspace:
             )
         return out
 
-    def external_contributions(
+    def compute_external_contributions(
         self, amplitude_cutoff: float = 1e-12
     ) -> tuple[np.ndarray, np.ndarray]:
         """Epstein-Nesbet second-order contribution of each determinant outside
@@ -453,7 +442,7 @@ class ConfigurationSubspace:
         Raises:
             ValueError: If the eigensystem has not been solved.
         """
-        if self.eigenvector is None:
+        if self.eigenvector.size != len(self.configs):
             raise ValueError("Solve the eigensystem before computing contributions.")
 
         n_configs = len(self.configs)
@@ -516,7 +505,7 @@ class ConfigurationSubspace:
             np.concatenate([merged[0], *(d for d, _ in pending)]),
             np.concatenate([merged[1], *(a for _, a in pending)]),
         )
-        gap = self.energy - self.diagonal_of(dets)
+        gap = self.energy - self.compute_diagonal(dets)
         contributions = np.full(gap.shape, -np.inf)
         open_gap = np.abs(gap) > 1e-10
         contributions[open_gap] = np.abs(amplitudes[open_gap]) ** 2 / gap[open_gap]

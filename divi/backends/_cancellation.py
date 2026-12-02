@@ -38,10 +38,10 @@ def raise_if_cancelled(event: Event | None, message: str) -> None:
 
 
 @contextmanager
-def _sigint_to_event(event: Event):
+def _funnel_sigint_to(event: Event):
     """Funnel SIGINT into ``event``: first press sets the event, second
-    re-raises :class:`KeyboardInterrupt`. No-op outside the main thread
-    or when a non-default SIGINT handler is already installed."""
+    re-raises :class:`KeyboardInterrupt`. No-op outside the main thread or
+    when a non-default SIGINT handler is already installed."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -61,14 +61,21 @@ def _sigint_to_event(event: Event):
             raise KeyboardInterrupt
         event.set()
 
-    signal.signal(signal.SIGINT, _handler)
+    try:
+        signal.signal(signal.SIGINT, _handler)
+    except ValueError:
+        # An embedded interpreter's main thread may not take signals.
+        installed = False
+    else:
+        installed = True
     try:
         yield
     finally:
-        signal.signal(signal.SIGINT, existing)
+        if installed and signal.getsignal(signal.SIGINT) is _handler:
+            signal.signal(signal.SIGINT, existing)
 
 
-def _best_effort_cancel_job(
+def _cancel_job_best_effort(
     backend: CircuitRunner, execution_result: ExecutionResult | None
 ) -> None:
     """Notify an async backend's scheduler that an in-flight job should stop.
@@ -103,5 +110,5 @@ def _cancel_job_on_abort(
     except QoroJobError:
         raise
     except BaseException:
-        _best_effort_cancel_job(backend, execution_result)
+        _cancel_job_best_effort(backend, execution_result)
         raise

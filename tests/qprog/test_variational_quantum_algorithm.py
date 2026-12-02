@@ -2,10 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import json
 import warnings
 from pathlib import Path
-from threading import Event
 from typing import Any
 
 import networkx as nx
@@ -48,8 +48,14 @@ from divi.qprog.optimizers import (
 from divi.qprog.problems import MaxCutProblem
 from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
-from divi.reporting._events import ProgressEvent, TerminalStatus
-from tests._helpers import exact_match
+from divi.reporting._events import EventKind, ProgressEvent, TerminalStatus
+from divi.reporting._session import open_run_scope
+from tests._helpers import (
+    bind_cancelled_run_scope,
+    bind_test_run_scope,
+    exact_match,
+    press_ctrl_c,
+)
 from tests.pipeline._helpers import meta_from_circuit, metric_compatible_vqe
 from tests.qprog._helpers import (
     build_unknown_frequencies_message,
@@ -905,7 +911,9 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
         mock_optimizer.optimize.side_effect = mock_optimize_logic
         program.optimizer = mock_optimizer
 
-    def test_run_uses_one_direct_session_and_emits_typed_progress(self, mocker):
+    def test_run_uses_one_direct_session_and_emits_typed_progress(
+        self, mocker, recording_direct_sessions
+    ):
         """A standalone run owns one session and starts visible iterations at one."""
         program = self._create_program_with_mock_optimizer(mocker, seed=42)
         program.max_iterations = 1
@@ -915,20 +923,10 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
         params = np.array([[0.1, 0.2, 0.3, 0.4]])
         self.setup_mock_optimizer(program, mocker, [(params, -0.5)])
 
-        emitted = []
-        session = mocker.MagicMock()
-        session.__enter__.return_value = session
-        session.emit.side_effect = emitted.append
-        direct = mocker.patch(
-            "divi.qprog.quantum_program.ProgressSession.direct",
-            return_value=session,
-        )
-
         program.run(perform_final_computation=False)
 
-        direct.assert_called_once()
-        session.__enter__.assert_called_once_with()
-        session.__exit__.assert_called_once_with(None, None, None)
+        (session,) = recording_direct_sessions
+        emitted = session.emitted
         assert (
             ProgressEvent.show(
                 progress_key=program._progress_key,
@@ -1094,9 +1092,6 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
         empty/half-set state."""
         program = self._create_program_with_mock_optimizer(mocker)
         program.max_iterations = 1
-        mock_event = mocker.MagicMock()
-        mock_event.is_set.return_value = True
-        program._cancellation_event = mock_event
         program.optimizer.optimize.side_effect = ExecutionCancelledError(
             "Cancellation requested"
         )
@@ -1109,6 +1104,24 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
         assert program.optimize_result is not None
         assert program.optimize_result.success is False
         assert program.optimize_result.message == "Cancelled by user"
+
+    def test_a_ctrl_c_cancels_its_operation_and_not_the_next(
+        self, mock_backend, default_optimizer
+    ):
+        program = SampleVQAProgram(
+            circ_count=0,
+            run_time=0.0,
+            backend=mock_backend,
+            optimizer=default_optimizer,
+        )
+        with open_run_scope(program._progress_key, "interrupted", None):
+            press_ctrl_c()
+            with pytest.raises(ExecutionCancelledError):
+                program.run(max_iterations=1)
+
+        program.run(max_iterations=1)
+
+        assert program.optimize_result.success
 
     def test_run_method_keyboard_interrupt_propagates_as_hard_abort(self, mocker):
         """A KeyboardInterrupt escaping the optimizer (e.g. the documented
@@ -2086,15 +2099,6 @@ class TestCheckpointing:
             ).exists()
         assert not (tmp_path / "interval_check" / "checkpoint_001").exists()
 
-    def _cancel_after_one_iteration(self, program, mocker):
-        """Make the run cancel from within the callback, after iteration 1."""
-        mock_event = mocker.MagicMock()
-        mock_event.is_set.return_value = True
-        program._cancellation_event = mock_event
-        program.optimizer.optimize = mocker.Mock(
-            side_effect=self._create_mock_optimize(program, n_iterations=1)
-        )
-
     def _raise_after_one_iteration(self, program, mocker, error):
         """Make the optimizer raise ``error`` after running iteration 1."""
         one_iteration = self._create_mock_optimize(program, n_iterations=1)
@@ -2429,9 +2433,14 @@ class TestCheckpointing:
         its newer iterations."""
         self._run_with_final_sample(sample_program, tmp_path, mocker)
         sample_program.max_iterations = 5
-        self._cancel_after_one_iteration(sample_program, mocker)
+        sample_program.optimizer.optimize = mocker.Mock(
+            side_effect=self._create_mock_optimize(sample_program, n_iterations=1)
+        )
 
-        with pytest.raises(ExecutionCancelledError):
+        with (
+            pytest.raises(ExecutionCancelledError),
+            bind_cancelled_run_scope(),
+        ):
             sample_program.run(
                 checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path)
             )
@@ -3531,12 +3540,6 @@ def _scripted_program(mocker, backend, script, *, loss=-0.5, **kwargs):
     return program
 
 
-def _record_progress(program):
-    events = []
-    program._progress_emitter = events.append
-    return events
-
-
 def test_cost_fn_returns_a_python_float_for_a_single_vector(mocker, mock_backend):
     seen = {}
 
@@ -3658,8 +3661,8 @@ def test_interrupted_run_records_the_best_so_far(
     mocker, mock_backend, case, message, nit
 ):
     """However the optimizer is interrupted, ``optimize_result`` reports the best
-    iterate seen and the iterations spent; only a cancellation finishes the
-    progress row as cancelled."""
+    iterate seen and the iterations spent, leaving the row's terminal status to
+    the run scope's owner."""
     steps = [(_X0, [0.3], {}), (_X1, [0.3], {})]
     kwargs = {}
     if case == "stop-iteration":
@@ -3669,15 +3672,15 @@ def test_interrupted_run_records_the_best_so_far(
     if case == "patience":
         kwargs["early_stopping"] = EarlyStopping(patience=1)
     program = _scripted_program(mocker, mock_backend, script, **kwargs)
-    if case == "cancel":
-        program._cancellation_event = Event()
-        program._cancellation_event.set()
-    events = _record_progress(program)
+    events = []
+    expected = (
+        pytest.raises(ExecutionCancelledError, match=message)
+        if case == "cancel"
+        else contextlib.nullcontext()
+    )
+    bind = bind_cancelled_run_scope if case == "cancel" else bind_test_run_scope
 
-    if case == "cancel":
-        with pytest.raises(ExecutionCancelledError, match=message):
-            program.run(perform_final_computation=False)
-    else:
+    with expected, bind(events.append):
         program.run(perform_final_computation=False)
 
     result = program.optimize_result
@@ -3686,10 +3689,7 @@ def test_interrupted_run_records_the_best_so_far(
     assert result.nit == nit
     assert result.success is False
     assert result.message == message
-    cancelled = ProgressEvent.finish(
-        program._progress_key, TerminalStatus.CANCELLED, detail="Cancelled by user"
-    )
-    assert (cancelled in events) is (case == "cancel")
+    assert not any(event.kind is EventKind.FINISH for event in events)
 
 
 def test_all_nan_iterate_still_leaves_one_parameter_vector(mocker, mock_backend):
@@ -3722,9 +3722,10 @@ def test_checkpointed_run_without_any_iteration_succeeds(
 
 def test_run_progress_events_are_keyed_to_the_program(mocker, mock_backend):
     program = _scripted_program(mocker, mock_backend, _iterations((_X0, [-0.5], {})))
-    events = _record_progress(program)
+    events = []
 
-    program.run(perform_final_computation=False)
+    with bind_test_run_scope(events.append):
+        program.run(perform_final_computation=False)
 
     assert events
     assert all(isinstance(event, ProgressEvent) for event in events)

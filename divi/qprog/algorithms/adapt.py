@@ -40,7 +40,8 @@ from divi.pipeline._shot_distribution import _weighted_distribution
 from divi.qprog._early_stopping import EarlyStopping, StopReason
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
-from divi.reporting._events import ProgressEvent, TerminalStatus
+from divi.reporting._events import ProgressEvent
+from divi.reporting._session import run_in_scope
 
 from ._ansatze import (
     _DOUBLE_EXCITATION_TERMS,
@@ -1024,6 +1025,7 @@ class AdaptVQE(VQE):
             return {}
         return {"initial_inverse_hessian": block_diag(previous, np.eye(n_new))}
 
+    @run_in_scope("ADAPT-VQE")
     def run(
         self,
         initial_params=None,
@@ -1059,30 +1061,22 @@ class AdaptVQE(VQE):
                 "This AdaptVQE has already run, so run() neither grows nor "
                 "finalises it. Build a new program to run again.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
             return self
 
-        with self._ensure_progress_session(label="ADAPT-VQE", total=None):
-            if self._is_sampling:
-                self._grow_sampled()
-            else:
-                self._grow()
-            if self.operators:
-                self._finalize(perform_final_computation)
-            elif not self._step_history:
-                warn(
-                    "No pool gradient at the reference state counts as nonzero, "
-                    "so no operator was appended.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            self._progress_emitter(
-                ProgressEvent.finish(
-                    self._progress_key,
-                    TerminalStatus.SUCCESS,
-                    detail="Finished successfully!",
-                )
+        if self._is_sampling:
+            self._grow_sampled()
+        else:
+            self._grow()
+        if self.operators:
+            self._finalize(perform_final_computation)
+        elif not self._step_history:
+            warn(
+                "No pool gradient at the reference state counts as nonzero, "
+                "so no operator was appended.",
+                UserWarning,
+                stacklevel=3,
             )
         return self
 

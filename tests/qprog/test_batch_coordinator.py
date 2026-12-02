@@ -988,6 +988,7 @@ class TestBatchProgress:
                 "loop_until_complete": True,
                 "verbose": False,
                 "cancellation_event": cancellation_event,
+                "cancel_on_abort": False,
             }
         ]
         assert async_backend.fetched == async_backend.jobs

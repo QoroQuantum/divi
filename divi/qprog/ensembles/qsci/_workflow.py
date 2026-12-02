@@ -241,12 +241,11 @@ class QSCI(ProgramEnsemble):
         subspace = self._subspace
         subspace.clear()
         subspace.add_configurations(self._seed_configs())
-        subspace.extend_hamiltonian_matrix()
         subspace.solve_eigensystem()
 
         records: list[ExpansionRecord] = []
         while True:
-            dets, contributions = subspace.external_contributions()
+            dets, contributions = subspace.compute_external_contributions()
             bounded = contributions[np.isfinite(contributions)]
             records.append(
                 ExpansionRecord(
@@ -271,7 +270,6 @@ class QSCI(ProgramEnsemble):
                 limbs_to_configs(dets[strongest], subspace.n_qubits)
             ):
                 break
-            subspace.extend_hamiltonian_matrix()
             subspace.solve_eigensystem(warm_start=True)
             if subspace.prune(self.epsilon_wf):
                 subspace.solve_eigensystem(warm_start=True)

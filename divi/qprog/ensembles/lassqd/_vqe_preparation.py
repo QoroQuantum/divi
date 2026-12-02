@@ -5,6 +5,7 @@
 """VQE fragment preparation: the fragment VQE program and its CCSD seed."""
 
 import copy
+import math
 from collections.abc import Mapping
 from contextlib import closing
 from typing import Any
@@ -160,23 +161,23 @@ def _unrestricted_amplitudes(
     return (t1, t1), (t2_same_spin, t2, t2_same_spin)
 
 
-def _seed_energy_gain(
+def _compute_seed_energy_gain(
     seed: np.ndarray,
     hamiltonian,
     ansatz: Ansatz,
     n_qubits: int,
     n_layers: int,
     electron_counts: ElectronCounts,
-) -> float | None:
+) -> float:
     """How far below the reference determinant the seed sits, in Hartree.
 
-    Positive means the seed is an improvement. ``None`` means the fragment is too
+    Positive means the seed is an improvement. ``inf`` means the fragment is too
     wide to check exactly, so the caller accepts the seed unchecked. A seed built
     in the wrong orbital basis can land above the reference determinant. All-zero
     parameters realise the reference determinant exactly, so it is the baseline.
     """
     if n_qubits > _SEED_CHECK_MAX_QUBITS:
-        return None
+        return math.inf
 
     # Exact and in double precision, whatever backend the run itself uses.
     with closing(
@@ -211,7 +212,7 @@ def _compute_ccsd_seed_params(
 
     CCSD runs in the fragment's own orbitals on the ansatz's reference
     determinant, not on SCF canonical orbitals, which would permute the
-    amplitudes onto the wrong excitations. :func:`_seed_energy_gain` rejects a
+    amplitudes onto the wrong excitations. :func:`_compute_seed_energy_gain` rejects a
     seed that still went wrong.
 
     Args:
@@ -323,7 +324,7 @@ def build_fragment_vqe(
                 n_params,
                 ansatz,
             )
-            gain = _seed_energy_gain(
+            gain = _compute_seed_energy_gain(
                 seed_params,
                 problem.hamiltonian,
                 ansatz,
@@ -331,7 +332,7 @@ def build_fragment_vqe(
                 n_layers,
                 electron_counts,
             )
-            if gain is not None and gain < _SEED_ACCEPTANCE_MARGIN:
+            if gain < _SEED_ACCEPTANCE_MARGIN:
                 raise _SeedUnavailable(
                     f"the seed gains {gain:.3e} Hartree over the reference "
                     f"determinant, below the {_SEED_ACCEPTANCE_MARGIN:g} required."

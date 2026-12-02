@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from divi.backends._base import ExecutionResult
-from divi.backends._cancellation import _cancel_job_on_abort, raise_if_cancelled
+from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._job_status import JobFailedError
 from divi.backends._pauli_serde import pad_ham_ops
 from divi.circuits._payloads import CircuitPayload
@@ -66,12 +66,11 @@ def run_adjoint_job(
         job_type=job_type,
     )
     try:
-        with _cancel_job_on_abort(service, submitted):
-            service.poll_job_status(
-                submitted,
-                loop_until_complete=True,
-                cancellation_event=cancellation_event,
-            )
+        service.poll_job_status(
+            submitted,
+            loop_until_complete=True,
+            cancellation_event=cancellation_event,
+        )
     except JobFailedError as exc:
         raise VJPUnavailableError(
             f"The service could not differentiate the circuits: {exc}"

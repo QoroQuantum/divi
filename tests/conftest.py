@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import re
+import signal
 import warnings
 from pathlib import Path
 
@@ -51,7 +52,8 @@ from divi.circuits._payloads import flatten_bound_payloads
 from divi.circuits.quepp import SymbolicAngleWarning
 from divi.pipeline import DiviPerformanceWarning, PipelineEnv
 from divi.qprog.optimizers import MonteCarloOptimizer
-from tests._helpers import FakeAsyncBackend
+from divi.reporting._session import ProgressSession
+from tests._helpers import FakeAsyncBackend, RecordingProgressSession
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -198,6 +200,29 @@ def async_backend():
 
 
 @pytest.fixture
+def sigint_handler():
+    """The SIGINT handler installed at test start, restored on teardown."""
+    original = signal.getsignal(signal.SIGINT)
+    yield original
+    signal.signal(signal.SIGINT, original)
+
+
+@pytest.fixture
+def recording_direct_sessions(monkeypatch):
+    """Route direct ownership through real sessions exposed to the test."""
+    sessions: list[RecordingProgressSession] = []
+
+    def make_direct(state, **kwargs):
+        del kwargs
+        session = RecordingProgressSession(state)
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(ProgressSession, "direct", staticmethod(make_direct))
+    return sessions
+
+
+@pytest.fixture
 def dummy_pipeline_env(dummy_expval_backend):
     """PipelineEnv with dummy expval backend (for pipeline tests)."""
     return PipelineEnv(backend=dummy_expval_backend)
@@ -208,8 +233,11 @@ def make_sampling_env(make_dummy_simulator):
     """PipelineEnv on a DummySimulator of ``shots``, seeded when ``seed`` is given."""
 
     def _make(shots, seed=None, **env_kw):
-        rng = None if seed is None else np.random.default_rng(seed)
-        return PipelineEnv(backend=make_dummy_simulator(shots), rng=rng, **env_kw)
+        return PipelineEnv(
+            backend=make_dummy_simulator(shots),
+            rng=np.random.default_rng(seed),
+            **env_kw,
+        )
 
     return _make
 

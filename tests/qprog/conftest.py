@@ -14,9 +14,7 @@ from divi.qprog.optimizers import (
     ScipyMethod,
     ScipyOptimizer,
 )
-from divi.reporting._session import ProgressSession
 from tests._helpers import H2_ATOM, run_mean_field
-from tests.qprog._helpers import RecordingProgressSession
 
 _OPTIMIZER_FACTORIES = [
     ("monte-carlo", lambda: MonteCarloOptimizer(population_size=5, n_best_sets=2)),
@@ -32,21 +30,6 @@ _CHECKPOINTING_OPTIMIZERS = [
     for variant in _OPTIMIZER_FACTORIES
     if variant[0] in {"monte-carlo", "cmaes", "de"}
 ]
-
-
-@pytest.fixture
-def recording_direct_sessions(monkeypatch):
-    """Route direct ownership through real sessions exposed to the test."""
-    sessions: list[RecordingProgressSession] = []
-
-    def make_direct(state, **kwargs):
-        del kwargs
-        session = RecordingProgressSession(state)
-        sessions.append(session)
-        return session
-
-    monkeypatch.setattr(ProgressSession, "direct", staticmethod(make_direct))
-    return sessions
 
 
 def _fixture_kwargs(variants):

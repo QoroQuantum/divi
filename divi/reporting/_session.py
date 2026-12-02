@@ -2,19 +2,34 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Operation-scoped direct and queued progress delivery."""
+"""Run scopes and their direct and queued progress delivery."""
 
 import logging
 import os
+from collections.abc import Callable, Generator, Hashable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import wraps
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from time import monotonic
 from types import TracebackType
-from typing import Self
+from typing import Any, Concatenate, ParamSpec, Protocol, Self, TypeVar
 
 from rich.console import Console
 
-from ._events import ProgressEvent
+from divi.backends import JobStatus, QoroJobError
+from divi.backends._cancellation import _funnel_sigint_to
+from divi.exceptions import ExecutionCancelledError
+
+from ._events import (
+    ProgressEmitter,
+    ProgressEvent,
+    ProgressScope,
+    TerminalStatus,
+    discard_progress_event,
+)
 from ._logging import diagnose_reporting_failure, log_progress_state
 from ._rich import (
     CloseViewFn,
@@ -30,7 +45,17 @@ _LISTENER_JOIN_TIMEOUT = 5.0
 _PROGRESS_DISABLE_ENV = "DIVI_DISABLE_PROGRESS"
 _PROGRESS_DISABLE_TRUTHY = frozenset({"1", "true", "yes", "on"})
 
+DEFAULT_FINISHED_DETAIL = "Finished successfully!"
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_S = TypeVar("_S", bound="_HasProgressKey")
+
 logger = logging.getLogger("divi")
+
+
+def _close_no_view() -> None:
+    """Close function of a session that logs instead of rendering a view."""
 
 
 def _environment_disables_progress() -> bool:
@@ -46,7 +71,7 @@ class ProgressSession:
         self,
         state: ProgressState,
         render: RenderFn,
-        close_view: CloseViewFn | None,
+        close_view: CloseViewFn,
         *,
         console: Console,
         event_queue: Queue[ProgressEvent] | None = None,
@@ -81,7 +106,7 @@ class ProgressSession:
         if console_supports_live_rendering(resolved_console):
             render, close_view = make_standalone_view(resolved_console)
         else:
-            render, close_view = log_progress_state, None
+            render, close_view = log_progress_state, _close_no_view
         return cls(
             state,
             render,
@@ -107,7 +132,7 @@ class ProgressSession:
                 resolved_console, is_jupyter=render_in_jupyter
             )
         else:
-            render, close_view = log_progress_state, None
+            render, close_view = log_progress_state, _close_no_view
 
         event_queue: Queue[ProgressEvent] = Queue()
         done_event = Event()
@@ -143,7 +168,7 @@ class ProgressSession:
         return False
 
     def emit(self, event: ProgressEvent) -> None:
-        """Deliver one event unless the operation has already closed."""
+        """Deliver one event unless the session has already closed."""
         with self._lifecycle_lock:
             if not self._accepting:
                 return
@@ -162,11 +187,10 @@ class ProgressSession:
 
             self._shutdown_listener()
 
-            if self._close_view is not None:
-                try:
-                    self._close_view()
-                except Exception as exc:
-                    self._record_failure(exc)
+            try:
+                self._close_view()
+            except Exception as exc:
+                self._record_failure(exc)
             self._closed = True
 
     def _shutdown_listener(self) -> None:
@@ -235,4 +259,150 @@ class ProgressSession:
         diagnose_reporting_failure(exc, include_traceback=include_traceback)
 
 
-__all__ = ["ProgressSession"]
+class _HasProgressKey(Protocol):
+    _progress_key: Hashable
+
+
+@dataclass(frozen=True)
+class RunScope:
+    """What the running public call shares with everything beneath it."""
+
+    cancellation_event: Event
+    emit: ProgressEmitter
+
+
+_CURRENT_RUN_SCOPE: ContextVar[RunScope] = ContextVar("divi_run_scope")
+
+
+def get_current_run_scope() -> RunScope | None:
+    """Return the run scope bound to this thread, or ``None`` outside one.
+
+    A thread that runs no public call, such as a batch coordinator's flush
+    thread, has none.
+    """
+    return _CURRENT_RUN_SCOPE.get(None)
+
+
+@contextmanager
+def bind_run_scope(scope: RunScope) -> Generator[RunScope]:
+    """Make ``scope`` the current one for the block."""
+    token = _CURRENT_RUN_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _CURRENT_RUN_SCOPE.reset(token)
+
+
+def _map_exception_to_terminal_progress(
+    exc: BaseException,
+) -> tuple[TerminalStatus, JobStatus | None, str]:
+    """Map an execution exception to its terminal status, job status and detail."""
+    if isinstance(exc, ExecutionCancelledError):
+        return TerminalStatus.CANCELLED, None, str(exc)
+
+    detail = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, QoroJobError):
+        job_status = JobStatus.coerce(exc.status)
+        terminal_status = (
+            TerminalStatus.CANCELLED
+            if job_status is JobStatus.CANCELLED
+            else TerminalStatus.FAILED
+        )
+        return terminal_status, job_status, detail
+
+    if not isinstance(exc, Exception):
+        return TerminalStatus.ABORTED, None, detail
+    return TerminalStatus.FAILED, None, detail
+
+
+@contextmanager
+def open_run_scope(
+    key: Hashable,
+    label: str,
+    total: int | None,
+    finished: str = DEFAULT_FINISHED_DETAIL,
+) -> Generator[None]:
+    """Run one public call of the program ``key`` in its own scope.
+
+    Inside another scope, such as one an ensemble bound, this does nothing: the
+    enclosing scope's event and progress are shared. An outermost scope gets a
+    fresh event that Ctrl+C sets and a direct progress session, which closes the
+    row with ``finished`` on success unless the body already did.
+    """
+    if get_current_run_scope() is not None:
+        yield
+        return
+
+    event = Event()
+    with _funnel_sigint_to(event):
+        if _environment_disables_progress():
+            with bind_run_scope(RunScope(event, discard_progress_event)):
+                yield
+            return
+
+        with (
+            ProgressSession.direct(ProgressState()) as session,
+            bind_run_scope(RunScope(event, session.emit)),
+        ):
+            session.emit(
+                ProgressEvent.register(key, ProgressScope.PROGRAM, label, total)
+            )
+            terminal_status, job_status, detail = (
+                TerminalStatus.SUCCESS,
+                None,
+                finished,
+            )
+            try:
+                yield
+            except BaseException as exc:
+                terminal_status, job_status, detail = (
+                    _map_exception_to_terminal_progress(exc)
+                )
+                raise
+            finally:
+                if session.state.get(key).terminal_status is None:
+                    session.emit(
+                        ProgressEvent.finish(
+                            key, terminal_status, job_status=job_status, detail=detail
+                        )
+                    )
+
+
+def run_in_scope(
+    label: str,
+    total: int | None | Callable[[Any, Mapping[str, Any]], int | None] = None,
+    finished: str = DEFAULT_FINISHED_DETAIL,
+) -> Callable[[Callable[Concatenate[_S, _P], _R]], Callable[Concatenate[_S, _P], _R]]:
+    """Decorate a program's public method to run in its own scope.
+
+    ``total`` may be a callable of ``(self, kwargs)``, where ``kwargs`` are the
+    call's keyword arguments.
+    """
+
+    def decorate(
+        method: Callable[Concatenate[_S, _P], _R],
+    ) -> Callable[Concatenate[_S, _P], _R]:
+        @wraps(method)
+        def wrapped(self: _S, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+            with open_run_scope(
+                self._progress_key,
+                label,
+                total(self, kwargs) if callable(total) else total,
+                finished,
+            ):
+                return method(self, *args, **kwargs)
+
+        return wrapped
+
+    return decorate
+
+
+__all__ = [
+    "DEFAULT_FINISHED_DETAIL",
+    "ProgressSession",
+    "RunScope",
+    "bind_run_scope",
+    "get_current_run_scope",
+    "open_run_scope",
+    "run_in_scope",
+]

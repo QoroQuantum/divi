@@ -32,7 +32,8 @@ from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
 from divi.qprog.checkpointing.write import write_program_completion
-from divi.reporting._events import ProgressEvent, TerminalStatus
+from divi.reporting._events import ProgressEvent
+from divi.reporting._session import run_in_scope
 
 from ._qaoa import QAOA
 
@@ -382,6 +383,10 @@ class IterativeQAOA(QAOA):
             / f"{DEPTH_SUBDIR_PREFIX}{depth:02d}",
         )
 
+    @run_in_scope(
+        "Iterative QAOA",
+        total=lambda program, kwargs: program._expected_total_iterations,
+    )
     def run(
         self,
         initial_params=None,
@@ -416,40 +421,13 @@ class IterativeQAOA(QAOA):
         Returns:
             IterativeQAOA: Returns ``self`` for method chaining.
         """
-        with self._ensure_progress_session(
-            label="Iterative QAOA",
-            total=self._expected_total_iterations,
-        ):
-            result = self._run_depths(
-                initial_params=initial_params,
-                perform_final_computation=perform_final_computation,
-                checkpoint_config=checkpoint_config,
-                **kwargs,
-            )
-            self._progress_emitter(
-                ProgressEvent.finish(
-                    self._progress_key,
-                    TerminalStatus.SUCCESS,
-                    detail="Finished successfully!",
-                )
-            )
-            return result
-
-    def _run_depths(
-        self,
-        initial_params=None,
-        perform_final_computation=True,
-        checkpoint_config=None,
-        **kwargs,
-    ):
-        """The body of :meth:`run`, inside its progress session."""
         if initial_params is not None:
             warn(
                 "IterativeQAOA ignores `initial_params` — each depth computes its "
                 "own warm-start via interpolation of the previous depth's best "
                 "parameters. Use QAOA directly if you want to seed the first run.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
 
         if checkpoint_config is not None:

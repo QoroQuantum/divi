@@ -32,7 +32,7 @@ from divi.qprog import QuantumProgram
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.initial_states import InitialState, ZerosState
 from divi.qprog.mixins import ObservableMeasuringMixin
-from divi.reporting._events import ProgressEvent, TerminalStatus
+from divi.reporting._session import run_in_scope
 
 
 class _TimeEvolutionCheckpoint(ProgramCheckpoint):
@@ -179,17 +179,6 @@ class _EvolutionProgram(ObservableMeasuringMixin, QuantumProgram):
             return [float(v) for v in raw]
         (single,) = raw
         return float(single)
-
-    def _emit_finished(self) -> None:
-        """Advance the progress bar and mark the run successful."""
-        self._progress_emitter(ProgressEvent.advance(self._progress_key))
-        self._progress_emitter(
-            ProgressEvent.finish(
-                self._progress_key,
-                TerminalStatus.SUCCESS,
-                detail="Finished successfully!",
-            )
-        )
 
     def _normalise_observable(self, observable):
         """Convert observables to ``SparsePauliOp`` on the cost-circuit wires."""
@@ -380,21 +369,18 @@ class TimeEvolution(_EvolutionProgram):
             result, self._build_initial_state_circuit()
         )
 
+    @run_in_scope("Time evolution", total=1)
     def run(self, **kwargs) -> Self:
         """Execute time evolution.
 
         Returns:
             TimeEvolution: Returns ``self`` for method chaining.
         """
-        with self._ensure_progress_session(label="Time evolution", total=1):
-            self._reject_unclaimed_run_kwargs(kwargs)
-            result = self.evaluate(
-                self._evolution_params(), self._evolution_preprocessor()
-            )
-            (raw,) = result.values()
-            self._results["evolved_state_measurement"] = self._convert_measurement(raw)
-            self._emit_finished()
-            return self
+        self._reject_unclaimed_run_kwargs(kwargs)
+        result = self.evaluate(self._evolution_params(), self._evolution_preprocessor())
+        (raw,) = result.values()
+        self._results["evolved_state_measurement"] = self._convert_measurement(raw)
+        return self
 
 
 class _IncrementalTrajectory(_EvolutionProgram):
@@ -451,26 +437,25 @@ class _IncrementalTrajectory(_EvolutionProgram):
         submitted separately."""
         return self._build_evolution_meta_circuit(result, QuantumCircuit(self.n_qubits))
 
+    @run_in_scope("Time evolution", total=1)
     def run(self, **kwargs) -> Self:
         """Evolve through every entry of ``steps`` in one incremental submission.
 
         Returns:
             _IncrementalTrajectory: Returns ``self`` for method chaining.
         """
-        with self._ensure_progress_session(label="Time evolution", total=1):
-            self._reject_unclaimed_run_kwargs(kwargs)
-            steps = sorted(self._steps)
-            env = self._build_pipeline_env(param_sets=np.empty((1, 0)))
-            pipeline = self._build_preprocessor_pipeline(self._evolution_preprocessor())
-            per_step = pipeline.run_incremental(
-                self._initial_spec(), env, self._build_initial_state_circuit(), steps
-            )
-            self._record_execution(env)
-            by_step = dict(zip(steps, per_step, strict=True))
-            values = []
-            for k in self._steps:
-                (raw,) = by_step[k].values()
-                values.append(self._convert_measurement(raw))
-            self._results["evolved_state_measurement"] = values
-            self._emit_finished()
-            return self
+        self._reject_unclaimed_run_kwargs(kwargs)
+        steps = sorted(self._steps)
+        env = self._build_pipeline_env(param_sets=np.empty((1, 0)))
+        pipeline = self._build_preprocessor_pipeline(self._evolution_preprocessor())
+        per_step = pipeline.run_incremental(
+            self._initial_spec(), env, self._build_initial_state_circuit(), steps
+        )
+        self._record_execution(env)
+        by_step = dict(zip(steps, per_step, strict=True))
+        values = []
+        for k in self._steps:
+            (raw,) = by_step[k].values()
+            values.append(self._convert_measurement(raw))
+        self._results["evolved_state_measurement"] = values
+        return self

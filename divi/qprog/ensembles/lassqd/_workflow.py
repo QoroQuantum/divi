@@ -1026,7 +1026,7 @@ ProgramEnsemble.workflow_state` holds it.
                     states,
                     self._sqd.lambda_penalty,
                     labels=(
-                        None
+                        {}
                         if self._excited.final_subspace is None
                         else self._excited.final_subspace.labels
                     ),
@@ -1036,10 +1036,7 @@ ProgramEnsemble.workflow_state` holds it.
         self._emit_workflow_stage("Re-optimising orbitals")
         orbital_started = time.perf_counter()
         solution, relaxed_states = self._orbital_update._solve(orbital_round)
-        if (
-            isinstance(self._orbital_update, StateAveragedOrbitalUpdate)
-            and self._excited.final_subspace is not None
-        ):
+        if isinstance(self._orbital_update, StateAveragedOrbitalUpdate):
             solution, relaxed_states = self._excited.follow_swapped_states(
                 self._orbital_update,
                 orbital_round,
@@ -1069,7 +1066,7 @@ ProgramEnsemble.workflow_state` holds it.
                 self._sqd.fragment_hops,
             )
             electronic_states = self._excited.record_interaction(
-                interaction, kept, incomplete
+                interaction, states, kept, incomplete
             )
         elif states is not None:
             electronic_states = self._excited.record_round(

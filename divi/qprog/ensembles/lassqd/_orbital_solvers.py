@@ -20,6 +20,8 @@ from pyscf.scf import hf_symm
 from pyscf.soscf import ciah
 from scipy.optimize import minimize
 
+from divi.reporting._events import discard_progress_event
+
 from ._integrals import (
     AOIntegrals,
     _energy_fock_and_potentials,
@@ -220,7 +222,7 @@ def optimize_orbitals(
     *,
     gradient_tol: float,
     max_iterations: int | None = None,
-    report: Callable[[str], None] | None = None,
+    report: Callable[[str], None] = discard_progress_event,
 ) -> OrbitalSolution:
     """Optimise molecular orbitals against the current active-space RDMs.
 
@@ -295,12 +297,11 @@ def optimize_orbitals(
         def on_iteration(intermediate_result) -> None:
             nonlocal n_iterations
             n_iterations += 1
-            if report is not None:
-                report(
-                    f"Orbital solve: iteration {n_iterations}, energy "
-                    f"{intermediate_result.fun:.8f} Ha, |g| "
-                    f"{latest_gradient_norm:.2e}, {time.monotonic() - started:.0f} s"
-                )
+            report(
+                f"Orbital solve: iteration {n_iterations}, energy "
+                f"{intermediate_result.fun:.8f} Ha, |g| "
+                f"{latest_gradient_norm:.2e}, {time.monotonic() - started:.0f} s"
+            )
 
         # The first pass runs even within tolerance, as solve_orbitals_ciah's
         # first step does.
@@ -516,7 +517,7 @@ def solve_orbitals_ciah(
     *,
     gradient_tol: float,
     max_iterations: int,
-    report: Callable[[str], None] | None = None,
+    report: Callable[[str], None] = discard_progress_event,
 ) -> OrbitalSolution:
     """Optimise the orbitals with pyscf's second-order CIAH solver.
 
@@ -575,11 +576,10 @@ def solve_orbitals_ciah(
             if not rose and (energy < best_energy or converged):
                 best_energy, best_gradient = energy, gradient
                 best_mo_coeff = mo_coeff @ rotation
-            if report is not None:
-                report(
-                    f"Orbital solve: iteration {n_iterations}, energy {energy:.8f} "
-                    f"Ha, |g| {gradient_norm:.2e}, {time.monotonic() - started:.0f} s"
-                )
+            report(
+                f"Orbital solve: iteration {n_iterations}, energy {energy:.8f} "
+                f"Ha, |g| {gradient_norm:.2e}, {time.monotonic() - started:.0f} s"
+            )
             if rose:
                 stop_reason = "energy rose"
                 break
@@ -757,7 +757,7 @@ def solve_state_averaged_orbitals(
     *,
     gradient_tol: float,
     max_iterations: int,
-    report: Callable[[str], None] | None = None,
+    report: Callable[[str], None] = discard_progress_event,
 ) -> tuple[OrbitalSolution, tuple[ElectronicState, ...]]:
     """State-averaged CASSCF over one fragment, its CI confined to an SQD
     subspace.
@@ -822,12 +822,11 @@ def solve_state_averaged_orbitals(
         if envs.get("rota") is not None:
             return
         macro_iterations = envs["imacro"]
-        if report is not None:
-            report(
-                f"State-averaged orbital solve: iteration {macro_iterations}, "
-                f"energy {envs['e_tot']:.8f} Ha, |g| {2 * envs['norm_gorb']:.2e}, "
-                f"{time.monotonic() - started:.0f} s"
-            )
+        report(
+            f"State-averaged orbital solve: iteration {macro_iterations}, "
+            f"energy {envs['e_tot']:.8f} Ha, |g| {2 * envs['norm_gorb']:.2e}, "
+            f"{time.monotonic() - started:.0f} s"
+        )
 
     casscf.callback = progress
     casscf.kernel(mo_coeff)

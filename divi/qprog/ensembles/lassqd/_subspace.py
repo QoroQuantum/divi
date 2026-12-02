@@ -131,19 +131,19 @@ def _subspace_casci(
     )
 
 
-def subspace_states_at(
+def solve_subspace_states_at(
     ao: AOIntegrals, subspace: _SampledSubspace, n_core: int
 ) -> tuple[ElectronicState, ...]:
     """Each requested state with the subspace re-diagonalised at fixed
-    orbitals, in root order; see :func:`_subspace_roots`.
+    orbitals, in root order; see :func:`iterate_subspace_roots`.
 
     ``subspace.mo_coeff``'s active block must be the basis its strings refer
     to. Energies are the unpenalised ``<H>``.
     """
-    return tuple(state for state, _ in _subspace_roots(ao, subspace, n_core))
+    return tuple(state for state, _ in iterate_subspace_roots(ao, subspace, n_core))
 
 
-def _subspace_roots(
+def iterate_subspace_roots(
     ao: AOIntegrals, subspace: _SampledSubspace, n_core: int
 ) -> Iterator[tuple[ElectronicState, np.ndarray]]:
     """Each requested state of ``subspace`` at its orbitals, with its CI vector,
@@ -172,9 +172,7 @@ def _subspace_roots(
             spin_square, _ = solver.spin_square(civec, n_active, nelec)
             if not resolves_spin(multiplicity, spin_square):
                 continue
-            _, label = (subspace.labels or {}).get(
-                (multiplicity, index), (multiplicity, index)
-            )
+            label = subspace.labels.get((multiplicity, index), index)
             state = ElectronicState(
                 multiplicity, label, float(energy), float(spin_square)
             )
@@ -192,7 +190,7 @@ def solve_subspace_wavefunctions(
     core_orbitals = subspace.mo_coeff[:, :n_core]
     active_orbitals = subspace.mo_coeff[:, n_core : n_core + n_active]
     wavefunctions = []
-    for state, amplitudes in _subspace_roots(ao, subspace, n_core):
+    for state, amplitudes in iterate_subspace_roots(ao, subspace, n_core):
         rdm1, rdm2, _, _ = compute_spatial_rdms(
             strings_alpha, strings_beta, amplitudes, n_active
         )
@@ -232,7 +230,7 @@ def compute_subspace_nevpt2(
             "Raise mol.max_memory."
         )
     corrections = []
-    for state, amplitudes in _subspace_roots(ao, subspace, n_core):
+    for state, amplitudes in iterate_subspace_roots(ao, subspace, n_core):
         casci = _subspace_casci(ao, subspace, n_core)
         casci.verbose = 0
         casci.mo_coeff = subspace.mo_coeff
@@ -248,12 +246,12 @@ def track_states(
     previous: _SampledSubspace,
     current: _SampledSubspace,
     n_core: int,
-) -> dict[tuple[int, int], tuple[int, int]]:
-    """Each of ``current``'s roots' label, ``(multiplicity, root index)`` to
-    ``(multiplicity, index)``: that of the previous state of its multiplicity
+) -> dict[tuple[int, int], int]:
+    """Each of ``current``'s roots' label index, ``(multiplicity, root index)``
+    to index: that of the previous state of its multiplicity
     whose CI vector it overlaps most, or else the lowest unused index."""
     labels = {}
-    for multiplicity, before, now, overlaps in _root_overlaps(
+    for multiplicity, before, now, overlaps in compute_root_overlaps(
         ao, previous, current, n_core
     ):
         matched: dict[int, int] = {}
@@ -267,13 +265,12 @@ def track_states(
         )
         for i, state in enumerate(now):
             labels[(multiplicity, state.index)] = (
-                multiplicity,
-                matched[i] if i in matched else next(free),
+                matched[i] if i in matched else next(free)
             )
     return labels
 
 
-def _root_overlaps(
+def compute_root_overlaps(
     ao: AOIntegrals,
     previous: _SampledSubspace,
     current: _SampledSubspace,
@@ -325,8 +322,10 @@ def _root_overlaps(
         ]
         return vector
 
-    previous_roots = list(_subspace_roots(ao, previous, n_core))
-    current_roots = list(_subspace_roots(ao, replace(current, labels=None), n_core))
+    previous_roots = list(iterate_subspace_roots(ao, previous, n_core))
+    current_roots = list(
+        iterate_subspace_roots(ao, replace(current, labels={}), n_core)
+    )
     for multiplicity in sorted({state.multiplicity for state, _ in current_roots}):
         now = [root for root in current_roots if root[0].multiplicity == multiplicity]
         before = [

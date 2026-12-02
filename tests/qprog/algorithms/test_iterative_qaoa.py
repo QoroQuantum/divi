@@ -31,7 +31,7 @@ from divi.qprog.problems import (
     MaxCutProblem,
 )
 from divi.reporting._events import EventKind, ProgressEvent, TerminalStatus
-from tests._helpers import exact_match
+from tests._helpers import bind_test_run_scope, exact_match
 from tests.qprog._helpers import restore_iteration_checkpoint
 from tests.qprog._program_contracts import verify_load_state_rejects_missing_state_key
 from tests.qprog.problems._helpers import QUBO_MATRIX, QUBO_SOLUTION, make_bull_graph
@@ -279,7 +279,7 @@ class TestIterativeQAOA:
         session = mocker.MagicMock()
         session.__enter__.return_value = session
         direct = mocker.patch(
-            "divi.qprog.quantum_program.ProgressSession.direct",
+            "divi.reporting._session.ProgressSession.direct",
             return_value=session,
         )
 
@@ -664,7 +664,7 @@ class TestIterativeQAOA:
             optimizer=ScipyOptimizer(ScipyMethod.COBYLA),
         )
         emitted = []
-        with iterative._bind_progress_emitter(emitted.append):
+        with bind_test_run_scope(emitted.append):
             iterative.run()
 
         assert [
@@ -708,7 +708,9 @@ class TestIterativeQAOA:
         ):
             iterative.run(dry_run=True)
 
-    def test_progress_row_finishes_once_after_all_depths(self, default_test_simulator):
+    def test_progress_row_finishes_once_after_all_depths(
+        self, default_test_simulator, recording_direct_sessions
+    ):
         """Depths do not finish the row; the whole run does, once."""
         iterative = IterativeQAOA(
             MaxCutProblem(make_bull_graph()),
@@ -718,14 +720,12 @@ class TestIterativeQAOA:
             backend=default_test_simulator,
             optimizer=ScipyOptimizer(ScipyMethod.COBYLA),
         )
-        emitted = []
 
-        with iterative._bind_progress_emitter(emitted.append):
-            iterative.run(perform_final_computation=False)
+        iterative.run(perform_final_computation=False)
 
         assert [
             event.terminal_status
-            for event in emitted
+            for event in recording_direct_sessions[0].emitted
             if event.kind is EventKind.FINISH
             and event.progress_key == iterative._progress_key
         ] == [TerminalStatus.SUCCESS]

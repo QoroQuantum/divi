@@ -25,6 +25,7 @@ from divi.qprog.initial_states import InitialState, ZerosState
 from divi.qprog.mixins import LayeredAnsatzMixin, SolutionSamplingMixin
 from divi.qprog.problems import HamiltonianProblem, MolecularProblem
 from divi.reporting._events import ProgressEvent
+from divi.reporting._session import run_in_scope
 
 from ._ansatze import (
     Ansatz,
@@ -167,35 +168,29 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             self.initial_state.build(list(range(self.n_qubits))),
         )
 
+    @run_in_scope("VQE solution sampling")
     def sample_solution(
         self,
         params: npt.NDArray[np.float64] | None = None,
         **kwargs,
     ) -> Self:
         """Extract the eigenstate corresponding to the lowest energy found."""
-        with self._ensure_progress_session(label="VQE solution sampling", total=None):
-            self._progress_emitter(
-                ProgressEvent.show(
-                    self._progress_key, "🏁 Computing Final Eigenstate 🏁"
-                )
-            )
+        self._progress_emitter(
+            ProgressEvent.show(self._progress_key, "🏁 Computing Final Eigenstate 🏁")
+        )
 
-            super().sample_solution(self._resolve_sample_params(params), **kwargs)
+        super().sample_solution(self._resolve_sample_params(params), **kwargs)
 
-            best_measurement_probs = next(iter(self._results["best_probs"].values()))
-            eigenstate_bitstring = max(
-                best_measurement_probs, key=best_measurement_probs.__getitem__
-            )
-            self._results["eigenstate"] = np.fromiter(
-                eigenstate_bitstring, dtype=np.int32
-            )
+        best_measurement_probs = next(iter(self._results["best_probs"].values()))
+        eigenstate_bitstring = max(
+            best_measurement_probs, key=best_measurement_probs.__getitem__
+        )
+        self._results["eigenstate"] = np.fromiter(eigenstate_bitstring, dtype=np.int32)
 
-            self._progress_emitter(
-                ProgressEvent.show(
-                    self._progress_key, "🏁 Computed Final Eigenstate! 🏁"
-                )
-            )
-            return self
+        self._progress_emitter(
+            ProgressEvent.show(self._progress_key, "🏁 Computed Final Eigenstate! 🏁")
+        )
+        return self
 
     def measure_rdms(self, params: npt.NDArray[np.float64] | None = None) -> SpinRDMs:
         """Measure the spin-resolved 1- and 2-RDMs of the prepared state.

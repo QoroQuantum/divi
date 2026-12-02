@@ -29,7 +29,7 @@ from divi.qprog.algorithms._time_evolution import (
 )
 from divi.qprog.initial_states import InitialState
 
-from ._base import ProgramEnsemble, ReportingLevel, _child_seed
+from ._base import ProgramEnsemble, ReportingLevel, _derive_child_seed
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ def _count_steps(time_points: Sequence[float], dt: float) -> list[int]:
 
 def _time_point_seed(seed: int | None, time: float) -> int | None:
     """Child seed of ``seed`` keyed by ``time``; ``None`` stays unseeded."""
-    return _child_seed(seed, int(np.float64(time).view(np.uint64)))
+    return _derive_child_seed(seed, int(np.float64(time).view(np.uint64)))
 
 
 class TimeEvolutionTrajectory(ProgramEnsemble):

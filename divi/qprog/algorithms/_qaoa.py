@@ -42,6 +42,7 @@ from divi.qprog.initial_states import InitialState
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.problems import QAOAProblem
 from divi.reporting._events import ProgressEvent
+from divi.reporting._session import run_in_scope
 
 logger = logging.getLogger(__name__)
 
@@ -396,28 +397,28 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             ham_id=0,
         )
 
+    @run_in_scope("QAOA solution sampling")
     def sample_solution(
         self,
         params: npt.NDArray[np.float64] | None = None,
         **kwargs,
     ) -> Self:
         """Run measurement circuits with the given parameters and decode the solution."""
-        with self._ensure_progress_session(label="QAOA solution sampling", total=None):
-            self._progress_emitter(
-                ProgressEvent.show(self._progress_key, "🏁 Computing Final Solution 🏁")
-            )
+        self._progress_emitter(
+            ProgressEvent.show(self._progress_key, "🏁 Computing Final Solution 🏁")
+        )
 
-            super().sample_solution(self._resolve_sample_params(params), **kwargs)
+        super().sample_solution(self._resolve_sample_params(params), **kwargs)
 
-            best_probs = next(iter(self._results["best_probs"].values()))
-            best_bitstring = max(best_probs, key=best_probs.__getitem__)
-            self._results["solution_bitstring"] = best_bitstring
-            self._results["decoded_solution"] = self._decode_solution_fn(best_bitstring)
+        best_probs = next(iter(self._results["best_probs"].values()))
+        best_bitstring = max(best_probs, key=best_probs.__getitem__)
+        self._results["solution_bitstring"] = best_bitstring
+        self._results["decoded_solution"] = self._decode_solution_fn(best_bitstring)
 
-            self._progress_emitter(
-                ProgressEvent.show(self._progress_key, "🏁 Computed Final Solution! 🏁")
-            )
-            return self
+        self._progress_emitter(
+            ProgressEvent.show(self._progress_key, "🏁 Computed Final Solution! 🏁")
+        )
+        return self
 
     def get_top_solutions(
         self,

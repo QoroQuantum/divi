@@ -26,7 +26,7 @@ from rich.console import Console
 from divi.backends._base import AsyncJobBackend, ExecutionResult
 from divi.backends._cancellation import (
     _cancel_job_on_abort,
-    _sigint_to_event,
+    _funnel_sigint_to,
     raise_if_cancelled,
 )
 from divi.backends._config import (
@@ -1201,13 +1201,16 @@ class QoroService(AsyncJobBackend):
         verbose: bool = True,
         progress_callback: Callable[[int, str], None] | None = None,
         cancellation_event: Event | None = None,
+        *,
+        cancel_on_abort: bool = True,
     ) -> JobStatus:
         """Inspect a Qoro job once, or wait and raise on terminal failure.
 
-        Waiting callers without a ``cancellation_event`` get a SIGINT funnel,
-        and the remote job is cancelled if the wait ends for any reason except
-        the job itself finishing. Wrappers that pass their own event retain
-        cleanup ownership.
+        Waiting callers without a ``cancellation_event`` get a SIGINT funnel:
+        the first Ctrl+C ends the wait with
+        :class:`~divi.exceptions.ExecutionCancelledError`. With
+        ``cancel_on_abort`` the remote job is also cancelled if the wait ends
+        for any reason except the job itself finishing.
 
         Args:
             execution_result: An ExecutionResult instance with a job_id to check.
@@ -1224,6 +1227,10 @@ class QoroService(AsyncJobBackend):
                 reports ``COMPLETED``, completion takes precedence; otherwise
                 cancellation takes precedence as soon as the request returns.
                 Worst-case cancellation latency is bounded by the request timeout.
+            cancel_on_abort: When ``True``, cancel the remote job if the wait
+                ends without the job reaching a terminal status, whether the
+                caller supplied ``cancellation_event`` or not. Pass ``False``
+                when the caller cancels the job itself.
 
         Returns:
             The current status for a one-shot poll, or ``COMPLETED`` when waiting.
@@ -1272,7 +1279,8 @@ class QoroService(AsyncJobBackend):
         try:
             with ExitStack() as stack:
                 if owns_event:
-                    stack.enter_context(_sigint_to_event(event))
+                    stack.enter_context(_funnel_sigint_to(event))
+                if cancel_on_abort:
                     stack.enter_context(_cancel_job_on_abort(self, execution_result))
                 terminal_errors = {
                     JobStatus.FAILED: JobFailedError,
@@ -1357,6 +1365,8 @@ class QoroService(AsyncJobBackend):
             ~divi.backends.JobCancelledError: If the job was cancelled on the
                 server.
             ~divi.backends.JobTimedOutError: If server-side execution timed out.
+            ~divi.exceptions.ExecutionCancelledError: If Ctrl+C interrupts the
+                wait.
             requests.exceptions.HTTPError: For definite client-side rejections
                 and failures before a recoverable job ID exists.
 
@@ -1423,11 +1433,10 @@ class QoroService(AsyncJobBackend):
                 ) from exc
 
         try:
-            # Passing an event leaves the job running if the wait is interrupted.
             self.poll_job_status(
                 ExecutionResult(job_id=job_id),
                 loop_until_complete=True,
-                cancellation_event=Event(),
+                cancel_on_abort=False,
             )
         except MaxRetriesReachedError as exc:
             raise CharacterizationSubmitError(

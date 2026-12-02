@@ -2,9 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Behavioural contracts for direct and queued progress sessions."""
+"""Behavioural contracts for direct and queued progress sessions and the run
+scopes that open them."""
 
+import contextlib
 import logging
+import signal
 from collections.abc import Callable
 from io import StringIO
 from queue import Queue
@@ -13,6 +16,7 @@ from threading import Event, Thread
 import pytest
 from rich.console import Console
 
+from divi.exceptions import ExecutionCancelledError
 from divi.reporting import _session as session_module
 from divi.reporting._events import (
     EventKind,
@@ -25,10 +29,18 @@ from divi.reporting._logging import (
     log_progress_event,
     log_progress_state,
 )
-from divi.reporting._session import ProgressSession
+from divi.reporting._session import (
+    ProgressSession,
+    get_current_run_scope,
+    open_run_scope,
+    run_in_scope,
+)
 from divi.reporting._state import ProgressState
+from tests._helpers import bind_test_run_scope, press_ctrl_c
 
 SessionFactory = Callable[[], ProgressSession]
+
+KEY = "program-key"
 
 
 def non_interactive_console() -> Console:
@@ -147,6 +159,22 @@ class DrainCompletionEvent:
         return self._event.is_set()
 
 
+class _Program:
+    _progress_key = KEY
+
+    @run_in_scope(
+        "Run",
+        total=lambda self, kwargs: kwargs["iterations"],
+        finished="All done.",
+    )
+    def run(self, *, iterations):
+        return get_current_run_scope()
+
+
+def _collect_finish_events(session):
+    return [event for event in session.emitted if event.kind is EventKind.FINISH]
+
+
 class BlockingAdvanceQueue(Queue[ProgressEvent]):
     """Queue that pauses one advance before it becomes visible to consumers."""
 
@@ -258,7 +286,7 @@ def test_close_can_retry_after_interrupted_listener_shutdown(monkeypatch):
     assert view_closed == [True]
 
 
-def test_non_interactive_sessions_select_logging_renderer_without_closer(
+def test_non_interactive_sessions_select_logging_renderer_and_no_view(
     monkeypatch, mocker
 ):
     render = mocker.stub(name="render")
@@ -277,8 +305,6 @@ def test_non_interactive_sessions_select_logging_renderer_without_closer(
 
     assert direct._render is render
     assert queued._render is render
-    assert direct._close_view is None
-    assert queued._close_view is None
     make_standalone.assert_not_called()
     make_ensemble.assert_not_called()
 
@@ -552,3 +578,134 @@ def test_logging_helpers_do_not_change_divi_handlers(monkeypatch):
     log_progress_state(state, affected)
 
     assert divi_logger.handlers == [application_handler]
+
+
+def test_an_outermost_run_scope_logs_its_row_and_unbinds_on_exit(caplog):
+    with caplog.at_level(logging.INFO, logger="divi"):
+        with open_run_scope(KEY, "Optimising", 3):
+            assert get_current_run_scope() is not None
+
+    assert get_current_run_scope() is None
+    assert [record.getMessage() for record in caplog.records] == [
+        "Optimising: 0/3",
+        "Optimising: 3/3 • Success! ✅  (Finished successfully!)",
+    ]
+
+
+def test_a_bound_run_scope_is_restored_when_its_block_raises():
+    with pytest.raises(RuntimeError, match="block failed"):
+        with bind_test_run_scope([].append):
+            raise RuntimeError("block failed")
+
+    assert get_current_run_scope() is None
+
+
+@pytest.mark.parametrize("enter", ["open", "decorated"])
+def test_a_run_scope_inside_a_bound_one_shares_it_and_emits_nothing(enter):
+    events = []
+
+    with bind_test_run_scope(events.append) as bound:
+        if enter == "open":
+            with open_run_scope(KEY, "Optimising", 3):
+                assert get_current_run_scope() is bound
+        else:
+            assert _Program().run(iterations=3) is bound
+
+    assert events == []
+
+
+def test_ctrl_c_cancels_the_running_scope_and_not_the_next(sigint_handler):
+    with open_run_scope(KEY, "outer", None):
+        outer = get_current_run_scope()
+        handler = signal.getsignal(signal.SIGINT)
+        with open_run_scope(KEY, "nested", None):
+            assert get_current_run_scope() is outer
+        assert signal.getsignal(signal.SIGINT) is handler
+        press_ctrl_c()
+
+    assert outer.cancellation_event.is_set()
+    assert get_current_run_scope() is None
+    assert signal.getsignal(signal.SIGINT) is sigint_handler
+
+    with open_run_scope(KEY, "next", None):
+        assert not get_current_run_scope().cancellation_event.is_set()
+
+
+def test_the_environment_switch_suppresses_run_scope_progress(caplog, monkeypatch):
+    monkeypatch.setenv("DIVI_DISABLE_PROGRESS", "1")
+
+    with caplog.at_level(logging.INFO, logger="divi"):
+        with open_run_scope(KEY, "Optimising", 3):
+            get_current_run_scope().emit(ProgressEvent.advance(KEY, amount=1))
+
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ("exception", "status", "detail"),
+    [
+        pytest.param(None, TerminalStatus.SUCCESS, "Done.", id="success"),
+        pytest.param(
+            RuntimeError("operation failed"),
+            TerminalStatus.FAILED,
+            "RuntimeError: operation failed",
+            id="failure",
+        ),
+        pytest.param(
+            ExecutionCancelledError("cancelled while polling"),
+            TerminalStatus.CANCELLED,
+            "cancelled while polling",
+            id="cancelled",
+        ),
+        pytest.param(
+            KeyboardInterrupt(),
+            TerminalStatus.ABORTED,
+            "KeyboardInterrupt: ",
+            id="interrupt",
+        ),
+    ],
+)
+def test_a_run_scope_adds_exactly_one_terminal_and_reraises(
+    exception, status, detail, recording_direct_sessions
+):
+    expected = (
+        contextlib.nullcontext()
+        if exception is None
+        else pytest.raises(type(exception))
+    )
+    with expected:
+        with open_run_scope(KEY, "Optimising", 3, finished="Done."):
+            if exception is not None:
+                raise exception
+
+    session = recording_direct_sessions[0]
+    assert _collect_finish_events(session) == [
+        ProgressEvent.finish(KEY, status, detail=detail)
+    ]
+    assert session.state.get(KEY).terminal_status is status
+
+
+def test_a_run_scope_keeps_an_explicit_terminal_event(recording_direct_sessions):
+    explicit = ProgressEvent.finish(
+        KEY, TerminalStatus.CANCELLED, detail="producer cancelled"
+    )
+
+    with open_run_scope(KEY, "Optimising", 3):
+        get_current_run_scope().emit(explicit)
+
+    session = recording_direct_sessions[0]
+    assert _collect_finish_events(session) == [explicit]
+    assert session.state.get(KEY).detail == "producer cancelled"
+
+
+def test_run_in_scope_resolves_total_and_finished_detail(recording_direct_sessions):
+    _Program().run(iterations=7)
+
+    session = recording_direct_sessions[0]
+    register = next(
+        event for event in session.emitted if event.kind is EventKind.REGISTER
+    )
+    assert (register.label, register.total) == ("Run", 7)
+    assert _collect_finish_events(session) == [
+        ProgressEvent.finish(KEY, TerminalStatus.SUCCESS, detail="All done.")
+    ]

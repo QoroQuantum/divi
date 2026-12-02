@@ -18,7 +18,7 @@ from divi.qprog.optimizers import Optimizer
 from divi.qprog.problems import QAOAProblem
 
 from ._aggregation import AggregationStrategy, BeamSearchStrategy
-from ._base import ProgramEnsemble, ReportingLevel, _child_seed
+from ._base import ProgramEnsemble, ReportingLevel, _derive_child_seed
 
 
 class PartitioningProgramEnsemble(ProgramEnsemble):
@@ -98,7 +98,7 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
         for slot, (prog_id, sub_problem) in enumerate(sub_problems.items()):
             program = self._constructor(
                 problem=sub_problem,
-                seed=_child_seed(self._seed, slot),
+                seed=_derive_child_seed(self._seed, slot),
                 optimizer=self._optimizer_template.copy(),
                 early_stopping=copy.deepcopy(self._early_stopping_template),
             )

@@ -39,6 +39,7 @@ import numpy.typing as npt
 from divi.backends import CircuitRunner
 from divi.pipeline import CircuitPreprocessor, sample_preprocessor
 from divi.qprog.checkpointing.write import write_program_completion
+from divi.reporting._session import run_in_scope
 
 if TYPE_CHECKING:
     # Type-check the mixin as if mixed into its host, so ``super()`` calls and the
@@ -405,6 +406,7 @@ class SolutionSamplingMixin(_SamplingMixinBase):
             for bitstring, prob in ranked
         ]
 
+    @run_in_scope("Solution sampling")
     def sample_solution(
         self,
         params: npt.NDArray[np.float64] | None = None,

@@ -27,7 +27,6 @@ plane scans.
 """
 
 from collections.abc import Callable, Hashable, Sequence
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial, wraps
 from typing import (
@@ -46,7 +45,8 @@ import numpy.typing as npt
 from sklearn.decomposition import PCA
 
 from divi.circuits._conversions import _real_float_array
-from divi.reporting._events import ProgressEmitter, ProgressEvent, TerminalStatus
+from divi.reporting._events import ProgressEmitter, ProgressEvent
+from divi.reporting._session import run_in_scope
 
 from ._gradients import GradientMethod, _compute_finite_difference_gradients
 from ._neb import (
@@ -87,7 +87,9 @@ class _SupportsVizScan(Protocol):
     n_layers: int
     _best_params: npt.NDArray[np.float64]
     _progress_key: Hashable
-    _progress_emitter: ProgressEmitter
+
+    @property
+    def _progress_emitter(self) -> ProgressEmitter: ...
 
     @property
     def n_params_per_layer(self) -> int: ...
@@ -114,10 +116,6 @@ class _SupportsVizScan(Protocol):
         self, param_sets: npt.NDArray[np.float64], **kwargs
     ) -> dict[int, float]: ...
 
-    def _ensure_progress_session(
-        self, label: str, total: int | None
-    ) -> AbstractContextManager[None]: ...
-
 
 def _with_viz_progress(
     label: str,
@@ -125,28 +123,21 @@ def _with_viz_progress(
     [Callable[Concatenate[_SupportsVizScan, _P], _R]],
     Callable[Concatenate[_SupportsVizScan, _P], _R],
 ]:
-    """Run one visualisation operation within one program progress scope."""
+    """Run one visualisation in the program's run scope."""
 
     def decorate(
-        operation: Callable[Concatenate[_SupportsVizScan, _P], _R],
+        visualise: Callable[Concatenate[_SupportsVizScan, _P], _R],
     ) -> Callable[Concatenate[_SupportsVizScan, _P], _R]:
-        @wraps(operation)
+        scoped = run_in_scope(
+            f"divi.viz {label}", finished=f"divi.viz {label}: finished."
+        )(visualise)
+
+        @wraps(visualise)
         def wrapped(
             program: _SupportsVizScan, *args: _P.args, **kwargs: _P.kwargs
         ) -> _R:
             _require_supported_program(program)
-            with program._ensure_progress_session(
-                label=f"divi.viz {label}", total=None
-            ):
-                result = operation(program, *args, **kwargs)
-                program._progress_emitter(
-                    ProgressEvent.finish(
-                        program._progress_key,
-                        TerminalStatus.SUCCESS,
-                        detail=f"divi.viz {label}: finished.",
-                    )
-                )
-                return result
+            return scoped(program, *args, **kwargs)
 
         return wrapped
 
@@ -191,6 +182,7 @@ def _require_supported_program(program: _SupportsVizScan) -> None:
         "n_params_per_layer",
         "_best_params",
         "_progress_key",
+        "_progress_emitter",
         "_supports_fixed_param_scans",
     )
     required_methods = (
@@ -198,8 +190,6 @@ def _require_supported_program(program: _SupportsVizScan) -> None:
         "_evaluate_cost_param_sets",
         "_evaluate_gradients",
         "_evaluate_hessian",
-        "_ensure_progress_session",
-        "_progress_emitter",
     )
     if not all(hasattr(program, attr) for attr in required_attrs) or not all(
         callable(getattr(program, name, None)) for name in required_methods
@@ -377,25 +367,20 @@ def _normalize_pca_offset(
     return (float(array[0]), float(array[1]))
 
 
-def _pca_scan_endpoints(
+def _resolve_pca_axis(
     scores: npt.NDArray[np.float64],
-    i0: int,
-    i1: int,
-    offset: tuple[float, float],
-) -> tuple[tuple[float, float], tuple[float, float]]:
-    """Axis limits in PCA score space (orqviz ``PCAobject._get_endpoints_from_pca``)."""
-    c0 = scores[:, i0]
-    c1 = scores[:, i1]
-    lo0, hi0 = float(np.min(c0)), float(np.max(c0))
-    lo1, hi1 = float(np.min(c1)), float(np.max(c1))
-    eps = 1e-12
-    if hi0 - lo0 < eps:
-        lo0, hi0 = lo0 - 1.0, hi0 + 1.0
-    if hi1 - lo1 < eps:
-        lo1, hi1 = lo1 - 1.0, hi1 + 1.0
-    end_x = (lo0 + offset[0], hi0 + offset[1])
-    end_y = (lo1 + offset[0], hi1 + offset[1])
-    return end_x, end_y
+    pad: tuple[float, float],
+    span: tuple[float, float] | None,
+) -> tuple[float, float]:
+    """Limits of one PCA score axis (orqviz ``PCAobject._get_endpoints_from_pca``):
+    ``span`` if given, else the extent of ``scores``, widened by one either way
+    when flat, plus ``pad`` on the low and high ends."""
+    if span is not None:
+        return float(span[0]), float(span[1])
+    low, high = float(np.min(scores)), float(np.max(scores))
+    if high - low < 1e-12:
+        low, high = low - 1.0, high + 1.0
+    return low + pad[0], high + pad[1]
 
 
 def _param_sets_from_pca_grid(
@@ -629,9 +614,9 @@ def scan_pca(
     When using ``program.viz.scan_pca()``, samples are collected automatically
     if omitted.
 
-    When ``span_x`` and ``span_y`` are both omitted, axis limits match orqviz
+    An axis without a span gets the limits of orqviz
     ``PCAobject._get_endpoints_from_pca``: min/max of the projected ``samples``
-    on each selected component, plus ``offset`` applied to the low and high ends.
+    on its component, plus ``offset`` applied to the low and high ends.
 
     Args:
         program: Variational program to scan.
@@ -647,9 +632,9 @@ def scan_pca(
             ``(0, 1)``). ``n_components`` is set to ``max(components_ids) + 1``.
         offset: Extra padding on score-axis limits when using automatic spans.
             A scalar ``a`` becomes ``(-|a|, |a|)`` on each end (orqviz rule).
-        span_x: If given together with ``span_y``, fixed PC0 score range
-            (bypasses automatic endpoints).
-        span_y: Fixed PC1 score range; must be set if ``span_x`` is set.
+        span_x: Fixed score range of the first scan axis, in place of its
+            automatic endpoints.
+        span_y: Fixed score range of the second scan axis, likewise.
 
     Returns:
         PCAScanResult: Grid in PCA score coordinates, loss values, full
@@ -659,8 +644,8 @@ def scan_pca(
     Raises:
         TypeError: If ``program`` is not a supported variational program.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
-        ValueError: If shapes, ranks, ``grid_shape``, or span arguments are
-            invalid, or ``samples`` or ``center`` has a non-zero imaginary part.
+        ValueError: If shapes, ranks or ``grid_shape`` are invalid, or
+            ``samples`` or ``center`` has a non-zero imaginary part.
     """
     n_x, n_y = grid_shape
     if n_x < 2 or n_y < 2:
@@ -708,16 +693,9 @@ def scan_pca(
     centered_scores_i0 = scores[:, i0] - shift_on_i0
     centered_scores_i1 = scores[:, i1] - shift_on_i1
 
-    if span_x is not None or span_y is not None:
-        if span_x is None or span_y is None:
-            raise ValueError("span_x and span_y must both be set or both omitted.")
-        end_x = (float(span_x[0]), float(span_x[1]))
-        end_y = (float(span_y[0]), float(span_y[1]))
-    else:
-        centered_scores = np.column_stack((centered_scores_i0, centered_scores_i1))
-        end_x, end_y = _pca_scan_endpoints(
-            centered_scores, 0, 1, _normalize_pca_offset(offset)
-        )
+    pad = _normalize_pca_offset(offset)
+    end_x = _resolve_pca_axis(centered_scores_i0, pad, span_x)
+    end_y = _resolve_pca_axis(centered_scores_i1, pad, span_y)
 
     x_offsets = np.linspace(end_x[0], end_x[1], n_x, dtype=np.float64)
     y_offsets = np.linspace(end_y[0], end_y[1], n_y, dtype=np.float64)

@@ -405,7 +405,7 @@ class StateAveragedOrbitalUpdate(OrbitalUpdate):
             round_.n_core,
             round_.specs[0],
             subspace.strings,
-            _by_root(self._weights_for(subspace.states), subspace.labels or {}),
+            rekey_weights_by_root(self._weights_for(subspace.states), subspace.labels),
             subspace.lambda_penalty,
             gradient_tol=round_.gradient_tol,
             max_iterations=self.max_iterations,
@@ -413,9 +413,9 @@ class StateAveragedOrbitalUpdate(OrbitalUpdate):
         )
 
 
-def _by_root(
+def rekey_weights_by_root(
     weights: Mapping[tuple[int, int], float],
-    labels: Mapping[tuple[int, int], tuple[int, int]],
+    labels: Mapping[tuple[int, int], int],
 ) -> dict[tuple[int, int], float]:
     """``weights``, keyed by tracked label, rekeyed by root: each tracked root
     takes its state's weight, and the rest pair with the unused labels in
@@ -424,7 +424,7 @@ def _by_root(
     for multiplicity in {multiplicity for multiplicity, _ in weights}:
         indices = sorted(index for m, index in weights if m == multiplicity)
         label_of = {
-            root: label for (m, root), (_, label) in labels.items() if m == multiplicity
+            root: label for (m, root), label in labels.items() if m == multiplicity
         }
         label_of.update(
             zip(

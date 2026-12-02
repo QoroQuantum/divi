@@ -10,7 +10,7 @@ from pyscf.fci import cistring
 
 from divi.qprog.ensembles.lassqd._integrals import AOIntegrals
 from divi.qprog.ensembles.lassqd._state import _SampledSubspace
-from divi.qprog.ensembles.lassqd._subspace import _root_overlaps, track_states
+from divi.qprog.ensembles.lassqd._subspace import compute_root_overlaps, track_states
 from tests.qprog.ensembles.lassqd._helpers import h4_chain_mean_field  # noqa: F401
 
 
@@ -20,7 +20,7 @@ def _h4_full_subspace(mo_coeff, labels=None):
         format(string, "04b")[::-1] for string in cistring.make_strings(range(4), 2)
     )
     return _SampledSubspace(
-        mo_coeff, (strings, strings), {1: 2, 3: 1}, 1.0, labels=labels
+        mo_coeff, (strings, strings), {1: 2, 3: 1}, 1.0, labels=labels or {}
     )
 
 
@@ -34,11 +34,11 @@ def test_tracking_keeps_each_state_its_previous_label(h4_chain_mean_field, rotat
     passes those labels on, however the active orbitals were reordered or
     rephased in between."""
     mo_coeff = np.asarray(h4_chain_mean_field.mo_coeff)
-    swapped = {(1, 0): (1, 1), (1, 1): (1, 0), (3, 0): (3, 0)}
+    swapped = {(1, 0): 1, (1, 1): 0, (3, 0): 0}
 
     labels = track_states(
         AOIntegrals.of(h4_chain_mean_field.mol),
-        _h4_full_subspace(mo_coeff, swapped),
+        _h4_full_subspace(mo_coeff, labels=swapped),
         _h4_full_subspace(mo_coeff @ rotation),
         0,
     )
@@ -53,7 +53,7 @@ def test_carried_ci_vectors_overlap_their_own_states_fully(h4_chain_mean_field):
     mo_coeff = np.asarray(h4_chain_mean_field.mo_coeff)
     rotation = np.eye(4)[[2, 0, 3, 1]] * np.array([1.0, -1.0, -1.0, 1.0])
 
-    for _, _, now, overlaps in _root_overlaps(
+    for _, _, now, overlaps in compute_root_overlaps(
         AOIntegrals.of(h4_chain_mean_field.mol),
         _h4_full_subspace(mo_coeff),
         _h4_full_subspace(mo_coeff @ rotation),

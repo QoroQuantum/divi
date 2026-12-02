@@ -7,7 +7,7 @@ import hashlib
 import logging
 from abc import abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from functools import cache, cached_property, wraps
+from functools import cache, cached_property
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Self, TypeAlias
 from warnings import warn
@@ -58,10 +58,8 @@ from divi.qprog.optimizers import (
 )
 from divi.qprog.optimizers._base import _CHECKPOINTABLE_OPTIMIZERS
 from divi.qprog.quantum_program import QuantumProgram
-from divi.reporting._events import (
-    ProgressEvent,
-    TerminalStatus,
-)
+from divi.reporting._events import ProgressEvent, discard_progress_event
+from divi.reporting._session import get_current_run_scope, run_in_scope
 from divi.viz import ProgramViz
 
 logger = logging.getLogger(__name__)
@@ -87,17 +85,12 @@ def _warn_unconverged(result, quantity: str) -> None:
         )
 
 
-def _with_optimisation_progress(run_method):
-    """Bind one direct session around an otherwise unbound VQA run."""
-
-    @wraps(run_method)
-    def wrapped(self, *args, **kwargs):
-        max_iterations = kwargs.get("max_iterations", self.max_iterations)
-        total = max(0, max_iterations - self.current_iteration)
-        with self._ensure_progress_session(label="Optimising", total=total):
-            return run_method(self, *args, **kwargs)
-
-    return wrapped
+def _count_remaining_iterations(
+    program: "VariationalQuantumAlgorithm", kwargs: Mapping[str, Any]
+) -> int:
+    """Iterations a ``run`` call with ``kwargs`` has left to spend."""
+    max_iterations = kwargs.get("max_iterations", program.max_iterations)
+    return max(0, max_iterations - program.current_iteration)
 
 
 def _warn_non_finite_iterations(
@@ -144,7 +137,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         _grouping_strategy: Strategy for grouping quantum operations.
         _qem_protocol: Quantum error mitigation protocol.
-        _cancellation_event: Event for graceful termination.
         _cost_circuit: Lazily-built cost MetaCircuit for this program (or ``None``).
     """
 
@@ -968,7 +960,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         n_params = self._routine_parameter_count(preprocessor) or self.n_params
         return self._build_pipeline_env(
             rng=rng,
-            progress_emitter=None,
+            progress_emitter=discard_progress_event,
             param_sets=np.zeros((n_rows, n_params)),
         )
 
@@ -1371,7 +1363,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             )
         return params_arr
 
-    @_with_optimisation_progress
+    @run_in_scope("Optimising", total=_count_remaining_iterations)
     def run(
         self,
         initial_params: npt.NDArray[np.float64] | None = None,
@@ -1444,14 +1436,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self._optimize(initial_params, checkpoint_config)
         self._finalize(perform_final_computation)
         write_program_completion(self, checkpoint_config.checkpoint_dir)
-
-        self._progress_emitter(
-            ProgressEvent.finish(
-                self._progress_key,
-                TerminalStatus.SUCCESS,
-                detail="Finished successfully!",
-            )
-        )
 
         return self
 
@@ -1667,8 +1651,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 self.save_state(checkpoint_config)
                 last_checkpointed_iteration = self.current_iteration
 
-            if self._cancellation_event and self._cancellation_event.is_set():
-                raise ExecutionCancelledError("Cancellation requested by batch.")
+            scope = get_current_run_scope()
+            if scope is not None and scope.cancellation_event.is_set():
+                raise ExecutionCancelledError("Cancellation requested.")
 
             # --- Early stopping ---
             if self._early_stopping is not None:
@@ -1729,61 +1714,49 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             self.total_backend_jobs,
         )
         try:
-            with self._install_cancellation_handler():
-                try:
-                    self.optimize_result = self.optimizer.optimize(**optimize_kwargs)
-                except StopIteration:
-                    reason = self._stop_reason.value if self._stop_reason else "Stopped"
-                    self.optimize_result = OptimizeResult(
-                        x=np.atleast_2d(self._best_params),
-                        fun=np.atleast_1d(self._best_loss),
-                        nit=self.current_iteration,
-                        success=False,
-                        message=f"Early stopping: {reason}",
-                    )
-                except ExecutionCancelledError as exc:
-                    # ``KeyboardInterrupt`` is deliberately NOT caught here:
-                    # the second Ctrl+C re-raises ``KeyboardInterrupt`` from
-                    # the signal handler as the documented hard-abort path,
-                    # and intercepting it would defeat that.
-                    message = "Cancelled by user"
-                    self.optimize_result = OptimizeResult(
-                        x=np.atleast_2d(self._best_params),
-                        fun=np.atleast_1d(self._best_loss),
-                        nit=self.current_iteration,
-                        success=False,
-                        message=message,
-                    )
-                    # The pipeline already best-effort-cancelled the in-flight
-                    # job when it raised; no redundant call needed here.
-                    self._progress_emitter(
-                        ProgressEvent.finish(
-                            self._progress_key,
-                            TerminalStatus.CANCELLED,
-                            detail=message,
-                        )
-                    )
-                    raise ExecutionCancelledError(message) from exc
-                else:
-                    # Keep an optimizer's own verdict; default only where it reports none.
-                    self.optimize_result.setdefault("success", True)
-                    self.optimize_result.setdefault(
-                        "message", "Optimisation converged."
-                    )
+            try:
+                self.optimize_result = self.optimizer.optimize(**optimize_kwargs)
+            except StopIteration:
+                reason = self._stop_reason.value if self._stop_reason else "Stopped"
+                self.optimize_result = OptimizeResult(
+                    x=np.atleast_2d(self._best_params),
+                    fun=np.atleast_1d(self._best_loss),
+                    nit=self.current_iteration,
+                    success=False,
+                    message=f"Early stopping: {reason}",
+                )
+            except ExecutionCancelledError as exc:
+                # ``KeyboardInterrupt`` is deliberately NOT caught here:
+                # the second Ctrl+C re-raises ``KeyboardInterrupt`` from
+                # the signal handler as the documented hard-abort path,
+                # and intercepting it would defeat that.
+                message = "Cancelled by user"
+                self.optimize_result = OptimizeResult(
+                    x=np.atleast_2d(self._best_params),
+                    fun=np.atleast_1d(self._best_loss),
+                    nit=self.current_iteration,
+                    success=False,
+                    message=message,
+                )
+                raise ExecutionCancelledError(message) from exc
+            else:
+                # Keep an optimizer's own verdict; default only where it reports none.
+                self.optimize_result.setdefault("success", True)
+                self.optimize_result.setdefault("message", "Optimisation converged.")
 
-                    # Set _best_params from final result (source of truth); a
-                    # non-finite loss never wins (falls back to the
-                    # iteration-tracked best when every final loss is non-finite).
-                    x = np.atleast_2d(self.optimize_result.x)
-                    best_idx = argmin_finite(self.optimize_result.fun)
-                    if best_idx is not None:
-                        self._best_params = x[best_idx].copy()
-                        self._best_loss = float(
-                            np.asarray(self.optimize_result.fun).ravel()[best_idx]
-                        )
-                    self._final_params = np.atleast_1d(
-                        np.asarray(self.optimize_result.x).squeeze()
+                # Set _best_params from final result (source of truth); a
+                # non-finite loss never wins (falls back to the
+                # iteration-tracked best when every final loss is non-finite).
+                x = np.atleast_2d(self.optimize_result.x)
+                best_idx = argmin_finite(self.optimize_result.fun)
+                if best_idx is not None:
+                    self._best_params = x[best_idx].copy()
+                    self._best_loss = float(
+                        np.asarray(self.optimize_result.fun).ravel()[best_idx]
                     )
+                self._final_params = np.atleast_1d(
+                    np.asarray(self.optimize_result.x).squeeze()
+                )
         except Exception:
             try:
                 checkpoint_last_iteration()

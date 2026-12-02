@@ -313,6 +313,7 @@ class TestQoroJobStatusAPI:
                 make_execution_result("job_1"),
                 loop_until_complete=True,
                 cancellation_event=event,
+                cancel_on_abort=False,
             )
 
         mock_request.assert_not_called()
@@ -335,12 +336,27 @@ class TestQoroJobStatusAPI:
         cancel_spy.assert_called_once_with(result)
 
     @pytest.mark.parametrize(
-        ("cancellation_event", "cancels"),
-        [(None, True), (Event(), False)],
-        ids=["no-caller-event", "caller-owns-cleanup"],
+        ("cancellation_event", "cancel_on_abort", "cancels"),
+        [
+            (None, True, True),
+            (Event(), True, True),
+            (None, False, False),
+            (Event(), False, False),
+        ],
+        ids=[
+            "own-event-cancels",
+            "caller-event-cancels",
+            "own-event-caller-cleans-up",
+            "caller-event-caller-cleans-up",
+        ],
     )
-    def test_a_failed_wait_cancels_the_job_only_without_a_caller_event(
-        self, mocker, qoro_service_factory, cancellation_event, cancels
+    def test_a_failed_wait_cancels_the_job_only_when_asked_to(
+        self,
+        mocker,
+        qoro_service_factory,
+        cancellation_event,
+        cancel_on_abort,
+        cancels,
     ):
         service = qoro_service_factory()
         mocker.patch.object(service, "_make_request", side_effect=RuntimeError("down"))
@@ -351,9 +367,28 @@ class TestQoroJobStatusAPI:
                 make_execution_result(),
                 loop_until_complete=True,
                 cancellation_event=cancellation_event,
+                cancel_on_abort=cancel_on_abort,
             )
 
         assert cancel_spy.called is cancels
+
+    def test_ctrl_c_ends_the_wait_without_cancelling_when_the_caller_cleans_up(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory(max_retries=10, polling_interval=0.01)
+        cancel_spy = mocker.patch.object(service, "cancel_job")
+
+        def press_ctrl_c(*args, **kwargs):
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return make_mock_status_response(mocker, JobStatus.RUNNING)
+
+        mocker.patch.object(service, "_make_request", side_effect=press_ctrl_c)
+
+        with pytest.raises(ExecutionCancelledError):
+            service.poll_job_status(
+                make_execution_result(), loop_until_complete=True, cancel_on_abort=False
+            )
+        cancel_spy.assert_not_called()
 
     def test_the_cancellation_event_interrupts_the_sleep(
         self, mocker, qoro_service_factory

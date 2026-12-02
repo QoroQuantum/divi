@@ -106,7 +106,7 @@ class TestDirectAPI:
         session.__enter__.return_value = session
         session.emit.side_effect = emitted.append
         direct = mocker.patch(
-            "divi.qprog.quantum_program.ProgressSession.direct",
+            "divi.reporting._session.ProgressSession.direct",
             return_value=session,
         )
 
@@ -124,7 +124,7 @@ class TestDirectAPI:
         session = mocker.MagicMock()
         session.__enter__.return_value = session
         direct = mocker.patch(
-            "divi.qprog.quantum_program.ProgressSession.direct",
+            "divi.reporting._session.ProgressSession.direct",
             return_value=session,
         )
 
@@ -707,6 +707,7 @@ _VIZ_ATTRS = (
     "n_params_per_layer",
     "_best_params",
     "_progress_key",
+    "_progress_emitter",
     "_supports_fixed_param_scans",
 )
 _VIZ_METHODS = (
@@ -714,8 +715,6 @@ _VIZ_METHODS = (
     "_evaluate_cost_param_sets",
     "_evaluate_gradients",
     "_evaluate_hessian",
-    "_ensure_progress_session",
-    "_progress_emitter",
 )
 _PCA_SAMPLES = np.array([[-0.4, -0.2], [-0.2, 0.3], [0.2, -0.1], [0.4, 0.5]])
 
@@ -1031,6 +1030,26 @@ def test_scan_pca_auto_span_pads_projected_extent(
     ):
         assert offsets[0] == pytest.approx(scores.min() + pad[0])
         assert offsets[-1] == pytest.approx(scores.max() + pad[1])
+
+
+@pytest.mark.parametrize(
+    ("span_kwarg", "fixed_offsets", "automatic_offsets"),
+    [("span_x", "x_offsets", "y_offsets"), ("span_y", "y_offsets", "x_offsets")],
+    ids=["span_x", "span_y"],
+)
+def test_scan_pca_one_span_leaves_the_other_axis_automatic(
+    vqe_program, span_kwarg, fixed_offsets, automatic_offsets
+):
+    options = dict(samples=_PCA_SAMPLES, grid_shape=(3, 3))
+    unspanned = scan_pca(vqe_program, **options)
+
+    result = scan_pca(vqe_program, **options, **{span_kwarg: (-2.0, 3.0)})
+
+    fixed = getattr(result, fixed_offsets)
+    assert (fixed[0], fixed[-1]) == (-2.0, 3.0)
+    np.testing.assert_allclose(
+        getattr(result, automatic_offsets), getattr(unspanned, automatic_offsets)
+    )
 
 
 @pytest.mark.parametrize("offset", [[1.0, 2.0, 3.0], np.zeros((2, 2)), []])

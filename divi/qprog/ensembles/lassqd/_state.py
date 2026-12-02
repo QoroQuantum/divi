@@ -12,6 +12,8 @@ import numpy as np
 from pydantic import field_validator
 from pydantic.dataclasses import dataclass as config_dataclass
 
+from divi.reporting._events import discard_progress_event
+
 from ._types import exact_ints
 
 if TYPE_CHECKING:
@@ -419,8 +421,8 @@ class _SampledSubspace:
     strings: tuple[Sequence[str], Sequence[str]]
     states: Mapping[int, int]
     lambda_penalty: float
-    # Each root's tracked label, (multiplicity, root index) -> (multiplicity, index).
-    labels: Mapping[tuple[int, int], tuple[int, int]] | None = None
+    # Each root's tracked label, (multiplicity, root index) -> index.
+    labels: Mapping[tuple[int, int], int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -434,7 +436,7 @@ class _OrbitalRound:
     rdm1_active: np.ndarray
     rdm2_active: np.ndarray
     gradient_tol: float
-    report: Callable[[str], None] | None = None
+    report: Callable[[str], None] = discard_progress_event
     subspace: _SampledSubspace | None = None
 
 

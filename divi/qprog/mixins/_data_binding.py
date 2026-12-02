@@ -45,6 +45,7 @@ from divi.pipeline.stages import (
 )
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog._program_checkpoint import require_state_keys
+from divi.reporting._events import discard_progress_event
 
 if TYPE_CHECKING:
     from qiskit import QuantumCircuit
@@ -504,7 +505,7 @@ class DataBindingMixin(_MixinBase):
             self._build_preprocessor_pipeline(self._build_prediction_preprocessor()),
             self._initial_spec(),
             param_sets=np.atleast_2d(param_sets),
-            progress_emitter=None,
+            progress_emitter=discard_progress_event,
         )
         indexed = {
             extract_param_set_idx(key): float(value[0]) for key, value in result.items()

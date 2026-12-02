@@ -336,7 +336,7 @@ class TestTimeEvolutionRun:
         session = mocker.MagicMock()
         session.__enter__.return_value = session
         direct = mocker.patch(
-            "divi.qprog.quantum_program.ProgressSession.direct",
+            "divi.reporting._session.ProgressSession.direct",
             return_value=session,
         )
 
@@ -348,26 +348,27 @@ class TestTimeEvolutionRun:
         assert session.__exit__.call_count == 1
         assert session.__exit__.call_args.args[0] is RuntimeError
 
-    def test_run_emits_typed_completion(self, two_qubit_hamiltonian, mocker):
+    def test_run_emits_typed_completion(
+        self, two_qubit_hamiltonian, mocker, recording_direct_sessions
+    ):
         te = TimeEvolution(
             hamiltonian=two_qubit_hamiltonian,
             backend=mocker.MagicMock(),
         )
         mocker.patch.object(te, "evaluate", return_value={0: {"0": 1.0}})
-        emitted = []
 
-        with te._bind_progress_emitter(emitted.append):
-            te.run()
+        te.run()
 
-        assert ProgressEvent.advance(te._progress_key) in emitted
+        session = recording_direct_sessions[0]
         assert (
             ProgressEvent.finish(
                 te._progress_key,
                 TerminalStatus.SUCCESS,
                 detail="Finished successfully!",
             )
-            in emitted
+            in session.emitted
         )
+        assert session.state.get(te._progress_key).completed == 1
 
     def test_run_probs_mode(self, two_qubit_hamiltonian, default_test_simulator):
         te = TimeEvolution(

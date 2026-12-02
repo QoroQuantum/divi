@@ -2,14 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import atexit
 import logging
 import os
 import shutil
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Container, Hashable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from numbers import Integral
@@ -61,7 +60,13 @@ from divi.reporting._events import (
     discard_progress_event,
 )
 from divi.reporting._rich import render_failure
-from divi.reporting._session import ProgressSession, _environment_disables_progress
+from divi.reporting._session import (
+    DEFAULT_FINISHED_DETAIL,
+    ProgressSession,
+    RunScope,
+    _environment_disables_progress,
+    bind_run_scope,
+)
 from divi.reporting._state import ProgressState
 
 _MAX_PANEL_PROGRAMS = 3
@@ -69,8 +74,23 @@ _MAX_PANEL_PROGRAMS = 3
 
 logger = logging.getLogger(__name__)
 
+# Non-blocking runs not yet joined, cancelled at exit.
+_UNJOINED_ENSEMBLES: "set[ProgramEnsemble]" = set()
 
-def _child_seed(seed: int | None, key: int) -> int | None:
+
+def _clean_up_unjoined_ensembles() -> None:
+    """Cancel every non-blocking run still unjoined at exit."""
+    for ensemble in list(_UNJOINED_ENSEMBLES):
+        ensemble._clean_up_unjoined_run()
+
+
+# A threading exit hook runs before the thread pools' own one, which would
+# otherwise wait for every queued program first.
+# pyrefly: ignore[missing-attribute]
+threading._register_atexit(_clean_up_unjoined_ensembles)
+
+
+def _derive_child_seed(seed: int | None, key: int) -> int | None:
     """63-bit seed for an ensemble's child ``key``, derived from the ensemble's
     ``seed`` so children draw independent streams; ``None`` stays unseeded."""
     if seed is None:
@@ -549,7 +569,6 @@ class ProgramEnsemble(ABC):
         self._restored_checkpoint_root: Path | None = None
 
         self._progress_session: ProgressSession | None = None
-        self._progress_bindings: ExitStack | None = None
         self._progress_emitter: ProgressEmitter = discard_progress_event
         self._preparation_registered = False
         self._workflow_registered = False
@@ -778,8 +797,8 @@ class ProgramEnsemble(ABC):
         """
         Reset the ensemble to its initial state.
 
-        Clears all programs, stops any running executors, closes the queued
-        progress session, and restores program emitters. This allows the
+        Clears all programs, cancels any running ones as a user cancel would,
+        and closes the queued progress session. This allows the
         ensemble to be reused for a new set of programs. Also clears
         :attr:`workflow_state`, :attr:`stop_reason` and
         :attr:`round_history`; the lifetime :attr:`total_circuit_count` and
@@ -789,15 +808,8 @@ class ProgramEnsemble(ABC):
             Any running programs will be forcefully stopped. Results from incomplete
             programs will be lost.
         """
-        if self._progress_bindings is not None:
-            for program in self._programs.values():
-                self._emit_progress_message(
-                    program._progress_key,
-                    final_status=TerminalStatus.CANCELLED,
-                    message="Reset by caller",
-                )
-            self._finish_workflow_progress(TerminalStatus.CANCELLED)
-
+        self._stop_remaining_programs()
+        self._finish_workflow_progress(TerminalStatus.CANCELLED, "reset")
         self._end_dispatch(cancel=True)
 
         self._programs.clear()
@@ -817,17 +829,10 @@ class ProgramEnsemble(ABC):
             program.backend = backend
         self._program_original_backend.clear()
 
-    def _release_programs(self) -> None:
-        """Restore each sub-program's backend and clear the ensemble's
-        cancellation event from it, so later direct calls are not cancelled."""
-        self._restore_program_backends()
-        for program in self._programs.values():
-            if program._cancellation_event is self._cancellation_event:
-                program._cancellation_event = None
-
     def _end_dispatch(self, *, cancel: bool) -> None:
-        """Stop the workers, then add their work to the totals and release the
-        programs. ``cancel`` signals running workers and drops queued ones."""
+        """Stop the workers, then add their work to the totals and restore the
+        programs' backends. ``cancel`` signals running workers and drops queued
+        ones."""
         if cancel:
             self._cancellation_event.set()
         try:
@@ -852,19 +857,18 @@ class ProgramEnsemble(ABC):
                 self._dispatch_count_baseline = {}
                 self.futures.clear()
                 self._future_to_program.clear()
-                self._release_programs()
+                self._restore_program_backends()
                 self._teardown_progress_session()
-        atexit.unregister(self._atexit_cleanup_hook)
+                _UNJOINED_ENSEMBLES.discard(self)
 
-    def _atexit_cleanup_hook(self):
-        # This hook is only registered for non-blocking runs.
-        if self._executor is not None:
-            warn(
-                "A non-blocking ProgramEnsemble run was not explicitly closed with "
-                "'join()'. The batch was cleaned up automatically on exit.",
-                UserWarning,
-            )
-            self.reset()
+    def _clean_up_unjoined_run(self) -> None:
+        """Warn about, and cancel, a non-blocking run never joined before exit."""
+        warn(
+            "A non-blocking ProgramEnsemble run was not explicitly closed with "
+            "'join()'. The batch was cleaned up automatically on exit.",
+            UserWarning,
+        )
+        self.reset()
 
     def _add_program_to_executor(
         self,
@@ -873,13 +877,14 @@ class ProgramEnsemble(ABC):
         task_fn: Callable[..., Any],
     ) -> Future:
         """
-        Add a quantum program to the thread pool executor for execution.
+        Submit a quantum program's task to the thread pool executor.
 
-        Sets up the program with cancellation support and progress tracking, then
-        submits it for execution in a separate thread.  The program is
-        automatically deregistered from the batch coordinator when it finishes.
+        The task runs in a scope sharing the ensemble's cancellation event
+        and progress emitter, and deregisters the program from the batch
+        coordinator when it finishes.
 
         Args:
+            executor: The pool the task runs on.
             program (QuantumProgram): The quantum program to execute.
             task_fn: The callable that consumes the program and produces the
                 per-program result. Provided by the caller (e.g. ``run()`` or
@@ -888,19 +893,19 @@ class ProgramEnsemble(ABC):
         Returns:
             Future: A Future object representing the program's execution.
         """
-        program._set_cancellation_event(self._cancellation_event)
-
         coordinator = self._coordinator
         program_key = program._progress_key
+        scope = RunScope(self._cancellation_event, self._progress_emitter)
 
-        def _coordinated_task(prog):
+        def _run_coordinated_task(prog):
             try:
-                return task_fn(prog)
+                with bind_run_scope(scope):
+                    return task_fn(prog)
             finally:
                 if coordinator is not None:
                     coordinator.deregister_program(program_key)
 
-        return executor.submit(_coordinated_task, program)
+        return executor.submit(_run_coordinated_task, program)
 
     def run_one_round(
         self,
@@ -1497,6 +1502,7 @@ class ProgramEnsemble(ABC):
         blocking: bool,
         batch_config: BatchConfig,
         backend: CircuitRunner | None = None,
+        sampling: bool = False,
     ):
         """Drive the ensemble lifecycle using ``task_fn`` per sub-program.
 
@@ -1549,7 +1555,7 @@ class ProgramEnsemble(ABC):
         # hold for survivors and they'd hang forever.  Tear everything
         # down on failure so the caller can retry cleanly.
         try:
-            self._start_progress_session(batching_enabled)
+            self._start_progress_session(batching_enabled, sampling=sampling)
             executor = ThreadPoolExecutor(max_workers=n_workers)
             self._executor = executor
             if batching_enabled:
@@ -1569,8 +1575,7 @@ class ProgramEnsemble(ABC):
             raise
 
         if not blocking:
-            # Arm safety net
-            atexit.register(self._atexit_cleanup_hook)
+            _UNJOINED_ENSEMBLES.add(self)
         else:
             self.join()
 
@@ -1604,6 +1609,7 @@ class ProgramEnsemble(ABC):
             blocking=blocking,
             batch_config=batch_config,
             backend=backend,
+            sampling=True,
         )
 
     def sample_solution(
@@ -1721,8 +1727,11 @@ class ProgramEnsemble(ABC):
                 selected_backend, self._coordinator, program_key
             )
 
-    def _start_progress_session(self, batching_enabled: bool) -> None:
-        """Create one dispatch session and bind all participating emitters."""
+    def _start_progress_session(
+        self, batching_enabled: bool, *, sampling: bool = False
+    ) -> None:
+        """Create one dispatch session and register its progress rows;
+        ``sampling`` marks the round's row as its sampling dispatch."""
         self._teardown_progress_session()
         self._preparation_registered = False
         self._workflow_registered = False
@@ -1743,13 +1752,8 @@ class ProgramEnsemble(ABC):
             self._progress_session = ProgressSession.queued(state)
             progress_emitter = self._progress_session.emit
 
-        bindings = ExitStack()
-        self._progress_bindings = bindings
         self._progress_emitter = progress_emitter
         try:
-            for program in self._programs.values():
-                bindings.enter_context(program._bind_progress_emitter(progress_emitter))
-
             if self._progress_session is None:
                 return
 
@@ -1760,8 +1764,9 @@ class ProgramEnsemble(ABC):
                     if max_rounds is not None
                     else f"Round {round_number}"
                 )
+                phase = "sampling " if sampling else ""
                 self._workflow_message = (
-                    f"{round_label} — {len(self._programs)} programs"
+                    f"{round_label} — {phase}{len(self._programs)} program(s)"
                 )
                 workflow_key = ("workflow", id(self))
                 progress_emitter(
@@ -1813,15 +1818,12 @@ class ProgramEnsemble(ABC):
             raise
 
     def _teardown_progress_session(self) -> None:
-        """Drain/close the session, then restore every bound program emitter."""
+        """Drain and close the session, then silence the ensemble's emitter."""
         session = self._progress_session
-        bindings, self._progress_bindings = self._progress_bindings, None
         try:
             if session is not None:
                 session.close()
         finally:
-            if bindings is not None:
-                bindings.close()
             self._progress_emitter = discard_progress_event
 
     def _emit_progress_message(
@@ -1854,8 +1856,11 @@ class ProgramEnsemble(ABC):
             return
         self._progress_emitter(ProgressEvent.show(("workflow", id(self)), message))
 
-    def _finish_workflow_progress(self, final_status: TerminalStatus) -> None:
-        """Finish the registered standing rows for this workflow round."""
+    def _finish_workflow_progress(
+        self, final_status: TerminalStatus, reason: str | None = None
+    ) -> None:
+        """Finish the registered standing rows for this workflow round,
+        appending ``reason`` to the round's detail."""
         if self._preparation_registered:
             self._progress_emitter(
                 ProgressEvent.finish(
@@ -1865,42 +1870,41 @@ class ProgramEnsemble(ABC):
             )
             self._preparation_registered = False
         if self._workflow_registered:
+            detail = self._workflow_message
+            if reason is not None:
+                detail = f"{detail}; {reason}"
             self._progress_emitter(
                 ProgressEvent.finish(
                     ("workflow", id(self)),
                     final_status,
-                    detail=self._workflow_message,
+                    detail=detail,
                 )
             )
             self._workflow_registered = False
 
-    def _stop_remaining_programs(
-        self,
-        *,
-        pending_status: TerminalStatus,
-        pending_message: str,
-        running_status: TerminalStatus,
-        running_message: str,
-        failed_status: TerminalStatus = TerminalStatus.FAILED,
-        failed_message: str = "Job failed",
-    ) -> None:
-        """Signal all remaining programs to stop and wait for them to finish.
+    def _stop_remaining_programs(self, failure: Exception | None = None) -> None:
+        """Stop every unfinished program, wait for the running ones, and render
+        a panel for each failed program.
 
-        Shared mechanical core used by both the cancellation path
-        (``KeyboardInterrupt``) and the failure path (program exception).
+        The batch coordinator is cancelled first: that unblocks programs waiting
+        on its barrier and cancels the real backend jobs. Programs that did not
+        start are dropped; running ones see the cancellation event, or the
+        coordinator's ``ExecutionCancelledError``, and exit.
 
-        Args:
-            pending_status: Progress bar ``final_status`` for futures that
-                were successfully cancelled before they started.
-            pending_message: Progress bar ``message`` for those futures.
-            running_status: Progress bar ``final_status`` for futures that
-                were already running and had to be waited on.
-            running_message: Progress bar ``message`` for those futures.
-            failed_status: Progress bar ``final_status`` for futures that
-                already finished with an exception (e.g. batch coordinator
-                failed all waiting programs).
-            failed_message: Progress bar ``message`` for those futures.
+        A user cancel, which :meth:`reset` is too, marks the programs
+        ``CANCELLED``. A ``failure``, the exception :meth:`join` re-raises,
+        marks unstarted ones ``CANCELLED`` and running ones ``ABORTED``.
         """
+        pending_status = TerminalStatus.CANCELLED
+        if failure is None:
+            pending_message = "Cancelled by user"
+            running_status = TerminalStatus.CANCELLED
+            running_message = "Stopped after current iteration"
+        else:
+            pending_message = "Cancelled due to failure"
+            running_status = TerminalStatus.ABORTED
+            running_message = "Aborted due to failure"
+
         self._cancellation_event.set()
 
         # Cancel the coordinator first — it unblocks all programs waiting
@@ -1913,26 +1917,22 @@ class ProgramEnsemble(ABC):
 
         for future, program in self._future_to_program.items():
             if future.done():
-                # Mark already-failed futures so their progress bars don't
-                # freeze.  Futures that completed successfully are fine.
                 if not future.cancelled():
                     exc = future.exception()
-                    if exc is not None:
-                        # Workers that raised ExecutionCancelledError were
-                        # cooperating with the user's cancel; everything
-                        # else is a real failure.
-                        if isinstance(exc, ExecutionCancelledError):
-                            status, message = (
-                                TerminalStatus.CANCELLED,
-                                "Cancelled by user",
-                            )
-                        else:
-                            status, message = failed_status, failed_message
-                        self._emit_progress_message(
-                            program._progress_key,
-                            final_status=status,
-                            message=message,
+                    if exc is None:
+                        status, message = (
+                            TerminalStatus.SUCCESS,
+                            DEFAULT_FINISHED_DETAIL,
                         )
+                    elif isinstance(exc, ExecutionCancelledError):
+                        status, message = running_status, running_message
+                    else:
+                        status, message = TerminalStatus.FAILED, "Job failed"
+                    self._emit_progress_message(
+                        program._progress_key,
+                        final_status=status,
+                        message=message,
+                    )
                 continue
 
             cancel_result = future.cancel()
@@ -1963,29 +1963,8 @@ class ProgramEnsemble(ABC):
                 message=running_message,
             )
 
-    def _handle_cancellation(self):
-        """Handle cancellation gracefully with accurate progress feedback.
-
-        With the batch coordinator active, cancellation works as follows:
-        1. ``coordinator.cancel()`` sets the cancelled flag, cancels any
-           in-flight backend jobs, and resolves pending futures with
-           ``ExecutionCancelledError``.
-        2. The program threads see the ``ExecutionCancelledError`` (or the
-           ``_cancellation_event``) and exit.
-        3. We wait for all still-running futures and mark them in the
-           progress bar.
-
-        Without the coordinator (``BatchMode.OFF``), we try
-        ``future.cancel()`` for pending tasks; running programs see the
-        cancellation event and cancel their own backend job.
-        """
-        self._stop_remaining_programs(
-            pending_status=TerminalStatus.CANCELLED,
-            pending_message="Cancelled by user",
-            running_status=TerminalStatus.ABORTED,
-            running_message="Stopped after current iteration",
-        )
-        self._report_failed_programs()
+        # Every failure gets a panel, not just the one join() spotted first.
+        self._report_failed_programs(failure)
 
     def _report_failed_programs(self, chained: BaseException | None = None) -> None:
         """Render a Rich panel + traceback for any future that finished with
@@ -2039,21 +2018,6 @@ class ProgramEnsemble(ABC):
                 show_traceback=cause != chained_cause,
             )
 
-    def _handle_failure(self, chained: BaseException | None = None) -> None:
-        """Handle a program failure by stopping remaining programs.
-
-        Stops every other running program using the same mechanism as
-        cancellation, which also marks each failed program's progress bar.
-        """
-        self._stop_remaining_programs(
-            pending_status=TerminalStatus.CANCELLED,
-            pending_message="Cancelled due to failure",
-            running_status=TerminalStatus.ABORTED,
-            running_message="Aborted due to failure",
-        )
-        # Every failure gets a panel, not just the one join() spotted first.
-        self._report_failed_programs(chained)
-
     def join(self):
         """
         Wait for all programs in the ensemble to complete and collect results.
@@ -2082,13 +2046,18 @@ class ProgramEnsemble(ABC):
             # If a task fails, future.result() will raise the exception immediately.
             for future in as_completed(self.futures):
                 future.result()
-                self._emit_progress_message(
-                    self._future_to_program[future]._progress_key,
-                    final_status=TerminalStatus.SUCCESS,
+                self._progress_emitter(
+                    ProgressEvent.finish(
+                        self._future_to_program[future]._progress_key,
+                        TerminalStatus.SUCCESS,
+                        detail=DEFAULT_FINISHED_DETAIL,
+                    )
                 )
             self._finish_workflow_progress(TerminalStatus.SUCCESS)
 
         except KeyboardInterrupt:
+            # First, so a second Ctrl+C during the cleanup cannot skip it.
+            self._cancellation_event.set()
             self._round_cancelled = True
             if self._workflow_registered:
                 self._progress_emitter(
@@ -2097,8 +2066,10 @@ class ProgramEnsemble(ABC):
                         "Shutdown signal received; waiting for programs to finish",
                     )
                 )
-            self._handle_cancellation()
-            self._finish_workflow_progress(TerminalStatus.CANCELLED)
+            self._stop_remaining_programs()
+            self._finish_workflow_progress(
+                TerminalStatus.CANCELLED, "stopped by Ctrl+C"
+            )
             return False
 
         except Exception as e:
@@ -2111,8 +2082,10 @@ class ProgramEnsemble(ABC):
                 if f.done() and not f.cancelled() and f.exception() is None
             )
 
-            self._handle_failure(e)
-            self._finish_workflow_progress(TerminalStatus.FAILED)
+            self._stop_remaining_programs(e)
+            self._finish_workflow_progress(
+                TerminalStatus.FAILED, "stopped after a program failed"
+            )
 
             n_total = len(self._programs)
             raise RuntimeError(

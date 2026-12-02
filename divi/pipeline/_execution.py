@@ -15,7 +15,11 @@ from qiskit import QuantumCircuit
 from qiskit.converters import circuit_to_dag
 
 from divi.backends import AsyncJobBackend, ExecutionResult, JobStatus
-from divi.backends._cancellation import _cancel_job_on_abort, _require_async_backend
+from divi.backends._cancellation import (
+    _cancel_job_on_abort,
+    _require_async_backend,
+    raise_if_cancelled,
+)
 from divi.circuits._conversions import (
     _format_bound_param,
     _sparse_pauli_op_to_ham_string,
@@ -24,7 +28,6 @@ from divi.circuits._conversions import (
 from divi.circuits._core import lower_to_basis_gates
 from divi.circuits._payloads import CircuitPayload, flatten_bound_payloads, is_bound
 from divi.exceptions import (
-    ExecutionCancelledError,
     IncrementalEvolutionUnavailableError,
     VJPUnavailableError,
 )
@@ -58,12 +61,11 @@ def _wait_for_async_result(
 
     # Build the poll callback when progress delivery is bound.
     progress_callback = None
-    if env._progress_emitter is not None and env._progress_key is not None:
-        progress_emitter = env._progress_emitter
-        progress_key = env._progress_key
+    if env._progress is not None:
+        emit, progress_key = env._progress
 
         def progress_callback(n_polls, status):
-            progress_emitter(
+            emit(
                 ProgressEvent.polling(
                     progress_key,
                     job_id=job_id,
@@ -79,6 +81,7 @@ def _wait_for_async_result(
         verbose=progress_callback is None,
         progress_callback=progress_callback,
         cancellation_event=env.cancellation_event,
+        cancel_on_abort=False,
     )
 
     if status != JobStatus.COMPLETED:
@@ -205,15 +208,11 @@ def _record_submission_resources(
         )
 
 
-def _raise_if_cancelled(env: PipelineEnv) -> None:
-    """Raise :class:`ExecutionCancelledError` if the run was cancelled."""
-    if env.cancellation_event is not None and env.cancellation_event.is_set():
-        raise ExecutionCancelledError("Pipeline execution cancelled before dispatch")
-
-
 def _record_no_submission(env: PipelineEnv) -> None:
     """Record the resources of a run that submits no circuit, unless cancelled."""
-    _raise_if_cancelled(env)
+    raise_if_cancelled(
+        env.cancellation_event, "Pipeline execution cancelled before dispatch"
+    )
     env.artifacts.update(circuit_count=0, backend_jobs=0, device_shots=0)
     env.artifacts.setdefault("run_time", 0.0)
 
@@ -432,7 +431,9 @@ def _lower_batch(
         ham_ops,
         shot_groups,
     )
-    _raise_if_cancelled(env)
+    raise_if_cancelled(
+        env.cancellation_event, "Pipeline execution cancelled before dispatch"
+    )
     return payloads, lineage_by_label, submit_kwargs
 
 

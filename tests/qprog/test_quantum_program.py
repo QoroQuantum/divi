@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import logging
 from threading import Event
 
 import numpy as np
@@ -15,20 +14,21 @@ from divi.backends import (
     JobTimedOutError,
 )
 from divi.circuits import DEFAULT_PRECISION
-from divi.exceptions import ExecutionCancelledError
 from divi.pipeline import CircuitPipeline, PipelineEnv
 from divi.pipeline._execution import _wait_for_async_result
 from divi.pipeline.stages import MeasurementStage
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.quantum_program import QuantumProgram
-from divi.reporting._events import (
-    EventKind,
-    ProgressEvent,
-    TerminalStatus,
-)
+from divi.reporting._events import EventKind, TerminalStatus
 from divi.reporting._logging import log_progress_event
-from tests._helpers import FakeAsyncBackend, exact_match, raise_after_running
+from divi.reporting._session import open_run_scope
+from tests._helpers import (
+    FakeAsyncBackend,
+    bind_test_run_scope,
+    exact_match,
+    raise_after_running,
+)
 from tests.pipeline._helpers import DummySpecStage, two_group_meta
 
 
@@ -88,178 +88,31 @@ class TestQuantumProgramBase:
         with pytest.raises(ValueError, match=exact_match(message.format(tmp_path))):
             ConcreteQuantumProgram(dummy_simulator)._restore_completion(tmp_path)
 
-    def test_quantum_program_uses_logging_emitter_by_default(
-        self, default_test_simulator
-    ):
-        program = ConcreteQuantumProgram(backend=default_test_simulator)
-
-        assert program._progress_emitter is log_progress_event
-
     def test_initialization_preserves_backend_and_seed(self, dummy_simulator):
         program = ConcreteQuantumProgram(backend=dummy_simulator, seed=42)
 
         assert program.backend == dummy_simulator
         assert program._seed == 42
 
-    def test_bound_progress_emitter_is_restored_on_normal_exit(self, dummy_simulator):
+    def test_progress_emitter_is_the_bound_operations_else_logging(
+        self, dummy_simulator
+    ):
         program = ConcreteQuantumProgram(backend=dummy_simulator)
-        previous = program._progress_emitter
-        events = []
-        emitter = events.append
+        emitter = [].append
 
-        with program._bind_progress_emitter(emitter):
+        with bind_test_run_scope(emitter):
             assert program._progress_emitter is emitter
 
-        assert program._progress_emitter is previous
+        assert program._progress_emitter is log_progress_event
 
-    def test_bound_progress_emitter_is_restored_on_exception(self, dummy_simulator):
+    def test_pipeline_env_takes_the_bound_operations_event(self, dummy_simulator):
         program = ConcreteQuantumProgram(backend=dummy_simulator)
-        previous = program._progress_emitter
-        events = []
-        emitter = events.append
+        event = Event()
 
-        with pytest.raises(RuntimeError, match="operation failed"):
-            with program._bind_progress_emitter(emitter):
-                raise RuntimeError("operation failed")
+        with bind_test_run_scope([].append, event):
+            assert program._build_pipeline_env().cancellation_event is event
 
-        assert program._progress_emitter is previous
-
-    def test_ensure_progress_session_preserves_prebound_emitter(self, dummy_simulator):
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-        events = []
-        emitter = events.append
-
-        with program._bind_progress_emitter(emitter):
-            with program._ensure_progress_session(label="Optimising", total=3):
-                assert program._progress_emitter is emitter
-
-        assert events == []
-
-    def test_ensure_progress_session_uses_direct_session_and_restores_default(
-        self, dummy_simulator, caplog
-    ):
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-        default_emitter = program._progress_emitter
-
-        with caplog.at_level(logging.INFO, logger="divi"):
-            with program._ensure_progress_session(label="Optimising", total=3):
-                assert program._progress_emitter is not default_emitter
-
-        assert program._progress_emitter is default_emitter
-        assert [record.getMessage() for record in caplog.records] == [
-            "Optimising: 0/3",
-            "Optimising: 3/3 • Success! ✅",
-        ]
-
-    def test_env_var_suppresses_standalone_progress(
-        self, dummy_simulator, caplog, monkeypatch
-    ):
-        monkeypatch.setenv("DIVI_DISABLE_PROGRESS", "1")
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-        default_emitter = program._progress_emitter
-
-        with caplog.at_level(logging.INFO, logger="divi"):
-            with program._ensure_progress_session(label="Optimising", total=3):
-                program._progress_emitter(
-                    ProgressEvent.advance(program._progress_key, amount=1)
-                )
-
-        assert program._progress_emitter is default_emitter
-        assert caplog.records == []
-
-    def test_ensure_progress_session_adds_exactly_one_success_terminal(
-        self, dummy_simulator, recording_direct_sessions
-    ):
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-
-        with program._ensure_progress_session(label="Optimising", total=3):
-            pass
-
-        session = recording_direct_sessions[0]
-        terminal_events = [
-            event for event in session.emitted if event.kind is EventKind.FINISH
-        ]
-        assert terminal_events == [
-            ProgressEvent.finish(program._progress_key, TerminalStatus.SUCCESS)
-        ]
-        target = session.state.get(program._progress_key)
-        assert target.completed == 3
-        assert target.terminal_status is TerminalStatus.SUCCESS
-
-    def test_ensure_progress_session_adds_exactly_one_failure_terminal_and_reraises(
-        self, dummy_simulator, recording_direct_sessions
-    ):
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-
-        with pytest.raises(RuntimeError, match="operation failed"):
-            with program._ensure_progress_session(label="Optimising", total=3):
-                raise RuntimeError("operation failed")
-
-        session = recording_direct_sessions[0]
-        terminal_events = [
-            event for event in session.emitted if event.kind is EventKind.FINISH
-        ]
-        assert terminal_events == [
-            ProgressEvent.finish(
-                program._progress_key,
-                TerminalStatus.FAILED,
-                detail="RuntimeError: operation failed",
-            )
-        ]
-        assert session.state.get(program._progress_key).terminal_status is (
-            TerminalStatus.FAILED
-        )
-
-    def test_ensure_progress_session_preserves_an_explicit_terminal_event(
-        self, dummy_simulator, recording_direct_sessions
-    ):
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-        explicit = ProgressEvent.finish(
-            program._progress_key,
-            TerminalStatus.CANCELLED,
-            detail="producer cancelled",
-        )
-
-        with program._ensure_progress_session(label="Optimising", total=3):
-            program._progress_emitter(explicit)
-
-        session = recording_direct_sessions[0]
-        assert [
-            event for event in session.emitted if event.kind is EventKind.FINISH
-        ] == [explicit]
-        target = session.state.get(program._progress_key)
-        assert target.terminal_status is TerminalStatus.CANCELLED
-        assert target.detail == "producer cancelled"
-
-    @pytest.mark.parametrize(
-        ("exception", "terminal_status"),
-        [
-            (
-                ExecutionCancelledError("cancelled while polling"),
-                TerminalStatus.CANCELLED,
-            ),
-            (KeyboardInterrupt(), TerminalStatus.ABORTED),
-        ],
-    )
-    def test_ensure_progress_session_maps_control_flow_exceptions_to_terminal_status(
-        self,
-        exception,
-        terminal_status,
-        dummy_simulator,
-        recording_direct_sessions,
-    ):
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-
-        with pytest.raises(type(exception)):
-            with program._ensure_progress_session(label="Executing", total=None):
-                raise exception
-
-        session = recording_direct_sessions[0]
-        terminal_events = [
-            event for event in session.emitted if event.kind is EventKind.FINISH
-        ]
-        assert len(terminal_events) == 1
-        assert terminal_events[0].terminal_status is terminal_status
+        assert program._build_pipeline_env().cancellation_event is not event
 
     @pytest.mark.parametrize(
         ("error_type", "job_status", "terminal_status"),
@@ -280,12 +133,9 @@ class TestQuantumProgramBase:
         backend = FakeAsyncBackend(poll=raise_after_running(error_type))
 
         with pytest.raises(error_type):
-            with program._ensure_progress_session(label="Executing", total=None):
+            with open_run_scope(program._progress_key, "Executing", None):
                 env = PipelineEnv(backend=backend)
-                env._bind_progress(
-                    program._progress_emitter,
-                    program._progress_key,
-                )
+                env._progress = (program._progress_emitter, program._progress_key)
                 _wait_for_async_result(
                     backend, ExecutionResult(job_id="job-terminal"), env
                 )
@@ -318,16 +168,6 @@ class TestQuantumProgramBase:
         program = ConcreteQuantumProgram(backend=dummy_simulator)
 
         assert program._preprocessors() == ()
-
-    def test_cancellation_event(self, mocker, dummy_simulator):
-        """Test _set_cancellation_event method."""
-        program = ConcreteQuantumProgram(backend=dummy_simulator)
-
-        event = Event()
-        program._set_cancellation_event(event)
-
-        assert hasattr(program, "_cancellation_event")
-        assert program._cancellation_event == event
 
     def test_total_circuit_count_property(self, mocker, dummy_simulator):
         """Test total_circuit_count property."""
@@ -460,9 +300,9 @@ def test_pipeline_stage_events_carry_the_program_key(dummy_simulator):
     program = ConcreteQuantumProgram(backend=dummy_simulator)
     program._progress_key = "program-key"
     events = []
-    program._progress_emitter = events.append
 
-    program._execute(_two_group_pipeline(), "x")
+    with bind_test_run_scope(events.append):
+        program._execute(_two_group_pipeline(), "x")
 
     stage_events = [
         event

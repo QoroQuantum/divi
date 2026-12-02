@@ -36,7 +36,8 @@ from divi.qprog import QuantumProgram
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.checkpointing.write import fsync_directory
 from divi.qprog.problems import MolecularProblem
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ProgressEvent, discard_progress_event
+from divi.reporting._session import run_in_scope
 
 from ._state import FragmentSpec, require_orthonormal
 from ._warnings import _outside_divi_stacklevel
@@ -134,6 +135,7 @@ class LUCJFragmentProgram(QuantumProgram):
         self._preparation: LUCJPreparation | None = None
         self._terminal_result: _PreparedFragment | None = None
 
+    @run_in_scope("LUCJ fragment preparation")
     def run(self, **kwargs) -> Self:
         """Prepare the fragment classically, then sample its final circuit."""
         self._reject_unclaimed_run_kwargs(kwargs)
@@ -588,8 +590,8 @@ def run_fragment_coupled_cluster(
 def prepare_lucj_fragment(
     problem: MolecularProblem,
     spec: FragmentSpec,
-    report: Callable[[str], None] | None = None,
-    on_iteration: Callable[[float], None] | None = None,
+    report: Callable[[str], None] = discard_progress_event,
+    on_iteration: Callable[[float], None] = discard_progress_event,
     run_linear_method: bool = True,
 ) -> LUCJPreparation:
     """Build the paper's one-repetition, spin-unbalanced fragment LUCJ circuit.
@@ -767,11 +769,9 @@ def _prepare_lucj(
     refit: bool,
     regularization: float,
     run_linear_method: bool,
-    report: Callable[[str], None] | None = None,
-    on_iteration: Callable[[float], None] | None = None,
+    report: Callable[[str], None] = discard_progress_event,
+    on_iteration: Callable[[float], None] = discard_progress_event,
 ) -> LUCJPreparation:
-    announce = report if report is not None else (lambda message: None)
-    report_iteration = on_iteration if on_iteration is not None else (lambda _: None)
     if spin_balanced is None:
         spin_balanced = _is_spin_symmetric(problem)
     elif spin_balanced and not _is_spin_symmetric(problem):
@@ -785,7 +785,7 @@ def _prepare_lucj(
     if regularization and not refit:
         raise ValueError("regularization needs refit=True.")
 
-    announce("Fragment ROHF")
+    report("Fragment ROHF")
     mean_field = _solve_fragment_rohf(problem.one_body, problem.two_body, spec)
     _order_orbitals_by_occupation(mean_field)
     if spin_balanced:
@@ -793,7 +793,7 @@ def _prepare_lucj(
     orbital_rotation = np.asarray(mean_field.mo_coeff)
     sampled_problem = problem.rotate_orbitals(orbital_rotation)
 
-    announce("CCSD seed")
+    report("CCSD seed")
     n_orbitals = spec.n_orbitals
     n_electrons = (spec.n_alpha, spec.n_beta)
     pairs_aa, pairs_ab, pairs_bb = build_lucj_interaction_pairs(n_orbitals, interaction)
@@ -872,14 +872,14 @@ def _prepare_lucj(
                 nelec=n_electrons,
             )
 
-        announce("Linear method")
+        report("Linear method")
         # Stops on the gradient alone.
         result = ffsim.optimize.minimize_linear_method(
             params_to_vec,
             hamiltonian,
             x0=initial_params,
             ftol=0.0,
-            callback=lambda intermediate_result: report_iteration(
+            callback=lambda intermediate_result: on_iteration(
                 float(intermediate_result.fun)
             ),
         )

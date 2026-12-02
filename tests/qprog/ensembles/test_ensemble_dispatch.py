@@ -55,7 +55,7 @@ from divi.reporting._events import (
     TerminalStatus,
     discard_progress_event,
 )
-from divi.reporting._session import ProgressSession
+from divi.reporting._session import ProgressSession, get_current_run_scope
 from divi.reporting._state import ProgressState
 from tests._helpers import FakeAsyncBackend, block_until_cancelled, exact_match
 from tests.qprog._helpers import (
@@ -89,6 +89,11 @@ class SampleProgramEnsemble(ProgramEnsemble):
         return sum(p.circ_count for p in self.programs.values())
 
 
+def _get_current_event() -> threading.Event:
+    """The cancellation event of the run scope bound on this thread."""
+    return get_current_run_scope().cancellation_event
+
+
 class _CancellationBlockingProgram(SimpleTestProgram):
     """Block the first run until its ensemble cancellation event is set."""
 
@@ -97,57 +102,39 @@ class _CancellationBlockingProgram(SimpleTestProgram):
         self.started = started
         self.finished = finished
         self.run_count = 0
-        self.emitter_when_cancelled = None
 
     def run(self):
         self.run_count += 1
         if self.run_count == 1:
             self.started.set()
-            if self._cancellation_event is None:
-                raise RuntimeError("cancellation event was not installed")
-            if not self._cancellation_event.wait(timeout=5):
+            if not _get_current_event().wait(timeout=5):
                 raise RuntimeError("worker was not cancelled during setup cleanup")
-            self.emitter_when_cancelled = self._progress_emitter
             time.sleep(0.1)
             self.finished.set()
         return super().run()
 
 
-class _NestedEmitterBlockingProgram(SimpleTestProgram):
-    """Hold a worker-owned emitter binding open until reset cancellation."""
-
-    def __init__(
-        self,
-        *,
-        backend,
-        entered: threading.Event,
-        cancelled: threading.Event,
-        release: threading.Event,
-        finished: threading.Event,
-    ):
-        super().__init__(1, 0.1, backend=backend)
-        self.entered = entered
-        self.cancelled = cancelled
-        self.release = release
-        self.finished = finished
+class _EventRecordingProgram(SimpleTestProgram):
+    """Record the cancellation event its run sees."""
 
     def run(self):
-        outer_emitter = self._progress_emitter
+        self.event = _get_current_event()
+        self.cancelled_at_start = self.event.is_set()
+        return super().run()
 
-        def emit_nested(event):
-            outer_emitter(event)
 
-        with self._bind_progress_emitter(emit_nested):
-            self.entered.set()
-            if self._cancellation_event is None:
-                raise RuntimeError("cancellation event was not installed")
-            if not self._cancellation_event.wait(timeout=5):
-                raise RuntimeError("worker was not cancelled during reset")
-            self.cancelled.set()
-            if not self.release.wait(timeout=5):
-                raise RuntimeError("test did not release cancelled worker")
-        self.finished.set()
-        return self
+class _RaisingProgram(SimpleTestProgram):
+    """Raise ``error`` once ``after`` is set."""
+
+    def __init__(self, error, *, backend, after: threading.Event):
+        super().__init__(1, 0.1, backend=backend)
+        self.error = error
+        self.after = after
+
+    def run(self):
+        if not self.after.wait(timeout=5):
+            raise TimeoutError("sibling never started")
+        raise self.error
 
 
 class _JobBackendProgram(SimpleTestProgram):
@@ -161,7 +148,7 @@ class _PollingProgram(_JobBackendProgram):
 
     def run(self):
         env = PipelineEnv(
-            backend=self.job_backend, cancellation_event=self._cancellation_event
+            backend=self.job_backend, cancellation_event=_get_current_event()
         )
         job = self.job_backend.submit_circuits({})
         with _cancel_job_on_abort(self.job_backend, job):
@@ -224,6 +211,25 @@ def _assert_counts_every_dispatched_program(ensemble):
     )
 
 
+def _record_worker_emitters(ensemble, mocker):
+    """The progress emitter each of ``ensemble``'s workers runs under, in the
+    list this returns."""
+    seen_emitters = []
+    original_add = ensemble._add_program_to_executor
+
+    def _record_emitter(executor, program, task_fn):
+        def task(prog):
+            seen_emitters.append(prog._progress_emitter)
+            return task_fn(prog)
+
+        return original_add(executor, program, task)
+
+    mocker.patch.object(
+        ensemble, "_add_program_to_executor", side_effect=_record_emitter
+    )
+    return seen_emitters
+
+
 def _stub_futures(ensemble, *futures):
     """Replace the dispatched futures, each mapped to one of the programs."""
     ensemble.futures = list(futures)
@@ -262,73 +268,36 @@ class TestProgramEnsemble:
         assert "prog2" in program_ensemble.programs
         assert program_ensemble._progress_session is None
 
-    def test_reset_closes_session_and_restores_program_emitters(self, program_ensemble):
+    def test_reset_closes_the_session_and_silences_the_ensemble(self, program_ensemble):
         program_ensemble.create_programs()
-        programs = tuple(program_ensemble.programs.values())
-        original_emitters = tuple(program._progress_emitter for program in programs)
         program_ensemble.run_one_round(blocking=False)
-        session = program_ensemble._progress_session
 
-        assert session is not None
-        assert all(
-            program._progress_emitter is not original
-            for program, original in zip(programs, original_emitters, strict=True)
-        )
+        assert program_ensemble._progress_session is not None
+        assert program_ensemble._progress_emitter is not discard_progress_event
 
         program_ensemble.reset()
 
         assert program_ensemble._executor is None
         assert program_ensemble.futures == []
-        assert all(
-            program._progress_emitter is original
-            for program, original in zip(programs, original_emitters, strict=True)
-        )
+        assert program_ensemble._progress_emitter is discard_progress_event
 
-    def test_reset_waits_for_worker_emitter_bindings_before_teardown(
-        self, dummy_simulator
-    ):
-        entered = threading.Event()
-        cancelled = threading.Event()
-        release = threading.Event()
+    def test_reset_waits_for_running_workers(self, dummy_simulator):
+        started = threading.Event()
         finished = threading.Event()
-        reset_done = threading.Event()
-        reset_errors = []
-        program = _NestedEmitterBlockingProgram(
-            backend=dummy_simulator,
-            entered=entered,
-            cancelled=cancelled,
-            release=release,
-            finished=finished,
-        )
-        original_emitter = program._progress_emitter
         ensemble = SampleProgramEnsemble(backend=dummy_simulator)
-        ensemble.programs = {"blocking": program}
+        ensemble.programs = {
+            "blocking": _CancellationBlockingProgram(
+                backend=dummy_simulator, started=started, finished=finished
+            )
+        }
         ensemble.run_one_round(
-            blocking=False,
-            batch_config=BatchConfig(mode=BatchMode.OFF),
+            blocking=False, batch_config=BatchConfig(mode=BatchMode.OFF)
         )
-        assert entered.wait(timeout=2)
+        assert started.wait(timeout=2)
 
-        def _reset():
-            try:
-                ensemble.reset()
-            except BaseException as exc:
-                reset_errors.append(exc)
-            finally:
-                reset_done.set()
+        ensemble.reset()
 
-        reset_thread = threading.Thread(target=_reset)
-        reset_thread.start()
-        assert cancelled.wait(timeout=2)
-        returned_before_worker = reset_done.wait(timeout=1)
-        release.set()
-        assert reset_done.wait(timeout=2)
-        reset_thread.join(timeout=2)
-
-        assert not returned_before_worker
         assert finished.is_set()
-        assert reset_errors == []
-        assert program._progress_emitter is original_emitter
 
     def test_reset_during_a_dispatch_finishes_its_rows_as_cancelled(
         self, dummy_simulator, mocker
@@ -372,6 +341,21 @@ class TestProgramEnsemble:
         ensemble.reset()
 
         assert not queued._ran
+
+    def test_a_dispatch_after_a_reset_gets_a_fresh_event(
+        self, program_ensemble, dummy_simulator
+    ):
+        program_ensemble.create_programs()
+        program_ensemble.run_one_round(blocking=False)
+        program_ensemble.reset()
+        assert program_ensemble._cancellation_event.is_set()
+
+        recording = _EventRecordingProgram(1, 0.1, backend=dummy_simulator)
+        program_ensemble.programs = {"recording": recording}
+        program_ensemble.run_one_round(blocking=True)
+
+        assert not recording.cancelled_at_start
+        assert recording.event is program_ensemble._cancellation_event
 
     def test_unbatched_dispatch_after_resetting_a_batched_one(self, program_ensemble):
         program_ensemble.create_programs()
@@ -473,36 +457,27 @@ class TestProgramEnsemble:
         assert program_ensemble._executor is None
         assert len(program_ensemble.futures) == 0
 
-    def test_non_blocking_run_registers_atexit_hook(self, program_ensemble, mocker):
-        """Tests that a non-blocking run correctly registers a cleanup hook."""
-        mock_atexit_register = mocker.patch("atexit.register")
+    def test_an_unjoined_non_blocking_run_is_cleaned_up_at_exit(self, program_ensemble):
+        program_ensemble.create_programs()
+        program_ensemble.run_one_round(blocking=False)
+        assert program_ensemble in ensemble_module._UNJOINED_ENSEMBLES
+
+        with pytest.warns(
+            UserWarning,
+            match="non-blocking ProgramEnsemble run was not explicitly closed",
+        ):
+            ensemble_module._clean_up_unjoined_ensembles()
+
+        assert program_ensemble not in ensemble_module._UNJOINED_ENSEMBLES
+        assert program_ensemble._executor is None
+
+    def test_a_joined_run_is_not_cleaned_up_at_exit(self, program_ensemble):
         program_ensemble.create_programs()
         program_ensemble.run_one_round(blocking=False)
 
-        # Check that the executor is active and hook is registered
-        assert program_ensemble._executor is not None
-        mock_atexit_register.assert_called_once_with(
-            program_ensemble._atexit_cleanup_hook
-        )
-
-        # Manually clean up to avoid side effects
         program_ensemble.join()
 
-    def test_join_unregisters_atexit_hook(self, program_ensemble, mocker):
-        """Tests that join() unregisters the cleanup hook after a non-blocking run."""
-        mock_atexit_register = mocker.patch("atexit.register")
-        mock_atexit_unregister = mocker.patch("atexit.unregister")
-
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)  # This registers the hook
-
-        mock_atexit_register.assert_called_once()
-
-        program_ensemble.join()  # This should unregister it
-
-        mock_atexit_unregister.assert_called_once_with(
-            program_ensemble._atexit_cleanup_hook
-        )
+        assert program_ensemble not in ensemble_module._UNJOINED_ENSEMBLES
 
     def test_join_stops_the_executor_when_coordinator_shutdown_fails(
         self, program_ensemble, mocker
@@ -547,40 +522,46 @@ class TestProgramEnsemble:
         with pytest.warns(UserWarning, match="no dispatch in flight"):
             assert program_ensemble.check_all_done()
 
-    def test_join_handles_task_exceptions(self, program_ensemble, mocker):
-        """Ensures join() catches exceptions from futures, collects partial results, and cleans up."""
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-
-        failing_future = Future()
-        failing_future.set_exception(ValueError("Task failed"))
-        successful_future = Future()
-        successful_future.set_result(_FakeRunResult(5, 5.0))
-        program_ensemble.futures = [failing_future, successful_future]
-        progs = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {
-            failing_future: progs[0],
-            successful_future: progs[1],
-        }
-
-        # as_completed is called twice: once in the join() loop (yields the
-        # failing future), once in _stop_remaining_programs (no unstoppable
-        # futures because both are already done).
-        mocker.patch(
-            "divi.qprog.ensembles._base.as_completed",
-            side_effect=[
-                iter([failing_future, successful_future]),
-                iter([]),
-            ],
+    @pytest.mark.parametrize(
+        "batch_config",
+        [BatchConfig(), BatchConfig(mode=BatchMode.OFF)],
+        ids=["merged", "unbatched"],
+    )
+    def test_a_failing_program_stops_its_siblings_and_fails_the_ensemble(
+        self, dummy_simulator, mocker, batch_config
+    ):
+        mocker.patch("divi.qprog.ensembles._base.render_failure")
+        started = threading.Event()
+        error = RuntimeError("boom")
+        failing = _RaisingProgram(error, backend=dummy_simulator, after=started)
+        blocking = _CancellationBlockingProgram(
+            backend=dummy_simulator, started=started, finished=threading.Event()
         )
-        mock_shutdown = mocker.spy(program_ensemble._executor, "shutdown")
+        ensemble = SampleProgramEnsemble(backend=dummy_simulator)
+        ensemble.programs = {"failing": failing, "blocking": blocking}
+        emit_progress = mocker.spy(ensemble, "_emit_progress_message")
 
-        with pytest.raises(RuntimeError, match="Ensemble execution failed"):
-            program_ensemble.join()
+        with pytest.raises(
+            RuntimeError,
+            match=exact_match(
+                "Ensemble execution failed: 0/2 programs completed before failure."
+            ),
+        ) as raised:
+            ensemble.run_one_round(blocking=True, batch_config=batch_config)
 
-        mock_shutdown.assert_called_once_with(wait=True, cancel_futures=False)
-        assert program_ensemble._executor is None
-        _assert_counts_every_dispatched_program(program_ensemble)
+        assert raised.value.__cause__ is error
+        assert ensemble._cancellation_event.is_set()
+        assert ensemble._executor is None
+        statuses = {
+            call.args[0]: call.kwargs["final_status"]
+            for call in emit_progress.call_args_list
+            if call.kwargs.get("final_status") is not None
+        }
+        assert statuses == {
+            failing._progress_key: TerminalStatus.FAILED,
+            blocking._progress_key: TerminalStatus.ABORTED,
+        }
+        _assert_counts_every_dispatched_program(ensemble)
 
     def test_aggregate_results_calls_join_and_aggregates(self, program_ensemble):
         """
@@ -690,18 +671,6 @@ class TestProgramEnsemble:
         finally:
             ensemble.reset()
 
-    def test_successful_dispatch_restores_program_emitters(self, program_ensemble):
-        program_ensemble.create_programs()
-        programs = tuple(program_ensemble.programs.values())
-        originals = tuple(program._progress_emitter for program in programs)
-
-        program_ensemble.run_one_round(blocking=True)
-
-        assert all(
-            program._progress_emitter is original
-            for program, original in zip(programs, originals, strict=True)
-        )
-
     def test_off_binds_discard_emitter_without_touching_logger(
         self, dummy_simulator, mocker
     ):
@@ -709,16 +678,7 @@ class TestProgramEnsemble:
             backend=dummy_simulator, reporting_level=ReportingLevel.OFF
         )
         ensemble.create_programs()
-        seen_emitters = []
-        original_add = ensemble._add_program_to_executor
-
-        def _record_emitter(executor, program, task_fn):
-            seen_emitters.append(program._progress_emitter)
-            return original_add(executor, program, task_fn)
-
-        mocker.patch.object(
-            ensemble, "_add_program_to_executor", side_effect=_record_emitter
-        )
+        seen_emitters = _record_worker_emitters(ensemble, mocker)
         logger = ensemble_module.logger
         level = logger.level
         handlers = tuple(logger.handlers)
@@ -757,16 +717,7 @@ class TestProgramEnsemble:
             reporting_level=reporting_level,
         )
         ensemble.create_programs()
-        seen_emitters = []
-        original_add = ensemble._add_program_to_executor
-
-        def _record_emitter(executor, program, task_fn):
-            seen_emitters.append(program._progress_emitter)
-            return original_add(executor, program, task_fn)
-
-        mocker.patch.object(
-            ensemble, "_add_program_to_executor", side_effect=_record_emitter
-        )
+        seen_emitters = _record_worker_emitters(ensemble, mocker)
         queued = mocker.spy(ProgressSession, "queued")
         logger = ensemble_module.logger
         level = logger.level
@@ -781,18 +732,6 @@ class TestProgramEnsemble:
         assert logger.level == level
         assert tuple(logger.handlers) == handlers
         assert logger.disabled is disabled
-
-    def test_atexit_cleanup_warning(self, program_ensemble, mocker):
-        """Test atexit cleanup hook issues warning."""
-        program_ensemble.create_programs()
-        mock_executor = mocker.MagicMock()
-        program_ensemble._executor = mock_executor
-
-        with pytest.warns(
-            UserWarning,
-            match="non-blocking ProgramEnsemble run was not explicitly closed",
-        ):
-            program_ensemble._atexit_cleanup_hook()
 
     def test_typed_program_message_and_finish_use_the_bound_emitter(
         self, program_ensemble
@@ -816,16 +755,42 @@ class TestProgramEnsemble:
             ProgressEvent.finish(target, TerminalStatus.FAILED, detail="Job failed"),
         ]
 
-    def test_handle_cancellation_phases(self, program_ensemble, mocker):
-        """Test all three phases of cancellation handling.
-
-        Each phase emits a synthetic progress message via
-        ``_emit_progress_message``; we spy on the helper to inspect the
-        messages.
-        """
+    @pytest.mark.parametrize(
+        "failure, pending_message, running_status, running_message",
+        [
+            pytest.param(
+                None,
+                "Cancelled by user",
+                TerminalStatus.CANCELLED,
+                "Stopped after current iteration",
+                id="cancellation",
+            ),
+            pytest.param(
+                RuntimeError("boom"),
+                "Cancelled due to failure",
+                TerminalStatus.ABORTED,
+                "Aborted due to failure",
+                id="failure",
+            ),
+        ],
+    )
+    def test_stop_remaining_programs_phases(
+        self,
+        program_ensemble,
+        mocker,
+        failure,
+        pending_message,
+        running_status,
+        running_message,
+    ):
+        """Stopping finishes every row: a done program as succeeded, a pending
+        one as cancelled, a running one once it stops."""
         program_ensemble.create_programs()
+        program_ensemble.programs = {
+            **program_ensemble.programs,
+            "prog3": SimpleTestProgram(1, 1.0, backend=program_ensemble.backend),
+        }
         spy = mocker.spy(program_ensemble, "_emit_progress_message")
-        program_ensemble._cancellation_event = mocker.MagicMock()
 
         future1, future2, future3 = Future(), Future(), Future()
         future3.set_result(_FakeRunResult(5, 2.0))  # already done
@@ -835,83 +800,74 @@ class TestProgramEnsemble:
         mocker.patch.object(
             future2, "cancel", return_value=False
         )  # running, cannot be cancelled
-
-        program_ensemble.futures = [future1, future2, future3]
-        program_ensemble._future_to_program = {
-            future1: program_ensemble.programs["prog1"],
-            future2: program_ensemble.programs["prog2"],
-            future3: mocker.Mock(),  # Dummy program for completed future
-        }
+        _stub_futures(program_ensemble, future1, future2, future3)
         mocker.patch("divi.qprog.ensembles._base.as_completed", return_value=[future2])
 
-        program_ensemble._handle_cancellation()
+        program_ensemble._stop_remaining_programs(failure)
 
-        program_ensemble._cancellation_event.set.assert_called_once()
+        assert program_ensemble._cancellation_event.is_set()
 
         messages = [call.kwargs.get("message", "") for call in spy.call_args_list]
-        assert "Cancelled by user" in messages
+        assert pending_message in messages
         assert "Finishing... ⏳" in messages
-        assert "Stopped after current iteration" in messages
-
-    def test_failed_future_with_execution_cancelled_error_emits_cancelled(
-        self, program_ensemble, mocker
-    ):
-        """A future that finished with ``ExecutionCancelledError`` is the
-        cooperative result of a user cancel propagating from the worker,
-        not a real failure — it must show ``CANCELLED``, not ``FAILED``."""
-        program_ensemble.create_programs()
-        spy = mocker.spy(program_ensemble, "_emit_progress_message")
-        program_ensemble._cancellation_event = mocker.MagicMock()
-
-        failed_future = Future()
-        failed_future.set_exception(ExecutionCancelledError("Cancelled by user"))
-
-        program_ensemble.futures = [failed_future]
-        program_ensemble._future_to_program = {
-            failed_future: program_ensemble.programs["prog1"]
-        }
-        mocker.patch("divi.qprog.ensembles._base.as_completed", return_value=[])
-
-        program_ensemble._handle_cancellation()
-
-        cancelled_emits = [
-            call
-            for call in spy.call_args_list
-            if call.kwargs.get("final_status") is TerminalStatus.CANCELLED
-        ]
-        assert cancelled_emits, (
-            "expected at least one CANCELLED emit for an ExecutionCancelledError "
-            f"future, got {[c.kwargs for c in spy.call_args_list]}"
-        )
-
-    def test_failed_future_with_runtime_error_still_emits_failed(
-        self, program_ensemble, mocker
-    ):
-        """A future that crashed for a non-cancellation reason must still
-        show ``FAILED`` even when reaped during cancellation cleanup —
-        masking it as CANCELLED would hide real bugs from the user."""
-        program_ensemble.create_programs()
-        spy = mocker.spy(program_ensemble, "_emit_progress_message")
-        program_ensemble._cancellation_event = mocker.MagicMock()
-
-        failed_future = Future()
-        failed_future.set_exception(RuntimeError("boom"))
-
-        program_ensemble.futures = [failed_future]
-        program_ensemble._future_to_program = {
-            failed_future: program_ensemble.programs["prog1"]
-        }
-        mocker.patch("divi.qprog.ensembles._base.as_completed", return_value=[])
-
-        program_ensemble._handle_cancellation()
-
-        statuses = [
-            call.kwargs.get("final_status")
+        assert running_message in messages
+        statuses = {
+            call.kwargs["final_status"]
             for call in spy.call_args_list
             if call.kwargs.get("final_status") is not None
-        ]
-        assert TerminalStatus.FAILED in statuses
-        assert TerminalStatus.CANCELLED not in statuses
+        }
+        assert statuses == {
+            TerminalStatus.SUCCESS,
+            TerminalStatus.CANCELLED,
+            running_status,
+        }
+
+    @pytest.mark.parametrize(
+        ("error", "failure", "status", "message"),
+        [
+            pytest.param(
+                ExecutionCancelledError("Cancellation requested."),
+                None,
+                TerminalStatus.CANCELLED,
+                "Stopped after current iteration",
+                id="stopped-by-user-cancel",
+            ),
+            pytest.param(
+                ExecutionCancelledError("Cancellation requested."),
+                RuntimeError("another program failed"),
+                TerminalStatus.ABORTED,
+                "Aborted due to failure",
+                id="stopped-by-failure",
+            ),
+            pytest.param(
+                RuntimeError("boom"),
+                None,
+                TerminalStatus.FAILED,
+                "Job failed",
+                id="failed",
+            ),
+        ],
+    )
+    def test_reaped_failed_futures_finish_their_rows_by_cause(
+        self, program_ensemble, mocker, error, failure, status, message
+    ):
+        """A future that stopped with ``ExecutionCancelledError`` finished as a
+        running program the stop interrupted; any other error is its own
+        failure."""
+        program_ensemble.create_programs()
+        mocker.patch("divi.qprog.ensembles._base.render_failure")
+        emit_progress = mocker.spy(program_ensemble, "_emit_progress_message")
+        _fail_programs(program_ensemble, error)
+
+        program_ensemble._stop_remaining_programs(failure)
+
+        assert {
+            call.args[0]: (call.kwargs["final_status"], call.kwargs["message"])
+            for call in emit_progress.call_args_list
+        } == {
+            program._progress_key: (status, message)
+            for program in program_ensemble.programs.values()
+        }
 
     @pytest.mark.parametrize(
         "outcomes, labels",
@@ -1015,22 +971,13 @@ class TestProgramEnsemble:
         session_console = Console(file=io.StringIO())
         mocker.patch("divi.reporting._session.Console", return_value=session_console)
         program_ensemble._start_progress_session(batching_enabled=False)
-        program_ensemble._cancellation_event = mocker.MagicMock()
         render_failure = mocker.patch("divi.qprog.ensembles._base.render_failure")
+        _settle_futures(
+            program_ensemble,
+            [RuntimeError("boom"), ExecutionCancelledError("Cancelled by user")],
+        )
 
-        failed_future = Future()
-        failed_future.set_exception(RuntimeError("boom"))
-        cancelled_future = Future()
-        cancelled_future.set_exception(ExecutionCancelledError("Cancelled by user"))
-
-        program_ensemble.futures = [failed_future, cancelled_future]
-        program_ensemble._future_to_program = {
-            failed_future: program_ensemble.programs["prog1"],
-            cancelled_future: program_ensemble.programs["prog2"],
-        }
-        mocker.patch("divi.qprog.ensembles._base.as_completed", return_value=[])
-
-        program_ensemble._handle_cancellation()
+        program_ensemble._stop_remaining_programs()
 
         render_failure.assert_called_once()
         exc = render_failure.call_args.args[0]
@@ -1041,175 +988,6 @@ class TestProgramEnsemble:
             "console": session_console,
             "show_traceback": True,
         }
-
-    def test_handle_failure_sets_cancellation_event(self, program_ensemble, mocker):
-        """Failure path should set _cancellation_event to stop VQA loops."""
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-
-        f_bad = Future()
-        f_bad.set_exception(RuntimeError("Job xyz has failed."))
-        f_good = Future()
-        f_good.set_result(_FakeRunResult(10, 5.0))
-        program_ensemble.futures = [f_bad, f_good]
-        progs = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {
-            f_bad: progs[0],
-            f_good: progs[1],
-        }
-
-        mocker.patch(
-            "divi.qprog.ensembles._base.as_completed",
-            side_effect=[iter([f_bad]), iter([])],
-        )
-
-        with pytest.raises(RuntimeError, match="Ensemble execution failed"):
-            program_ensemble.join()
-
-        assert program_ensemble._cancellation_event.is_set()
-
-    def test_handle_failure_updates_progress_bars(self, program_ensemble, mocker):
-        """Failure path should emit a Failed terminal-status message."""
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-        spy = mocker.spy(program_ensemble, "_emit_progress_message")
-
-        f_bad = Future()
-        f_bad.set_exception(RuntimeError("Job xyz has failed."))
-        f_good = Future()
-        f_good.set_result(_FakeRunResult(10, 5.0))
-        program_ensemble.futures = [f_bad, f_good]
-        progs = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {
-            f_bad: progs[0],
-            f_good: progs[1],
-        }
-
-        mocker.patch(
-            "divi.qprog.ensembles._base.as_completed",
-            side_effect=[iter([f_bad]), iter([])],
-        )
-
-        with pytest.raises(RuntimeError):
-            program_ensemble.join()
-
-        # Identity check on the enum member (not just the string value):
-        # `TerminalStatus.FAILED == "Failed"` thanks to the str-mixin,
-        # so an `in "Failed"` assertion would silently accept a raw
-        # string regression.
-        failed_calls = [
-            call
-            for call in spy.call_args_list
-            if call.kwargs.get("final_status") is TerminalStatus.FAILED
-        ]
-        assert any(call.args[0] == progs[0]._progress_key for call in failed_calls), (
-            "the failed program's row was not emitted with final_status=Failed"
-        )
-
-    def test_handle_failure_non_batched_counts_every_dispatched_program(
-        self, program_ensemble, mocker
-    ):
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-        program_ensemble._coordinator = None
-
-        f_bad = Future()
-        f_bad.set_exception(RuntimeError("Job xyz has failed."))
-        # Simulate a still-running future that cannot be cancelled.
-        # done() returns False during _stop_remaining_programs (so the
-        # cancel path is taken) and True afterwards (for result collection).
-        f_running = Future()
-        mocker.patch.object(f_running, "cancel", return_value=False)
-        done_returns = iter([False, False, True, True, True])
-        mocker.patch.object(f_running, "done", side_effect=lambda: next(done_returns))
-
-        program_ensemble.futures = [f_bad, f_running]
-        prog1, prog2 = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {
-            f_bad: prog1,
-            f_running: prog2,
-        }
-
-        # Resolve f_running so _collect_completed_results can pick it up
-        # once done() starts returning True.
-        f_running.set_result(_FakeRunResult(3, 1.0))
-
-        # First call: join() loop yields the failing future.
-        # Second call: _stop_remaining_programs waits for unstoppable futures.
-        mocker.patch(
-            "divi.qprog.ensembles._base.as_completed",
-            side_effect=[iter([f_bad]), iter([f_running])],
-        )
-
-        with pytest.raises(RuntimeError, match="Ensemble execution failed"):
-            program_ensemble.join()
-
-        _assert_counts_every_dispatched_program(program_ensemble)
-
-    def test_stop_remaining_programs_called_on_failure(self, program_ensemble, mocker):
-        """_stop_remaining_programs should be called from the failure path."""
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-
-        f_bad = Future()
-        f_bad.set_exception(RuntimeError("boom"))
-        program_ensemble.futures = [f_bad]
-        progs = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {f_bad: progs[0]}
-
-        spy = mocker.spy(program_ensemble, "_stop_remaining_programs")
-        mocker.patch(
-            "divi.qprog.ensembles._base.as_completed",
-            side_effect=[iter([f_bad]), iter([])],
-        )
-
-        with pytest.raises(RuntimeError):
-            program_ensemble.join()
-
-        spy.assert_called_once()
-        call_kwargs = spy.call_args[1]
-        assert call_kwargs["pending_status"] == "Cancelled"
-        assert "failure" in call_kwargs["pending_message"].lower()
-
-    def test_handle_failure_all_futures_failed(self, program_ensemble, mocker):
-        """When batch coordinator fails all futures, every program should
-        emit a Failed terminal-status message via the queue."""
-        program_ensemble.create_programs()
-        program_ensemble.run_one_round(blocking=False)
-        spy = mocker.spy(program_ensemble, "_emit_progress_message")
-
-        # Simulate _fail_futures setting the same exception on all futures
-        shared_exc = RuntimeError("Merged batch job xyz has failed.")
-        f1 = Future()
-        f1.set_exception(shared_exc)
-        f2 = Future()
-        f2.set_exception(shared_exc)
-
-        program_ensemble.futures = [f1, f2]
-        progs = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {
-            f1: progs[0],
-            f2: progs[1],
-        }
-
-        # First call: join() loop yields f1 (raises). Second call:
-        # _stop_remaining_programs finds no unstoppable futures (all done).
-        mocker.patch(
-            "divi.qprog.ensembles._base.as_completed",
-            side_effect=[iter([f1]), iter([])],
-        )
-
-        with pytest.raises(RuntimeError, match="Ensemble execution failed"):
-            program_ensemble.join()
-
-        # Both programs' rows should have been emitted with the FAILED
-        # enum member specifically.
-        failed_targets = {
-            call.args[0]
-            for call in spy.call_args_list
-            if call.kwargs.get("final_status") is TerminalStatus.FAILED
-        }
-        assert failed_targets == {program._progress_key for program in progs}
 
     def test_join_early_return_no_executor(self, program_ensemble):
         """Test join returns early when no executor."""
@@ -1225,14 +1003,13 @@ class TestProgramEnsemble:
         mocker.patch(
             "divi.qprog.ensembles._base.as_completed", side_effect=KeyboardInterrupt()
         )
-        mock_handle_cancellation = mocker.patch.object(
-            program_ensemble, "_handle_cancellation"
-        )
+        mock_stop = mocker.patch.object(program_ensemble, "_stop_remaining_programs")
 
         result = program_ensemble.join()
 
         assert result is False
-        mock_handle_cancellation.assert_called_once()
+        mock_stop.assert_called_once_with()
+        assert program_ensemble._cancellation_event.is_set()
         # run() reads this to stop the workflow instead of starting a round.
         assert program_ensemble._round_cancelled is True
 
@@ -1257,7 +1034,7 @@ class TestProgramEnsemble:
         mocker.patch(
             "divi.qprog.ensembles._base.as_completed", side_effect=_partial_as_completed
         )
-        mocker.patch.object(program_ensemble, "_handle_cancellation")
+        mocker.patch.object(program_ensemble, "_stop_remaining_programs")
 
         program_ensemble.join()
 
@@ -1449,8 +1226,6 @@ class TestRegistrationFailureCleanup:
             f"prog{i}": SimpleTestProgram(1, 0.1, backend=dummy_simulator)
             for i in range(1, 5)
         }
-        programs = tuple(ensemble.programs.values())
-        original_emitters = tuple(program._progress_emitter for program in programs)
 
         # Capture the coordinator instance via a side-effect on
         # construction so we can inspect its state *after* run() has
@@ -1487,10 +1262,6 @@ class TestRegistrationFailureCleanup:
         # Coordinator + executor handle on the ensemble should be cleared.
         assert ensemble._coordinator is None
         assert ensemble._executor is None
-        assert all(
-            program._progress_emitter is original
-            for program, original in zip(programs, original_emitters, strict=True)
-        )
         assert self._flush_threads_alive() == baseline_alive
 
     def test_run_recovers_after_registration_failure(self, dummy_simulator, mocker):
@@ -1532,9 +1303,6 @@ class TestRegistrationFailureCleanup:
         )
         other = SimpleTestProgram(1, 0.1, backend=dummy_simulator)
         ensemble.programs = {"blocking": blocking, "other": other}
-        originals = tuple(
-            program._progress_emitter for program in ensemble.programs.values()
-        )
         original_add = ensemble._add_program_to_executor
         submission_count = 0
 
@@ -1563,15 +1331,8 @@ class TestRegistrationFailureCleanup:
 
             assert ensemble._cancellation_event.is_set()
             assert finished.is_set()
-            assert blocking.emitter_when_cancelled is not originals[0]
             assert ensemble._executor is None
             assert ensemble.futures == []
-            assert all(
-                program._progress_emitter is original
-                for program, original in zip(
-                    ensemble.programs.values(), originals, strict=True
-                )
-            )
 
             ensemble.run_one_round(
                 blocking=True,
@@ -2723,8 +2484,7 @@ class TestEnsembleRedispatchLifecycle:
     def test_programs_are_usable_directly_after_a_dispatch(
         self, small_partitioning_ensemble
     ):
-        """A finished dispatch does not leave its cancellation event on the
-        programs."""
+        """A finished dispatch leaves its programs usable on their own."""
         ensemble = small_partitioning_ensemble
         ensemble.run_one_round(blocking=True)
 

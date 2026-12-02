@@ -128,7 +128,6 @@ def test_rdms_carry_the_fermionic_sign_of_every_configuration(dummy_simulator):
         for alpha in strings
         for beta in strings
     )
-    subspace.extend_hamiltonian_matrix()
     subspace.solve_eigensystem()
     state = QSCIState(subspace.energy, tuple(subspace.configs), subspace.eigenvector)
 

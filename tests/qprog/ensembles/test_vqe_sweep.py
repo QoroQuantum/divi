@@ -19,7 +19,7 @@ from divi.qprog.ensembles import (
     VQEHyperparameterSweep,
     _vqe_sweep,
 )
-from divi.qprog.ensembles._base import ReportingLevel, _child_seed
+from divi.qprog.ensembles._base import ReportingLevel, _derive_child_seed
 from divi.qprog.ensembles._vqe_sweep import (
     _cartesian_to_zmatrix,
     _compute_angle,
@@ -647,7 +647,7 @@ class TestVQEHyperparameterSweep:
             program = sweep.programs[(ansatz.name, 0)]
             assert program.ansatz is ansatz
             assert program.max_iterations == 3
-            assert program._seed == _child_seed(11, slot)
+            assert program._seed == _derive_child_seed(11, slot)
             assert program._precision == 5
             assert program.backend is default_test_simulator
             assert isinstance(program.optimizer, SPSAOptimizer)

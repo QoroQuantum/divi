@@ -27,7 +27,7 @@ from divi.backends import (
 )
 from divi.backends._base import PerCircuitKwarg
 from divi.backends._cancellation import (
-    _best_effort_cancel_job,
+    _cancel_job_best_effort,
     _cancel_job_on_abort,
     _require_async_backend,
     raise_if_cancelled,
@@ -738,6 +738,7 @@ class _BatchCoordinator:
             verbose=False,
             progress_callback=_progress_callback,
             cancellation_event=self._cancelled,
+            cancel_on_abort=False,
         )
 
         if JobStatus.coerce(status) is not JobStatus.COMPLETED:
@@ -763,7 +764,7 @@ class _BatchCoordinator:
 
         Idempotent — subsequent calls after cleanup has run are no-ops, even
         if the cancellation Event was set externally (e.g. by the enclosing
-        ensemble's ``_handle_cancellation`` path).
+        ensemble's ``_stop_remaining_programs`` path).
         """
         # Test-and-set under ``_lock`` so concurrent callers do the
         # cleanup work exactly once.  ``Event.is_set()`` + ``Event.set()``
@@ -783,7 +784,7 @@ class _BatchCoordinator:
             in_flight_snapshot = list(self._in_flight)
 
         for group in in_flight_snapshot:
-            _best_effort_cancel_job(self._real_backend, group.execution_result)
+            _cancel_job_best_effort(self._real_backend, group.execution_result)
 
         # Resolve any pending futures that haven't been flushed yet and
         # clear the active program set under the same lock so the barrier

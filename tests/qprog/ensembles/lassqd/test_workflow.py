@@ -2800,7 +2800,7 @@ def test_ao_integrals_are_computed_once_per_ensemble(exact_sampler_lassqd, mocke
 
 
 def test_a_seed_with_no_energy_gain_is_rejected(dummy_expval_backend, mocker):
-    mocker.patch.object(_vqe_preparation, "_seed_energy_gain", return_value=0.0)
+    mocker.patch.object(_vqe_preparation, "_compute_seed_energy_gain", return_value=0.0)
     ensemble = _lassqd(dummy_expval_backend)
 
     with pytest.warns(UserWarning, match="CCSD seeding skipped") as record:

@@ -18,6 +18,7 @@ from divi.qprog.ensembles.lassqd._preparation import (
 from divi.qprog.ensembles.lassqd._state import FragmentSpec
 from divi.qprog.problems import MolecularProblem
 from divi.reporting._events import EventKind
+from tests._helpers import bind_test_run_scope
 from tests.qprog.ensembles.lassqd._helpers import (  # noqa: F401
     build_exact_sampler_lassqd,
     orbital_rotation_case,
@@ -69,9 +70,9 @@ def test_a_lucj_fragment_program_reports_through_its_progress_row(dummy_simulato
     problem = MolecularProblem(one_body, two_body, n_alpha=2, n_beta=1)
     program = LUCJFragmentProgram(problem, spec, backend=dummy_simulator)
     events = []
-    program._progress_emitter = events.append
 
-    program.run()
+    with bind_test_run_scope(events.append):
+        program.run()
 
     shown = [
         event.message

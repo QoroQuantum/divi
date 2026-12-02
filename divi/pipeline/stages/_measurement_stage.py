@@ -780,8 +780,9 @@ class MeasurementStage(BundleStage):
                 squared_coefficients = _sum_squared_coefficients(
                     observable, per_obs_term_indices, len(labels)
                 )
-                rng = env.rng if env.rng is not None else np.random.default_rng()
-                method = _make_shadow_method(strategy, codes, squared_coefficients, rng)
+                method = _make_shadow_method(
+                    strategy, codes, squared_coefficients, env.rng
+                )
                 measurement_groups, partition_indices, plans = _plan_shadow_shots(
                     key, labels, method, env, sample_budgets
                 )

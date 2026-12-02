@@ -13,7 +13,7 @@ from warnings import warn
 
 import numpy as np
 
-from ._config import StateAveragedOrbitalUpdate, _by_root
+from ._config import StateAveragedOrbitalUpdate, rekey_weights_by_root
 from ._integrals import AOIntegrals
 from ._orbital_solvers import OrbitalSolution
 from ._sqd import (
@@ -35,8 +35,8 @@ from ._state import (
 from ._subspace import (
     compute_state_transitions,
     compute_subspace_nevpt2,
+    solve_subspace_states_at,
     solve_subspace_wavefunctions,
-    subspace_states_at,
     track_states,
 )
 from ._warnings import _outside_divi_stacklevel
@@ -136,15 +136,17 @@ class _ExcitedStates:
     def record_interaction(
         self,
         states: Sequence[ElectronicState],
+        requested: Mapping[int, int],
         kept: int | None,
         incomplete: Mapping[int, tuple[int, int]],
     ) -> tuple[ElectronicState, ...]:
         """Take the round's states from the state interaction over two
         fragments, and return them in energy order.
 
-        ``kept`` is the multiplets kept per electron count when that leaves
-        any out; ``incomplete`` the ``(held, full)`` determinant counts of
-        each fragment whose model space misses some.
+        ``requested`` is ``SQDConfig.states``; ``kept`` is the multiplets kept
+        per electron count when that leaves any out; ``incomplete`` the
+        ``(held, full)`` determinant counts of each fragment whose model space
+        misses some.
         """
         self.final_subspace = None
         for index, (held, full) in incomplete.items():
@@ -188,7 +190,7 @@ class _ExcitedStates:
                 "one hop leaves out. Try SQDConfig.fragment_hops=2.",
             )
         resolved = Counter(state.multiplicity for state in states)
-        for multiplicity, n_roots in (self._sqd.states or {}).items():
+        for multiplicity, n_roots in requested.items():
             if resolved[multiplicity] < n_roots:
                 self._warn_once(
                     ("unresolved", "state interaction", multiplicity),
@@ -231,22 +233,19 @@ class _ExcitedStates:
                 final_subspace,
                 labels=track_states(ao, self.final_subspace, final_subspace, n_core),
             )
-        labels = final_subspace.labels or {}
+        labels = final_subspace.labels
         if relaxed_states is None:
-            relaxed_states = subspace_states_at(ao, final_subspace, n_core)
+            relaxed_states = solve_subspace_states_at(ao, final_subspace, n_core)
         else:
             relaxed_states = tuple(
                 replace(
                     state,
-                    index=labels.get(
-                        (state.multiplicity, state.index),
-                        (state.multiplicity, state.index),
-                    )[1],
+                    index=labels.get((state.multiplicity, state.index), state.index),
                 )
                 for state in relaxed_states
             )
         self.final_subspace = final_subspace
-        return self._resolved_states("fragment_0", result, spec, relaxed_states)
+        return self._resolved_states("fragment_0", result, spec, relaxed_states, states)
 
     def follow_swapped_states(
         self,
@@ -266,15 +265,17 @@ class _ExcitedStates:
         if subspace is None or self.final_subspace is None:
             return solution, relaxed_states
         weights = orbital_update._weights_for(subspace.states)
-        used = subspace.labels or {}
+        used = subspace.labels
         for attempt in range(2):
             landed = track_states(
                 orbital_round.ao,
                 self.final_subspace,
-                replace(subspace, mo_coeff=solution.mo_coeff, labels=None),
+                replace(subspace, mo_coeff=solution.mo_coeff),
                 orbital_round.n_core,
             )
-            if _by_root(weights, landed) == _by_root(weights, used):
+            if rekey_weights_by_root(weights, landed) == rekey_weights_by_root(
+                weights, used
+            ):
                 return solution, relaxed_states
             if attempt:
                 self._warn_once(
@@ -301,10 +302,12 @@ class _ExcitedStates:
         result: SQDResult,
         spec: FragmentSpec,
         states: Sequence[ElectronicState],
+        requested: Mapping[int, int],
     ) -> tuple[ElectronicState, ...]:
         """``states``, the subspace's eigenstates at the round's orbitals, in
-        energy order, warning about any the subspace does not resolve."""
-        excited = self._sqd.states != default_states(spec.n_alpha, spec.n_beta)
+        energy order, warning about any of the ``requested`` roots per
+        multiplicity the subspace does not resolve."""
+        excited = requested != default_states(spec.n_alpha, spec.n_beta)
         full_size = full_space_size(spec.n_orbitals, spec.n_alpha, spec.n_beta)
         if excited and result.amplitudes.size < full_size:
             hint = (
@@ -321,7 +324,7 @@ class _ExcitedStates:
             )
 
         resolved = Counter(state.multiplicity for state in states)
-        for multiplicity, n_roots in (self._sqd.states or {}).items():
+        for multiplicity, n_roots in requested.items():
             if resolved[multiplicity] < n_roots:
                 self._warn_once(
                     ("unresolved", program_id, multiplicity),
@@ -349,7 +352,7 @@ class _ExcitedStates:
             for multiplicity, n_roots in requested.items()
             if n_roots < result.amplitudes.size
         }
-        solved = subspace_states_at(
+        solved = solve_subspace_states_at(
             ao,
             _SampledSubspace(
                 mo_coeff,

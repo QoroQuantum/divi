@@ -15,7 +15,7 @@ from divi.qprog.ensembles import (
     HierarchicalStrategy,
     PartitioningProgramEnsemble,
 )
-from divi.qprog.ensembles._base import ReportingLevel, _child_seed
+from divi.qprog.ensembles._base import ReportingLevel, _derive_child_seed
 from divi.qprog.mixins import SolutionEntry
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import (
@@ -245,7 +245,7 @@ class TestPartitioningProgramEnsemble:
             zip(calls, problem.decompose.return_value.values())
         ):
             assert call["problem"] is sub_problem
-            assert call["seed"] == _child_seed(5, slot)
+            assert call["seed"] == _derive_child_seed(5, slot)
             assert call["backend"] is dummy_simulator
             assert call["n_layers"] == 2
             assert call["optimizer"] is not _DEFAULT_OPTIMIZER

@@ -5,6 +5,7 @@
 """Tests for LASSQD's VQE fragment preparation: the fragment VQE and its CCSD seed."""
 
 import itertools
+import math
 
 import numpy as np
 import pytest
@@ -265,7 +266,7 @@ def test_seed_beats_the_reference_determinant_in_a_localized_basis(
         assert (reference - seeded) / (reference - exact) > min_recovered_fraction
 
 
-def _seed_gain(
+def _compute_fragment_seed_gain(
     ansatz,
     h_alpha,
     h_beta,
@@ -274,7 +275,7 @@ def _seed_gain(
     seed_integrals=None,
     permute=False,
 ):
-    """``_seed_energy_gain`` for a seed on one fragment's integrals.
+    """``_compute_seed_energy_gain`` for a seed on one fragment's integrals.
 
     ``seed_integrals`` builds the seed from a *different* ``(h, g)`` than the
     Hamiltonian it is scored against, which is what a basis mismatch is.
@@ -293,7 +294,7 @@ def _seed_gain(
     hamiltonian = _spo_from_integrals(
         h_alpha, g_frag, constant=0.0, one_body_beta=h_beta
     )
-    return _vqe_preparation._seed_energy_gain(
+    return _vqe_preparation._compute_seed_energy_gain(
         seed, hamiltonian, ansatz, 2 * spec.n_orbitals, 1, electron_counts
     )
 
@@ -316,7 +317,9 @@ def test_seed_acceptance_rejects_amplitudes_on_the_wrong_excitations(dummy_simul
     h_eff, _, g_frag = fragment_integrals(ensemble, state.mo_coeff, state.fragments, 0)
 
     def gain(permute):
-        return _seed_gain(UCCSDAnsatz(), h_eff, h_eff, g_frag, spec, permute=permute)
+        return _compute_fragment_seed_gain(
+            UCCSDAnsatz(), h_eff, h_eff, g_frag, spec, permute=permute
+        )
 
     assert gain(permute=False) > _vqe_preparation._SEED_ACCEPTANCE_MARGIN
     assert gain(permute=True) < _vqe_preparation._SEED_ACCEPTANCE_MARGIN
@@ -338,30 +341,32 @@ def test_seed_acceptance_admits_a_polarized_non_stationary_fragment(dummy_simula
         ensemble, state.mo_coeff, state.fragments, 0
     )
 
-    gain = _seed_gain(LUCJAnsatz(trailing_rotation=True), h_alpha, h_beta, g_frag, spec)
+    gain = _compute_fragment_seed_gain(
+        LUCJAnsatz(trailing_rotation=True), h_alpha, h_beta, g_frag, spec
+    )
 
     assert gain > _vqe_preparation._SEED_ACCEPTANCE_MARGIN
 
 
-def test_seed_acceptance_skips_a_fragment_too_wide_to_check():
+def test_seed_gain_is_infinite_for_a_fragment_too_wide_to_check():
     """Above the exact-check width the seed is accepted unchecked rather than
     discarded: refusing a good seed is the failure this replaced."""
     spec = FragmentSpec(orbitals=tuple(range(11)), n_alpha=2, n_beta=2)
     n_qubits = 2 * spec.n_orbitals
     assert n_qubits > _vqe_preparation._SEED_CHECK_MAX_QUBITS
 
-    gain = _vqe_preparation._seed_energy_gain(
+    gain = _vqe_preparation._compute_seed_energy_gain(
         np.zeros(4), object(), LUCJAnsatz(), n_qubits, 1, ElectronCounts(4, 2, 2)
     )
 
-    assert gain is None
+    assert gain == math.inf
 
 
 def test_seed_acceptance_checks_a_fragment_at_the_exact_check_width(mocker):
     ansatz = mocker.Mock(build=mocker.Mock(return_value=QuantumCircuit(1)))
     n_qubits = _vqe_preparation._SEED_CHECK_MAX_QUBITS
 
-    gain = _vqe_preparation._seed_energy_gain(
+    gain = _vqe_preparation._compute_seed_energy_gain(
         np.ones(3), SparsePauliOp("Z"), ansatz, n_qubits, 1, ElectronCounts(1)
     )
 
@@ -377,7 +382,7 @@ def test_the_seed_check_lowers_the_ansatz_before_simulating(mocker):
     ansatz = UCCSDAnsatz()
     n_params = ansatz.n_params_per_layer(8, electron_counts)
 
-    _vqe_preparation._seed_energy_gain(
+    _vqe_preparation._compute_seed_energy_gain(
         np.full(n_params, 0.1), SparsePauliOp("Z" * 8), ansatz, 8, 1, electron_counts
     )
 
@@ -716,7 +721,7 @@ def test_seed_from_a_spin_symmetric_embedding_does_not_warn(
     "patch, ansatz, reason",
     [
         (
-            ("_seed_energy_gain", {"return_value": -2e-3}),
+            ("_compute_seed_energy_gain", {"return_value": -2e-3}),
             None,
             "the seed gains -2.000e-03 Hartree over the reference determinant, "
             "below the 0.0001 required.",

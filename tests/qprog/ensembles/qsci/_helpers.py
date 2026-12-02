@@ -48,7 +48,6 @@ def solve_subspace(hamiltonian, configs, **penalty):
     """A subspace over ``configs`` with its eigensystem solved."""
     subspace = ConfigurationSubspace(hamiltonian, **penalty)
     subspace.add_configurations(configs)
-    subspace.extend_hamiltonian_matrix()
     subspace.solve_eigensystem()
     return subspace
 

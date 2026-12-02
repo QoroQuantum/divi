@@ -6,11 +6,14 @@
 
 import itertools
 import re
+import signal
+from io import StringIO
 from threading import Event
 
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
+from rich.console import Console
 
 from divi.backends import AsyncJobBackend, ExecutionResult, JobStatus
 from divi.circuits._payloads import flatten_bound_payloads
@@ -24,6 +27,9 @@ from divi.qprog.initial_states import (
     WState,
     ZerosState,
 )
+from divi.reporting._events import ProgressEvent, discard_progress_event
+from divi.reporting._session import ProgressSession, RunScope, bind_run_scope
+from divi.reporting._state import ProgressState
 
 
 class FakeAsyncBackend(AsyncJobBackend):
@@ -63,12 +69,15 @@ class FakeAsyncBackend(AsyncJobBackend):
         verbose=True,
         progress_callback=None,
         cancellation_event=None,
+        *,
+        cancel_on_abort=True,
     ):
         self.poll_calls.append(
             {
                 "loop_until_complete": loop_until_complete,
                 "verbose": verbose,
                 "cancellation_event": cancellation_event,
+                "cancel_on_abort": cancel_on_abort,
             }
         )
         self.polling.set()
@@ -130,6 +139,41 @@ def report_status(status: str, attempt: int):
 def exact_match(message: str) -> str:
     """``pytest.raises(match=...)`` pattern matching ``message`` and nothing else."""
     return f"^{re.escape(message)}$"
+
+
+def bind_test_run_scope(emit, event: Event | None = None):
+    """Bind a run scope that reports through ``emit`` for the block, sharing
+    ``event`` as its cancellation event when given."""
+    return bind_run_scope(RunScope(Event() if event is None else event, emit))
+
+
+def bind_cancelled_run_scope(emit=discard_progress_event):
+    """Bind a run scope whose cancellation event is already set."""
+    event = Event()
+    event.set()
+    return bind_test_run_scope(emit, event)
+
+
+def press_ctrl_c():
+    """Deliver SIGINT to the handler installed right now."""
+    signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+
+
+class RecordingProgressSession(ProgressSession):
+    """Real direct session that also records its typed input events."""
+
+    def __init__(self, state: ProgressState) -> None:
+        super().__init__(
+            state,
+            lambda _state, _affected: None,
+            lambda: None,
+            console=Console(file=StringIO()),
+        )
+        self.emitted: list[ProgressEvent] = []
+
+    def emit(self, event: ProgressEvent) -> None:
+        self.emitted.append(event)
+        super().emit(event)
 
 
 #: Water at its equilibrium geometry, in Ångström.

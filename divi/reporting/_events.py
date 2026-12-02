@@ -169,8 +169,8 @@ class ProgressEvent:
 ProgressEmitter = Callable[[ProgressEvent], None]
 
 
-def discard_progress_event(event: ProgressEvent) -> None:
-    """Ignore a progress event when reporting is disabled."""
+def discard_progress_event(event: object) -> None:
+    """Ignore a progress update when reporting is disabled."""
     del event
 
 

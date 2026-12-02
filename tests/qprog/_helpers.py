@@ -4,15 +4,11 @@
 
 """Shared program stubs and pipeline stages for ``qprog`` tests."""
 
-from io import StringIO
-
 import numpy as np
-from rich.console import Console
 
 from divi.pipeline import BundleStage, StageOutput, group_by_base_key, reduce_mean
 from divi.qprog.quantum_program import QuantumProgram
 from divi.reporting._events import ProgressEvent
-from divi.reporting._session import ProgressSession
 from divi.reporting._state import ProgressState
 
 
@@ -80,23 +76,6 @@ class ReplicaBundleStage(BundleStage):
 
     def reduce(self, results, env, token):
         return reduce_mean(group_by_base_key(results, self.axis_name, indexed=False))
-
-
-class RecordingProgressSession(ProgressSession):
-    """Real direct session that also records its typed input events."""
-
-    def __init__(self, state: ProgressState) -> None:
-        super().__init__(
-            state,
-            lambda _state, _affected: None,
-            lambda: None,
-            console=Console(file=StringIO()),
-        )
-        self.emitted: list[ProgressEvent] = []
-
-    def emit(self, event: ProgressEvent) -> None:
-        self.emitted.append(event)
-        super().emit(event)
 
 
 class _RecordingSession:

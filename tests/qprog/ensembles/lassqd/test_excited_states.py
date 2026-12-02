@@ -33,6 +33,7 @@ from divi.qprog.ensembles.lassqd._sqd import SQDResult, SQDState
 from divi.qprog.ensembles.lassqd._state import FragmentSpec
 from divi.qprog.ensembles.lassqd._subspace import compute_state_transitions
 from divi.qprog.problems import MolecularProblem
+from divi.reporting._events import discard_progress_event
 from tests._helpers import exact_match
 from tests.qprog.ensembles.lassqd._helpers import (  # noqa: F401
     _ONE_DETERMINANT_WARNING,
@@ -293,7 +294,7 @@ def unresolved_state_warnings(dummy_expval_backend, mocker):
         ),
     )
     mocker.patch(
-        "divi.qprog.ensembles.lassqd._excited_states.subspace_states_at",
+        "divi.qprog.ensembles.lassqd._excited_states.solve_subspace_states_at",
         return_value=(
             ElectronicState(multiplicity=1, index=0, energy=0.0, spin_square=0.0),
             ElectronicState(multiplicity=1, index=1, energy=0.0, spin_square=0.5),
@@ -466,7 +467,7 @@ def test_state_averaging_over_half_a_degenerate_pair_warns():
     assert solve.n_iterations == 3
 
 
-def _h2o_state_averaged_solve(symmetry, report=None):
+def _h2o_state_averaged_solve(symmetry, report=discard_progress_event):
     """H2O CAS(4,4) averaged over S0 and S1 from its RHF orbitals, whose
     symmetric point is a saddle of the average."""
     mol = h2o_molecule(symmetry=symmetry)
@@ -927,15 +928,20 @@ def test_state_averaged_energy_keeps_its_weights_through_a_crossing(
         )
 
 
-def test_state_averaging_weights_follow_the_tracked_states():
+@pytest.mark.parametrize(
+    ("labels", "expected"),
+    [
+        pytest.param(
+            {(1, 0): 1, (1, 1): 0}, {(1, 0): 0.3, (1, 1): 0.7}, id="both-swapped"
+        ),
+        pytest.param({(1, 0): 1}, {(1, 0): 0.3, (1, 1): 0.7}, id="one-relabelled"),
+        pytest.param({}, {(1, 0): 0.7, (1, 1): 0.3}, id="unlabelled"),
+    ],
+)
+def test_state_averaging_weights_follow_the_tracked_states(labels, expected):
     weights = {(1, 0): 0.7, (1, 1): 0.3}
 
-    assert _config._by_root(weights, {(1, 0): (1, 1), (1, 1): (1, 0)}) == {
-        (1, 0): 0.3,
-        (1, 1): 0.7,
-    }
-    assert _config._by_root(weights, {(1, 0): (1, 1)}) == {(1, 0): 0.3, (1, 1): 0.7}
-    assert _config._by_root(weights, {}) == weights
+    assert _config.rekey_weights_by_root(weights, labels) == expected
 
 
 def test_a_subspace_short_of_one_spin_leaves_the_missing_states_out(

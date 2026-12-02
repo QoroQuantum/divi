@@ -7,16 +7,14 @@ import warnings
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
-from threading import Event
 from typing import Any
 
 import numpy as np
 from qiskit import QuantumCircuit
 
-from divi.backends._cancellation import _sigint_to_event
+from divi.backends._cancellation import _funnel_sigint_to
 from divi.circuits import MetaCircuit
 from divi.exceptions import VJPUnavailableError
 from divi.hamiltonians.trotterization import ExactTrotterization
@@ -95,20 +93,11 @@ def _report_pipeline_stage(env: "PipelineEnv", stage_name: str | None) -> None:
     Passing ``None`` clears any lingering phase once the forward pass is
     complete and execution is about to begin.
     """
-    if env._progress_emitter is None or env._progress_key is None:
+    if env._progress is None:
         return
+    emit, key = env._progress
     message = f"Pipeline: {stage_name}" if stage_name else ""
-    env._progress_emitter(ProgressEvent.show(env._progress_key, message))
-
-
-@contextmanager
-def _sigint_to_cancellation(env: "PipelineEnv"):
-    """Pipeline-scoped wrapper around :func:`_sigint_to_event` that ensures
-    ``env.cancellation_event`` exists."""
-    if env.cancellation_event is None:
-        env.cancellation_event = Event()
-    with _sigint_to_event(env.cancellation_event):
-        yield
+    emit(ProgressEvent.show(key, message))
 
 
 def _has_custom_dry_expand(stage: Stage) -> bool:
@@ -258,7 +247,7 @@ def _execute_measured(
     if not measured.final_batch:
         _record_no_submission(env)
         return no_submission
-    with _sigint_to_cancellation(env):
+    with _funnel_sigint_to(env.cancellation_event):
         return execute_fn(measured, env)
 
 

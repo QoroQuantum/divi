@@ -28,7 +28,7 @@ class TestRunNEB:
         session = mocker.MagicMock()
         session.__enter__.return_value = session
         direct = mocker.patch(
-            "divi.qprog.quantum_program.ProgressSession.direct",
+            "divi.reporting._session.ProgressSession.direct",
             return_value=session,
         )
 

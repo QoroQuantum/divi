@@ -42,7 +42,6 @@ from divi.reporting._events import (
     ProgressScope,
     TerminalStatus,
 )
-from divi.reporting._logging import log_progress_event
 from divi.reporting._session import ProgressSession
 from divi.reporting._state import ProgressState
 from tests._helpers import exact_match
@@ -1446,10 +1445,6 @@ class TestRoundFailureHandling:
         assert ensemble._executor is None
         assert ensemble._coordinator is None
         assert ensemble._round_context is None
-        assert all(
-            program._progress_emitter is log_progress_event
-            for program in ensemble.programs.values()
-        )
 
     def test_keyboard_interrupt_aborts_the_workflow(self, lifecycle_ensemble, mocker):
         """Ctrl-C during a round must stop run(), not start the next round."""
@@ -1492,10 +1487,6 @@ class TestRoundFailureHandling:
         assert [r.status for r in ensemble.round_history] == [WorkflowStatus.CANCELLED]
         assert ensemble._executor is None
         assert ensemble._coordinator is None
-        assert all(
-            program._progress_emitter is log_progress_event
-            for program in ensemble.programs.values()
-        )
         # The interrupted round's results never reach the state.
         assert ensemble.workflow_state == 0
 
@@ -1636,7 +1627,7 @@ class TestReportingLevels:
         target = workflow_targets[0]
         assert target.label == "Workflow"
         assert "Round 1/1" in target.detail
-        assert "2 programs" in target.detail
+        assert "2 program(s)" in target.detail
 
     def test_round_row_reports_round_number_without_a_limit(self, lifecycle_ensemble):
         ensemble = lifecycle_ensemble(
@@ -1656,15 +1647,31 @@ class TestReportingLevels:
         target = self._scope_targets(ensemble, ProgressScope.WORKFLOW)[0]
         assert target.terminal_status is TerminalStatus.SUCCESS
 
-    def test_round_row_marked_failed(self, lifecycle_ensemble):
+    @pytest.mark.parametrize(
+        ("stop", "status", "reason"),
+        [
+            ("failure", TerminalStatus.FAILED, "stopped after a program failed"),
+            ("ctrl-c", TerminalStatus.CANCELLED, "stopped by Ctrl+C"),
+        ],
+    )
+    def test_a_stopped_round_row_says_why(
+        self, lifecycle_ensemble, mocker, stop, status, reason
+    ):
         ensemble = lifecycle_ensemble(
-            n_rounds=1, fail_on_round=1, reporting_level=ReportingLevel.COMPACT
+            n_rounds=1,
+            fail_on_round=1 if stop == "failure" else None,
+            reporting_level=ReportingLevel.COMPACT,
         )
-        with pytest.raises(RuntimeError):
+        if stop == "failure":
+            with pytest.raises(RuntimeError):
+                ensemble.run()
+        else:
+            _interrupt_first_dispatch(mocker)
             ensemble.run()
 
         target = self._scope_targets(ensemble, ProgressScope.WORKFLOW)[0]
-        assert target.terminal_status is TerminalStatus.FAILED
+        assert target.terminal_status is status
+        assert target.detail == f"Round 1 — 2 program(s); {reason}"
 
     def test_no_round_row_for_standalone_run_one_round(self, lifecycle_ensemble):
         ensemble = lifecycle_ensemble(

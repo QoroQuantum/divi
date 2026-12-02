@@ -4,21 +4,17 @@
 
 import itertools
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Hashable, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Hashable, Mapping, Sequence
 from numbers import Integral
 from pathlib import Path
-from threading import Event
 from typing import Any, Literal, Self, overload
 from warnings import warn
 
 import numpy as np
 
-from divi.backends import CircuitRunner, JobStatus, QoroJobError
-from divi.backends._cancellation import _sigint_to_event
+from divi.backends import CircuitRunner
 from divi.circuits import DEFAULT_PRECISION
 from divi.circuits.qem import QEMProtocol, _NoMitigation
-from divi.exceptions import ExecutionCancelledError
 from divi.pipeline import (
     CircuitPipeline,
     CircuitPreprocessor,
@@ -44,37 +40,9 @@ from divi.pipeline.stages import (
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
-from divi.reporting._events import (
-    ProgressEmitter,
-    ProgressEvent,
-    ProgressScope,
-    TerminalStatus,
-    discard_progress_event,
-)
+from divi.reporting._events import ProgressEmitter, discard_progress_event
 from divi.reporting._logging import log_progress_event
-from divi.reporting._session import ProgressSession, _environment_disables_progress
-from divi.reporting._state import ProgressState
-
-
-def _map_exception_to_terminal_progress(
-    exc: BaseException,
-) -> tuple[TerminalStatus, JobStatus | None]:
-    """Map an execution exception to its terminal reporting outcome."""
-    if isinstance(exc, ExecutionCancelledError):
-        return TerminalStatus.CANCELLED, None
-
-    if isinstance(exc, QoroJobError):
-        job_status = JobStatus.coerce(exc.status)
-        terminal_status = (
-            TerminalStatus.CANCELLED
-            if job_status is JobStatus.CANCELLED
-            else TerminalStatus.FAILED
-        )
-        return terminal_status, job_status
-
-    if not isinstance(exc, Exception):
-        return TerminalStatus.ABORTED, None
-    return TerminalStatus.FAILED, None
+from divi.reporting._session import get_current_run_scope
 
 
 class QuantumProgram(ABC):
@@ -206,7 +174,6 @@ class QuantumProgram(ABC):
         self._total_backend_jobs = 0
         self._total_run_time = 0.0
         self._last_cost_variance = None
-        self._cancellation_event = None
         self._evaluation_counter = 0
         # Results derived from the program's parameters: one entry per result
         # (e.g. "best_probs"), each written by one class; empty until computed.
@@ -231,69 +198,12 @@ class QuantumProgram(ABC):
         self._rng = np.random.default_rng(self._seed)
 
         self._progress_key: Hashable = id(self)
-        self._progress_emitter: ProgressEmitter = log_progress_event
 
-    @contextmanager
-    def _bind_progress_emitter(
-        self, progress_emitter: ProgressEmitter
-    ) -> Generator[None]:
-        """Temporarily route this program's events to ``progress_emitter``."""
-        previous = self._progress_emitter
-        self._progress_emitter = progress_emitter
-        try:
-            yield
-        finally:
-            self._progress_emitter = previous
-
-    @contextmanager
-    def _ensure_progress_session(
-        self, label: str, total: int | None
-    ) -> Generator[None]:
-        """Give an unbound standalone operation a direct progress session."""
-        if _environment_disables_progress():
-            with self._bind_progress_emitter(discard_progress_event):
-                yield
-            return
-
-        if self._progress_emitter is not log_progress_event:
-            yield
-            return
-
-        state = ProgressState()
-        with ProgressSession.direct(state) as session:
-            with self._bind_progress_emitter(session.emit):
-                session.emit(
-                    ProgressEvent.register(
-                        self._progress_key,
-                        ProgressScope.PROGRAM,
-                        label,
-                        total,
-                    )
-                )
-                try:
-                    yield
-                except BaseException as exc:
-                    if session.state.get(self._progress_key).terminal_status is None:
-                        terminal_status, job_status = (
-                            _map_exception_to_terminal_progress(exc)
-                        )
-                        session.emit(
-                            ProgressEvent.finish(
-                                self._progress_key,
-                                terminal_status,
-                                job_status=job_status,
-                                detail=f"{type(exc).__name__}: {exc}",
-                            )
-                        )
-                    raise
-                else:
-                    if session.state.get(self._progress_key).terminal_status is None:
-                        session.emit(
-                            ProgressEvent.finish(
-                                self._progress_key,
-                                TerminalStatus.SUCCESS,
-                            )
-                        )
+    @property
+    def _progress_emitter(self) -> ProgressEmitter:
+        """The current run scope's progress emitter, or the logging one outside any."""
+        scope = get_current_run_scope()
+        return log_progress_event if scope is None else scope.emit
 
     @property
     def precision(self) -> int:
@@ -362,31 +272,6 @@ class QuantumProgram(ABC):
     def has_results(self) -> bool:
         """Return True once the program has produced results."""
         return bool(self._results)
-
-    def _set_cancellation_event(self, event: Event):
-        """Set a cancellation event for graceful program termination.
-
-        This method is called by batch runners to provide a mechanism
-        for stopping the optimisation loop cleanly when requested.
-
-        Args:
-            event (Event): Threading Event object that signals cancellation when set.
-        """
-        self._cancellation_event = event
-
-    @contextmanager
-    def _install_cancellation_handler(self):
-        """Funnel SIGINT into :attr:`_cancellation_event` for the duration of ``run()``.
-
-        First Ctrl+C sets the event; second Ctrl+C hard-aborts via
-        ``KeyboardInterrupt``. No-op outside the main thread or when a
-        non-default SIGINT handler is already installed — defers to
-        debuggers, Jupyter, and enclosing ensemble handlers.
-        """
-        if self._cancellation_event is None:
-            self._cancellation_event = Event()
-        with _sigint_to_event(self._cancellation_event):
-            yield
 
     # ------------------------------------------------------------------ #
     # Pipeline
@@ -551,7 +436,7 @@ class QuantumProgram(ABC):
     ) -> PipelineEnv:
         """The env used to preview one pipeline.
 
-        ``progress_emitter=None`` keeps the preview silent. Subclasses override to
+        The discard emitter keeps the preview silent. Subclasses override to
         narrow the env per routine, since not every pipeline is driven with the
         same inputs (a one-time readout binds different parameters than the
         optimizer's working set).
@@ -563,7 +448,9 @@ class QuantumProgram(ABC):
         n_params = self._routine_parameter_count(preprocessor)
         if n_params:
             overrides["param_sets"] = np.zeros((1, n_params))
-        return self._build_pipeline_env(rng=rng, progress_emitter=None, **overrides)
+        return self._build_pipeline_env(
+            rng=rng, progress_emitter=discard_progress_event, **overrides
+        )
 
     def _routine_parameter_count(self, preprocessor: CircuitPreprocessor) -> int:
         """Free parameters the binding stage expects for ``preprocessor``.
@@ -596,16 +483,18 @@ class QuantumProgram(ABC):
         in :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`).
         """
         progress_emitter = overrides.pop("progress_emitter", self._progress_emitter)
-        env_kwargs = {
+        env_kwargs: dict[str, Any] = {
             "backend": self.backend,
-            "cancellation_event": self._cancellation_event,
             "evaluation_counter": self._evaluation_counter,
             "base_seed": self._base_seed,
             "rng": self._rng,
         }
+        scope = get_current_run_scope()
+        if scope is not None:
+            env_kwargs["cancellation_event"] = scope.cancellation_event
         env_kwargs.update(overrides)  # caller-supplied values win
         env = PipelineEnv(**env_kwargs)
-        env._bind_progress(progress_emitter, self._progress_key)
+        env._progress = (progress_emitter, self._progress_key)
         return env
 
     def _execute(self, pipeline: CircuitPipeline, initial_spec: Any, **env_overrides):

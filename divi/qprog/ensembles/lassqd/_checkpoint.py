@@ -108,7 +108,7 @@ def _carried_strings_from_metadata(
     return tuple(strings)
 
 
-def _labels_from_metadata(entries: Any) -> dict[tuple[int, int], tuple[int, int]]:
+def _labels_from_metadata(entries: Any) -> dict[tuple[int, int], int]:
     """Tracked state labels from checkpoint metadata.
 
     Raises:
@@ -125,10 +125,7 @@ def _labels_from_metadata(entries: Any) -> dict[tuple[int, int], tuple[int, int]
             "LASSQD checkpoint labels must be a list of [multiplicity, root, "
             "index] integer triples."
         )
-    return {
-        (multiplicity, root): (multiplicity, label)
-        for multiplicity, root, label in entries
-    }
+    return {(multiplicity, root): label for multiplicity, root, label in entries}
 
 
 def _spec_from_metadata(metadata: Any, index: int) -> FragmentSpec:
@@ -261,9 +258,7 @@ def save_snapshot(
             "strings_beta": list(strings_beta),
             "labels": [
                 [multiplicity, root, label]
-                for (multiplicity, root), (_, label) in (
-                    final_subspace.labels or {}
-                ).items()
+                for (multiplicity, root), label in final_subspace.labels.items()
             ],
         }
 

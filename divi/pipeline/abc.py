@@ -240,20 +240,19 @@ class PipelineEnv:
     artifacts: dict = field(default_factory=dict)
     """Mutable output dict populated during execution (e.g. ``circuit_count``)."""
 
-    _progress_emitter: ProgressEmitter | None = field(
+    _progress: tuple[ProgressEmitter, Hashable] | None = field(
         default=None, init=False, repr=False
     )
-    _progress_key: Hashable | None = field(default=None, init=False, repr=False)
 
-    cancellation_event: Event | None = None
-    """Threading event signalling cancellation (set by ProgramEnsemble)."""
+    cancellation_event: Event = field(default_factory=Event)
+    """Threading event signalling cancellation (set by Ctrl+C or a
+    ProgramEnsemble)."""
 
-    rng: np.random.Generator | None = None
+    rng: np.random.Generator = field(default_factory=np.random.default_rng)
     """Random generator for stochastic stage decisions (e.g. ``weighted_random``
     shot allocation or random shadows). Programs pass their own generator, seeded
-    by the program's ``seed``. When ``None``, stages that need randomness
-    construct a fresh, unseeded generator, which means they are not
-    reproducible."""
+    by the program's ``seed``; the default is unseeded, so a pipeline run without
+    one is not reproducible."""
 
     evaluation_counter: int = 0
     """Index of the current optimizer evaluation, bumped once per cost call.
@@ -288,15 +287,6 @@ class PipelineEnv:
     axes_to_preserve: tuple[str, ...] = ()
     """Stage axes that should not be reduced away. Advanced callers use this
     when they need branch-level results after normal downstream reductions."""
-
-    def _bind_progress(
-        self,
-        progress_emitter: ProgressEmitter | None,
-        progress_key: Hashable | None,
-    ) -> None:
-        """Bind internal reporting transport for this pipeline run."""
-        self._progress_emitter = progress_emitter
-        self._progress_key = progress_key
 
     @property
     def effective_shots(self) -> int:
