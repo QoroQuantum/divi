@@ -1173,8 +1173,8 @@ class QoroService(AsyncJobBackend):
 
             for result in data["results"]:
                 encoded = result["results"]
-                result["results"] = _decode_histogram_b64(encoded)
                 if encoded and encoded.get("payload"):
+                    result["results"] = _decode_histogram_b64(encoded)
                     histograms.append(result)
             all_results.extend(data["results"])
 

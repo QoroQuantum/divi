@@ -118,16 +118,8 @@ def _build_prefix_index(
     return index, lengths
 
 
-def _build_node_prefix_index(node: MetaCircuit) -> PrefixIndex | None:
-    """Build the prefix index over ``node.qasm_bodies`` (an upstream stage's
-    parked partials), or ``None`` when none are present."""
-    if node.qasm_bodies:
-        return _build_prefix_index(node.qasm_bodies)
-    return None
-
-
 def _lookup_or_serialize(
-    prefix_index: PrefixIndex | None,
+    prefix_index: PrefixIndex,
     body_tag: tuple,
     dag: DAGCircuit,
     precision: int,
@@ -146,18 +138,17 @@ def _lookup_or_serialize(
     non-match means a body that was never data-fanned, whose ``dag`` is fully
     parametric and serialises correctly.
     """
-    if prefix_index is not None:
-        index, lengths = prefix_index
-        for n in lengths:
-            body = index.get(body_tag[:n])
-            if body is not None:
-                return body
+    index, lengths = prefix_index
+    for n in lengths:
+        body = index.get(body_tag[:n])
+        if body is not None:
+            return body
     return _qasm_body_cached(dag, precision)
 
 
 def _serialize_circuit_bodies(node: MetaCircuit) -> tuple[tuple[tuple, str], ...]:
     """Serialize every body DAG to QASM, preferring upstream-parked partials."""
-    prefix_index = _build_node_prefix_index(node)
+    prefix_index = _build_prefix_index(node.qasm_bodies)
     return tuple(
         (tag, _lookup_or_serialize(prefix_index, tag, dag, node.precision))
         for tag, dag in node.circuit_bodies
@@ -169,7 +160,7 @@ def _fast_prepare(
     body_tag: tuple,
     dag: DAGCircuit,
     *,
-    prefix_index: PrefixIndex | None = None,
+    prefix_index: PrefixIndex,
 ):
     """Build a parametric QASM template for one body.
 
@@ -321,7 +312,7 @@ class ParameterBindingStage(BundleStage):
                 out[key] = node.set_qasm_bodies(_serialize_circuit_bodies(node))
                 continue
 
-            prefix_index = _build_node_prefix_index(node)
+            prefix_index = _build_prefix_index(node.qasm_bodies)
             bound = _iterate_bodies_over_param_sets(
                 node,
                 param_sets,

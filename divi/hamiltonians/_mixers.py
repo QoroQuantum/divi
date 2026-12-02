@@ -79,13 +79,12 @@ def x_mixer(n_qubits: int) -> SparsePauliOp:
     """Return the standard QAOA X mixer ``sum_i X_i``."""
     if n_qubits < 0:
         raise ValueError("n_qubits must be non-negative.")
-    if n_qubits == 0:
-        return SparsePauliOp.from_list([("", 0.0)])
     return SparsePauliOp.from_list(
         [
             (build_single_pauli_label(n_qubits, qubit, "X"), 1.0)
             for qubit in range(n_qubits)
-        ]
+        ],
+        num_qubits=n_qubits,
     )
 
 
@@ -99,16 +98,13 @@ def xy_mixer(
     isolated trailing qubits.
     """
     edges, _, n_qubits = _resolve_edges_nodes_and_width(graph, n_qubits, "xy_mixer")
-    if n_qubits == 0:
-        return SparsePauliOp.from_list([("", 0.0)])
-
-    terms: list[tuple[str, float]] = [
-        (build_two_pauli_label(n_qubits, left, right, pauli), 0.5)
-        for (left, right), pauli in itertools.product(edges, "XY")
-    ]
-    if not terms:
-        return SparsePauliOp.from_list([("I" * n_qubits, 0.0)])
-    return SparsePauliOp.from_list(terms)
+    return SparsePauliOp.from_list(
+        [
+            (build_two_pauli_label(n_qubits, left, right, pauli), 0.5)
+            for (left, right), pauli in itertools.product(edges, "XY")
+        ],
+        num_qubits=n_qubits,
+    )
 
 
 def bit_driver(n_qubits: int, b: int) -> SparsePauliOp:
@@ -121,14 +117,13 @@ def bit_driver(n_qubits: int, b: int) -> SparsePauliOp:
         raise ValueError(f"'b' must be either 0 or 1, got {b}")
     if n_qubits < 0:
         raise ValueError("n_qubits must be non-negative.")
-    if n_qubits == 0:
-        return SparsePauliOp.from_list([("", 0.0)])
     coeff = 1.0 if b == 1 else -1.0
     return SparsePauliOp.from_list(
         [
             (build_single_pauli_label(n_qubits, qubit, "Z"), coeff)
             for qubit in range(n_qubits)
-        ]
+        ],
+        num_qubits=n_qubits,
     )
 
 
@@ -169,14 +164,12 @@ def edge_driver(
     edges, nodes, n_qubits = _resolve_edges_nodes_and_width(
         graph, n_qubits, "edge_driver"
     )
-    if n_qubits == 0:
-        return SparsePauliOp.from_list([("", 0.0)])
 
     # Constant Hamiltonian (no preference).
     if len(reward) == 0 or len(reward) == 4:
         return SparsePauliOp.from_list(
-            [(build_single_pauli_label(n_qubits, qubit, "I"), 1.0) for qubit in nodes]
-            or [("I" * n_qubits, 0.0)]
+            [(build_single_pauli_label(n_qubits, qubit, "I"), 1.0) for qubit in nodes],
+            num_qubits=n_qubits,
         )
 
     # Collapse undirected edges by removing "01" duplicate.
@@ -199,9 +192,7 @@ def edge_driver(
         elif selector == "11":
             terms.extend([(zz, 0.25 * sign), (zl, -0.25 * sign), (zr, -0.25 * sign)])
 
-    if not terms:
-        return SparsePauliOp.from_list([("I" * n_qubits, 0.0)])
-    return SparsePauliOp.from_list(terms)
+    return SparsePauliOp.from_list(terms, num_qubits=n_qubits)
 
 
 _MAX_BIT_FLIP_DEGREE = 16
@@ -238,9 +229,6 @@ def bit_flip_mixer(graph: nx.Graph, b: int) -> SparsePauliOp:
             )
 
     n_qubits = (int(max(nodes)) + 1) if nodes else 0
-    if n_qubits == 0:
-        return SparsePauliOp.from_list([("", 0.0)])
-
     sign = 1.0 if b == 0 else -1.0
     terms: list[tuple[str, float]] = []
     for vertex in nodes:
@@ -257,4 +245,4 @@ def bit_flip_mixer(graph: nx.Graph, b: int) -> SparsePauliOp:
                     qubit_paulis.append((int(neighbour), op))
             terms.append((build_multi_pauli_label(n_qubits, qubit_paulis), coeff))
 
-    return SparsePauliOp.from_list(terms)
+    return SparsePauliOp.from_list(terms, num_qubits=n_qubits)

@@ -26,13 +26,10 @@ def _decode_histogram_b64(encoded: dict) -> dict[str, int]:
     ``qh2`` is the same container with a ULEB128 width, which the cloud emits
     for circuits wider than 255 qubits.
 
-    If `encoded` is None, returns None.
-    If `encoded` is an empty dict or has a missing/empty payload, returns `encoded` unchanged.
-    Otherwise, decodes the payload and returns a dict mapping bitstrings to counts.
+    Raises:
+        ValueError: If the encoding is unsupported or the payload does not
+            decode to the declared format.
     """
-    if not encoded or not encoded.get("payload"):
-        return encoded
-
     encoding = encoded.get("encoding")
     if encoding not in ("qh1", "qh2"):
         raise ValueError(f"Unsupported encoding: {encoding}")

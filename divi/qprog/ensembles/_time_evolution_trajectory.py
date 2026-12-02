@@ -190,7 +190,7 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
             )
             return
 
-        template_meta, t_param = self._maybe_build_template()
+        template_meta = self._maybe_build_template()
         if self._fixed_step is None:
             n_steps = [self._n_steps] * len(self._time_points)
         else:
@@ -204,7 +204,6 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
                 n_steps=steps,
                 seed=_time_point_seed(self._seed, t),
                 _template_meta=template_meta,
-                _template_param=t_param,
                 **self._build_program_kwargs(),
             )
 
@@ -240,9 +239,10 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
             return replace(strategy, seed=_time_point_seed(strategy.seed, time))
         return copy.deepcopy(strategy)
 
-    def _maybe_build_template(self) -> tuple[MetaCircuit | None, Parameter | None]:
-        """Build a parametric MetaCircuit shared across all time-point
-        programs, or return ``(None, None)`` when caching does not apply.
+    def _maybe_build_template(self) -> MetaCircuit | None:
+        """Build a parametric MetaCircuit, with the evolution time as its one
+        parameter, shared across all time-point programs, or return ``None``
+        when caching does not apply.
 
         The template is built only when the trotterization strategy is
         :class:`ExactTrotterization` (QDrift's per-program random sampling
@@ -253,11 +253,11 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
         """
         strategy = self._trotterization_strategy
         if strategy is not None and not isinstance(strategy, ExactTrotterization):
-            return None, None
+            return None
         if self._fixed_step is not None:
-            return None, None
+            return None
         if len(self._time_points) < _CACHE_MIN_TIME_POINTS:
-            return None, None
+            return None
 
         t_param = Parameter("t")
         try:
@@ -278,16 +278,16 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
                 "falling back to per-program circuit construction.",
                 exc_info=True,
             )
-            return None, None
+            return None
 
         if not template.circuit_bodies:
             logger.warning(
                 "TimeEvolutionTrajectory: probe produced an empty MetaCircuit; "
                 "falling back to per-program circuit construction."
             )
-            return None, None
+            return None
 
-        return replace(template, parameters=(t_param,)), t_param
+        return replace(template, parameters=(t_param,))
 
     def aggregate_results(self) -> dict[float, dict | float | list[float]]:
         """Aggregate results into a time-ordered mapping.

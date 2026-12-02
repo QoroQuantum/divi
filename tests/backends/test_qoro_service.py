@@ -2004,16 +2004,27 @@ class TestQoroServiceMock:
         assert service.delete_job(make_execution_result("job_1")) is response
         mock_make_request.assert_called_once_with("delete", "job/job_1", timeout=50)
 
-    def test_get_job_results_of_an_empty_job_decodes_nothing(
-        self, mocker, qoro_service_factory
+    @pytest.mark.parametrize(
+        "results",
+        [
+            pytest.param([], id="no-results"),
+            pytest.param([{"label": "c0", "results": None}], id="null-results"),
+            pytest.param(
+                [{"label": "c0", "results": {"encoding": "qh1", "payload": ""}}],
+                id="empty-payload",
+            ),
+        ],
+    )
+    def test_get_job_results_decodes_nothing_without_a_payload(
+        self, mocker, qoro_service_factory, results
     ):
         service = qoro_service_factory()
-        _serve_job_results(mocker, service, [{"next": None, "results": []}])
+        _serve_job_results(mocker, service, [{"next": None, "results": results}])
         decode = mocker.patch("divi.backends.runners._qoro._decode_histogram_b64")
 
         result = service.get_job_results(make_execution_result("job_1"))
 
-        assert result.results == []
+        assert result.results == results
         decode.assert_not_called()
 
     def test_get_job_results_raises_a_decoding_error(
@@ -2079,10 +2090,6 @@ class TestQoroServiceMock:
     def test_get_job_results_single_page(self, mocker, qoro_service_factory):
         """Results fit in one page — next is None, no further requests."""
         service = qoro_service_factory()
-        mocker.patch(
-            "divi.backends.runners._qoro._decode_histogram_b64",
-            side_effect=lambda x: x,
-        )
         page = {
             "count": 2,
             "next": None,
@@ -2188,10 +2195,6 @@ class TestQoroServiceMock:
     ):
         """160 results across two pages — all are collected."""
         service = qoro_service_factory()
-        mocker.patch(
-            "divi.backends.runners._qoro._decode_histogram_b64",
-            side_effect=lambda x: x,
-        )
 
         page1_results = [{"label": f"c{i}", "results": {"v": i}} for i in range(100)]
         page2_results = [
@@ -2221,10 +2224,6 @@ class TestQoroServiceMock:
     ):
         """HTTP error on the second page propagates correctly."""
         service = qoro_service_factory()
-        mocker.patch(
-            "divi.backends.runners._qoro._decode_histogram_b64",
-            side_effect=lambda x: x,
-        )
 
         page1 = {
             "count": 160,
@@ -2995,9 +2994,6 @@ def test_a_job_type_other_than_execute_needs_ham_ops(submit_circuits_mock, job_t
 
 def test_get_job_results_follows_every_page(mocker, qoro_service_factory):
     service = qoro_service_factory()
-    mocker.patch(
-        f"{_qoro_service.__name__}._decode_histogram_b64", side_effect=lambda x: x
-    )
     pages = [
         {"next": next_page, "results": [{"label": f"c{i}", "results": {}}]}
         for i, next_page in enumerate(["page-2", "page-3", None])

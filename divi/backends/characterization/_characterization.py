@@ -313,19 +313,20 @@ def _serialize_qubo_for_wire(problem: "BinaryOptimizationProblem") -> dict:
 
 
 def _attach_penalty_components(
-    wire_options: dict | None, problem: "BinaryOptimizationProblem"
-) -> dict | None:
-    """Attach the problem's cost/penalty split, when it has one, for the report's penalty section."""
+    wire_options: dict, problem: "BinaryOptimizationProblem"
+) -> None:
+    """Add the problem's cost/penalty split, when it has one, to ``wire_options``
+    in place, for the report's penalty section."""
     penalty_canonical = problem.penalty_canonical_problem
     if penalty_canonical is None:
-        return wire_options
-    options = dict(wire_options or {})
+        return
     idx = problem.canonical_problem.variable_to_idx
-    options["cost_qubo"] = _serialize_qubo_component_legacy(
+    wire_options["cost_qubo"] = _serialize_qubo_component_legacy(
         problem.objective_canonical_problem, idx
     )
-    options["penalty_qubo"] = _serialize_qubo_component_legacy(penalty_canonical, idx)
-    return options
+    wire_options["penalty_qubo"] = _serialize_qubo_component_legacy(
+        penalty_canonical, idx
+    )
 
 
 @dataclass
@@ -747,9 +748,9 @@ class CharacterizationOptions(BaseModel):
                         )
         return self
 
-    def _to_wire(self) -> dict | None:
-        """Serialise to the wire-format options dict (or ``None`` if empty)."""
-        options = {
+    def _to_wire(self) -> dict:
+        """Serialise to the wire-format options dict, without unset options."""
+        return {
             k: v
             for k, v in {
                 "ansatz": (
@@ -766,7 +767,6 @@ class CharacterizationOptions(BaseModel):
             }.items()
             if v
         }
-        return options or None
 
 
 def _wrap_response(data: dict, service: QoroService) -> CharacterizationResult:
@@ -907,13 +907,12 @@ def characterize_and_validate(
     _validate_reference_states(problem, reference_states, options.n_qubits)
 
     wire_qubo = _serialize_qubo_for_wire(problem)
-    wire_options = _attach_penalty_components(options._to_wire(), problem)
+    wire_options = options._to_wire()
+    _attach_penalty_components(wire_options, problem)
 
     # Factored payloads hide their dimension in byte arrays, so send it
     # explicitly for credit billing and backend validation.
     if wire_qubo.get("_format") == "factored_v1":
-        if wire_options is None:
-            wire_options = {}
         wire_options.setdefault("n_qubits", wire_qubo["n"])
 
     data = service.characterize_and_validate(

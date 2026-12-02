@@ -1053,11 +1053,10 @@ class TestParametricTemplate:
             observable=_Z0_2Q,
             backend=dummy_simulator,
         )
-        template, t_param = traj._maybe_build_template()
+        template = traj._maybe_build_template()
 
         assert template is not None
-        assert t_param is not None
-        assert template.parameters == (t_param,)
+        (t_param,) = template.parameters
         n_pe = sum(
             1
             for _, dag in template.circuit_bodies
@@ -1078,8 +1077,9 @@ class TestParametricTemplate:
             observable=obs,
             backend=dummy_simulator,
         )
-        template, t_param = traj._maybe_build_template()
-        assert template is not None and t_param is not None
+        template = traj._maybe_build_template()
+        assert template is not None
+        (t_param,) = template.parameters
 
         # Bind at a third time point and compare to a fresh build there.
         t_test = 0.7
@@ -1106,8 +1106,9 @@ class TestParametricTemplate:
         )
         traj.create_programs()
         programs = list(traj.programs.values())
-        template, t_param = programs[0]._template_meta, programs[0]._template_param
+        template = programs[0]._template_meta
         assert template is not None
+        (t_param,) = template.parameters
 
         fresh = _build_meta_at(
             cache_test_hamiltonian, _Z0_2Q, 0.7, dummy_simulator, **settings
@@ -1160,7 +1161,6 @@ class TestCacheGating:
         assert len(traj.programs) == len(time_points)
         for prog in traj.programs.values():
             assert prog._template_meta is not None
-            assert prog._template_param is not None
         templates = {id(p._template_meta) for p in traj.programs.values()}
         assert len(templates) == 1
 
@@ -1222,7 +1222,6 @@ class TestCacheGating:
         assert len(traj.programs) == 5
         for prog in traj.programs.values():
             assert prog._template_meta is None
-            assert prog._template_param is None
 
 
 @pytest.mark.parametrize(
@@ -1249,8 +1248,9 @@ def test_bound_angles_match_fresh_at_third_t(
         n_steps=n_steps,
         order=order,
     )
-    template, t_param = traj._maybe_build_template()
-    assert template is not None and t_param is not None
+    template = traj._maybe_build_template()
+    assert template is not None
+    (t_param,) = template.parameters
 
     t_test = 0.7
     m_fresh = _build_meta_at(

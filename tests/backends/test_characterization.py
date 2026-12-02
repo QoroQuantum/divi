@@ -1373,7 +1373,7 @@ class TestTopLevelCharacterize:
         }
 
     def test_default_options_send_nothing(self):
-        assert CharacterizationOptions()._to_wire() is None
+        assert CharacterizationOptions()._to_wire() == {}
 
     def test_a_penalised_problem_sends_its_cost_and_penalty(
         self, mocker, qoro_service_factory
@@ -1537,8 +1537,7 @@ def test_job_type_characterize_has_validate_wire_value():
 def test_options_accept_numpy_scalars_and_serialise_to_json(kwargs):
     wire = CharacterizationOptions(**kwargs)._to_wire()
 
-    assert wire is not None
-    json.dumps(wire)
+    assert json.loads(json.dumps(wire)).keys() == kwargs.keys()
 
 
 def test_options_hold_numpy_scalars_as_builtin_types():

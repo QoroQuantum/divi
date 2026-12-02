@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Self
 
 import numpy as np
-from qiskit.circuit import Parameter, QuantumCircuit
+from qiskit.circuit import QuantumCircuit
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
@@ -228,7 +228,6 @@ class TimeEvolution(_EvolutionProgram):
         initial_state: InitialState | None = None,
         observable: SparsePauliOp | Sequence[SparsePauliOp] | None = None,
         _template_meta: MetaCircuit | None = None,
-        _template_param: Parameter | None = None,
         **kwargs,
     ):
         """Initialise TimeEvolution.
@@ -275,16 +274,7 @@ class TimeEvolution(_EvolutionProgram):
             **kwargs,
         )
 
-        if (_template_meta is None) != (_template_param is None):
-            missing = (
-                "_template_param" if _template_meta is not None else "_template_meta"
-            )
-            raise ValueError(
-                f"_template_meta and _template_param must be provided together; "
-                f"got {missing}=None."
-            )
         self._template_meta = _template_meta
-        self._template_param = _template_param
 
     @property
     def results(self) -> dict[str, float] | float | list[float]:

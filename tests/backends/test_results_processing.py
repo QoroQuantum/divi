@@ -33,15 +33,6 @@ class TestQoroServiceUtilities:
 
     # --- Top-level Wrapper Function Tests ---
 
-    def test_decode_histogram_b64_empty_or_no_payload(self):
-        """Tests that _decode_histogram_b64 handles empty inputs correctly."""
-        assert _decode_histogram_b64(None) is None
-        assert _decode_histogram_b64({}) == {}
-        assert _decode_histogram_b64({"encoding": "qh1", "payload": ""}) == {
-            "encoding": "qh1",
-            "payload": "",
-        }
-
     def test_decode_histogram_b64_unsupported_encoding(self):
         """Tests that _decode_histogram_b64 raises an error for unsupported encodings."""
         with pytest.raises(ValueError, match="Unsupported encoding: invalid"):

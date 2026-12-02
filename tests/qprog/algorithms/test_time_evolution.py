@@ -248,22 +248,6 @@ class TestTimeEvolutionInitialization:
 
         assert te.observable == (_Z0_2Q, _Z1_2Q)
 
-    def test_template_requires_its_parameter(
-        self, two_qubit_hamiltonian, dummy_simulator
-    ):
-        with pytest.raises(
-            ValueError,
-            match=exact_match(
-                "_template_meta and _template_param must be provided together; "
-                "got _template_param=None."
-            ),
-        ):
-            TimeEvolution(
-                hamiltonian=two_qubit_hamiltonian,
-                backend=dummy_simulator,
-                _template_meta=object(),
-            )
-
 
 class TestTimeEvolutionGenerateCircuits:
     def test_evolution_routine_declares_a_one_time_cadence(
