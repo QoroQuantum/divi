@@ -49,7 +49,7 @@ def _require_measurements(batch_key, node: MetaCircuit) -> None:
 def _effective_bodies(mc: MetaCircuit) -> tuple:
     """The bodies :func:`_compile_batch` would lower — rendered QASM when
     the binding stage has run, the DAGs otherwise."""
-    return mc.qasm_bodies or mc.circuit_bodies or ()
+    return mc.qasm_bodies or mc.circuit_bodies
 
 
 def reject_colliding_body_tags(

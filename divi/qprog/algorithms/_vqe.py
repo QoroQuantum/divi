@@ -104,9 +104,8 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self.current_iteration = 0
 
         self._problem = problem
-        hamiltonian = problem.hamiltonian.simplify(atol=0)
-        self.n_qubits = _require_qiskit_num_qubits(hamiltonian.num_qubits)
-        self.cost_hamiltonian = hamiltonian
+        self.n_qubits = _require_qiskit_num_qubits(problem.hamiltonian.num_qubits)
+        self.cost_hamiltonian = problem.hamiltonian
 
         # Resolve & store initial state (n_qubits is now set)
         if initial_state is None:
@@ -130,13 +129,8 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         """The problem's electron and spin counts, for chemistry ansätze."""
         if self._problem.n_electrons is None:
             return None
-        has_spin = (
-            self._problem.n_alpha is not None and self._problem.n_beta is not None
-        )
         return ElectronCounts(
-            self._problem.n_electrons,
-            self._problem.n_alpha if has_spin else None,
-            self._problem.n_beta if has_spin else None,
+            self._problem.n_electrons, self._problem.n_alpha, self._problem.n_beta
         )
 
     def _initialize_param_sets(self) -> npt.NDArray[np.float64]:
@@ -188,14 +182,13 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
             super().sample_solution(self._resolve_sample_params(params), **kwargs)
 
-            if best_probs := self._results.get("best_probs"):
-                best_measurement_probs = next(iter(best_probs.values()))
-                eigenstate_bitstring = max(
-                    best_measurement_probs, key=best_measurement_probs.__getitem__
-                )
-                self._results["eigenstate"] = np.fromiter(
-                    eigenstate_bitstring, dtype=np.int32
-                )
+            best_measurement_probs = next(iter(self._results["best_probs"].values()))
+            eigenstate_bitstring = max(
+                best_measurement_probs, key=best_measurement_probs.__getitem__
+            )
+            self._results["eigenstate"] = np.fromiter(
+                eigenstate_bitstring, dtype=np.int32
+            )
 
             self._progress_emitter(
                 ProgressEvent.show(

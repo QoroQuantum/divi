@@ -38,6 +38,7 @@ from divi.qprog._program_checkpoint import (
     OptimizerConfig,
     SubclassState,
     VQACheckpoint,
+    VQAIterationCheckpoint,
 )
 from divi.qprog.checkpointing import CheckpointConfig, list_checkpoints
 from divi.qprog.checkpointing.names import (
@@ -191,17 +192,11 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "expectation values)."
             )
 
-    def _make_checkpoint(
-        self,
-        checkpoint_dir: Path,
-    ) -> VQACheckpoint:
-        return VQACheckpoint.from_program(self, kind="program_completion")
+    def _make_checkpoint(self, checkpoint_dir: Path) -> VQACheckpoint:
+        return VQACheckpoint.from_program(self)
 
     def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
-        checkpoint = VQACheckpoint.model_validate_json(checkpoint_json)
-        if checkpoint.kind != "program_completion":
-            raise ValueError("Expected a completed VQA checkpoint.")
-        self._apply_checkpoint_state(checkpoint)
+        self._apply_checkpoint_state(VQACheckpoint.model_validate_json(checkpoint_json))
 
     def __init__(
         self,
@@ -395,9 +390,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         Returns:
             list[npt.NDArray[np.float64]]: One array per completed callback.
             Use ``numpy.vstack(...)`` for a 2D sample matrix (e.g. PCA).
-
-        Raises:
-            RuntimeError: If internal loss and parameter histories are out of sync.
         """
         if not self._has_run_optimization():
             warn(
@@ -410,12 +402,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         if mode == "all_evaluated":
             return [row.copy() for row in self._param_history]
-
-        if len(self._losses_history) != len(self._param_history):
-            raise RuntimeError(
-                "losses_history and _param_history length mismatch; cannot select "
-                "best_per_iteration rows."
-            )
 
         best_blocks: list[npt.NDArray[np.float64]] = []
         non_finite: list[int] = []
@@ -553,10 +539,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
     # --- Serialization Adapters (For Pydantic) ---
     @property
-    def _serialized_program_type(self) -> str:
-        return type(self).__name__
-
-    @property
     def _serialized_rng_state(self) -> Mapping[str, Any]:
         return self._rng.bit_generator.state
 
@@ -614,14 +596,14 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
     @property
     def cost_hamiltonian(self) -> SparsePauliOp:
-        """The cost Hamiltonian, validated and coerced to ``SparsePauliOp`` on
-        assignment."""
+        """The cost Hamiltonian, validated, coerced to ``SparsePauliOp`` and
+        simplified on assignment."""
         return self._cost_hamiltonian
 
     @cost_hamiltonian.setter
     def cost_hamiltonian(self, hamiltonian: ObservableLike) -> None:
         self._cost_hamiltonian = self._check_width(
-            "cost_hamiltonian", to_spo(hamiltonian)
+            "cost_hamiltonian", to_spo(hamiltonian).simplify(atol=0)
         )
         self._drop_built_circuits()
 
@@ -711,7 +693,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self._require_checkpointable_optimizer().save_state(checkpoint_path)
 
         # 2. Save Program State (Pydantic pulls data via validation_aliases)
-        state = VQACheckpoint.from_program(self, kind="iteration")
+        state = VQAIterationCheckpoint.from_program(self)
 
         state_file = checkpoint_path / PROGRAM_STATE_FILE
         atomic_write(state_file, state.model_dump_json(indent=2))
@@ -734,14 +716,12 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         cls,
         checkpoint_dir: Path | str,
         subdirectory: str | None = None,
-    ) -> tuple[Path, VQACheckpoint]:
+    ) -> tuple[Path, VQAIterationCheckpoint]:
         """Read and validate the program portion of a checkpoint."""
         checkpoint_path = cls._resolve_checkpoint_path(checkpoint_dir, subdirectory)
         state = load_checkpoint_model(
-            checkpoint_path / PROGRAM_STATE_FILE, VQACheckpoint
+            checkpoint_path / PROGRAM_STATE_FILE, VQAIterationCheckpoint
         )
-        if state.kind != "iteration":
-            raise ValueError("Expected an iterative VQA checkpoint.")
         if state.program_type != cls.__name__:
             raise ValueError(
                 f"Checkpoint contains {state.program_type}, not {cls.__name__}."
@@ -750,12 +730,10 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
     @staticmethod
     def _load_checkpoint_optimizer(
-        checkpoint_path: Path, state: VQACheckpoint
+        checkpoint_path: Path, state: VQAIterationCheckpoint
     ) -> CheckpointableOptimizer:
         """Reconstruct the optimizer recorded in a program checkpoint."""
         opt_config = state.optimizer_config
-        if opt_config is None:
-            raise ValueError("Iterative checkpoint has no optimizer configuration.")
         optimizer_class = _CHECKPOINTABLE_OPTIMIZERS.get(opt_config.type)
         if optimizer_class is None:
             supported = ", ".join(sorted(_CHECKPOINTABLE_OPTIMIZERS))
@@ -785,7 +763,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             self._restore_completion(checkpoint_dir)
 
     def _restore_loaded_checkpoint(
-        self, checkpoint_path: Path, state: VQACheckpoint
+        self, checkpoint_path: Path, state: VQAIterationCheckpoint
     ) -> None:
         """Apply an already loaded checkpoint to this program."""
         optimizer = self._load_checkpoint_optimizer(checkpoint_path, state)

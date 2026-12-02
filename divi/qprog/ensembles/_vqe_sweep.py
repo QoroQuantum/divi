@@ -280,10 +280,6 @@ def _transform_bonds(
             new_length = (
                 old_length * value if transform_type == "scale" else old_length + value
             )
-            if new_length == 0.0:
-                raise RuntimeError(
-                    "New bond length can't be zero after transformation."
-                )
             new_zmatrix.append(entry._replace(bond_length=new_length))
         else:
             new_zmatrix.append(entry)
@@ -650,8 +646,7 @@ class VQEHyperparameterSweep(ProgramEnsemble):
                 "visualisation for problem sweeps is not implemented."
             )
 
-        if self._executor is not None:
-            self.join()
+        self.join()
 
         # Every configured ansatz, not only those whose programs completed.
         unique_ansatze = self.ansatze

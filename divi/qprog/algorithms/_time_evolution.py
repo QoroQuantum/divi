@@ -220,13 +220,10 @@ class TimeEvolution(_EvolutionProgram):
     (``ExactTrotterization``, ``QDrift``) for term selection and approximation.
     """
 
-    def _make_checkpoint(
-        self,
-        checkpoint_dir: Path,
-    ) -> _TimeEvolutionCheckpoint:
+    def _make_checkpoint(self, checkpoint_dir: Path) -> _TimeEvolutionCheckpoint:
         if not self.has_results():
             raise RuntimeError("TimeEvolution has no completed results to checkpoint.")
-        return _TimeEvolutionCheckpoint._from_program(self)
+        return _TimeEvolutionCheckpoint.from_program(self)
 
     def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = _TimeEvolutionCheckpoint.model_validate_json(checkpoint_json)
@@ -394,11 +391,6 @@ class TimeEvolution(_EvolutionProgram):
             result = self.evaluate(
                 self._evolution_params(), self._evolution_preprocessor()
             )
-
-            if len(result) != 1:
-                raise RuntimeError(
-                    f"Expected exactly 1 pipeline result, got {len(result)}."
-                )
             (raw,) = result.values()
             self._results["evolved_state_measurement"] = self._convert_measurement(raw)
             self._emit_finished()
@@ -428,7 +420,7 @@ class _IncrementalTrajectory(_EvolutionProgram):
             raise RuntimeError(
                 "_IncrementalTrajectory has no completed results to checkpoint."
             )
-        return _IncrementalTrajectoryCheckpoint._from_program(self)
+        return _IncrementalTrajectoryCheckpoint.from_program(self)
 
     def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:
         checkpoint = _IncrementalTrajectoryCheckpoint.model_validate_json(

@@ -220,42 +220,34 @@ class GraphProblemBase(QAOAProblem):
         for local_node in candidate_decoded:
             extended[position[reverse_map[local_node]]] = 1
 
-        for isolated, value in zip(self._isolated_positions, self._isolated_values):
+        positions, values = self._isolated
+        for isolated, value in zip(positions, values):
             extended[isolated] = value
 
         return extended
 
     @cached_property
-    def _isolated_positions(self) -> np.ndarray:
+    def _isolated(self) -> tuple[np.ndarray, np.ndarray]:
         """Qubit positions of the nodes without an edge to another node, which
-        partitioning leaves out of every cluster."""
+        partitioning leaves out of every cluster, and each one's trivially
+        optimal value: ``_self_loop_value`` with a self-loop, ``_isolated_value``
+        otherwise."""
         if not self._supports_partitioning:
-            return np.empty(0, dtype=np.intp)
-        linked = {qubit for u, v in self._qubit_edges if u != v for qubit in (u, v)}
-        return np.array(
-            [qubit for qubit in range(len(self._wire_labels)) if qubit not in linked],
-            dtype=np.intp,
-        )
-
-    @cached_property
-    def _isolated_values(self) -> np.ndarray:
-        """Trivially optimal value of each isolated node: ``_self_loop_value`` for
-        one with a self-loop, ``_isolated_value`` otherwise."""
-        if not self._isolated_positions.size:
-            return np.empty(0, dtype=np.int64)
+            return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.int64)
+        linked = {q for u, v in self._qubit_edges if u != v for q in (u, v)}
         looped = {u for u, v in self._qubit_edges if u == v}
-        return np.array(
-            [
-                self._self_loop_value if qubit in looped else self._isolated_value
-                for qubit in self._isolated_positions
-            ],
-            dtype=np.int64,
-        )
+        positions = [q for q in range(len(self._wire_labels)) if q not in linked]
+        values = [
+            self._self_loop_value if q in looped else self._isolated_value
+            for q in positions
+        ]
+        return np.array(positions, dtype=np.intp), np.array(values, dtype=np.int64)
 
     def _fill_isolated(self, solution: Sequence[int] | np.ndarray) -> np.ndarray:
         """``solution`` with every isolated node at its trivially optimal value."""
         bits = np.array(solution, dtype=np.int64)
-        bits[self._isolated_positions] = self._isolated_values
+        positions, values = self._isolated
+        bits[positions] = values
         return bits
 
     @cached_property
@@ -479,8 +471,9 @@ class MaxCliqueProblem(_VertexSubsetProblem):
     def _fill_isolated(self, solution: Sequence[int] | np.ndarray) -> np.ndarray:
         """``solution``, with the first isolated node selected when nothing is."""
         bits = super()._fill_isolated(solution)
-        if not bits.any() and self._isolated_positions.size:
-            bits[self._isolated_positions[0]] = 1
+        positions, _ = self._isolated
+        if not bits.any() and positions.size:
+            bits[positions[0]] = 1
         return bits
 
     def compute_energy(self, bitstring: str) -> float:

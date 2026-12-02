@@ -302,6 +302,24 @@ def test_reassigning_the_cost_hamiltonian_rebuilds_the_cost_circuit(
 
 
 @pytest.mark.parametrize(
+    ("terms", "expected"),
+    [
+        ([("ZZ", 1.0), ("ZZ", 0.5), ("XI", 0.0)], [("ZZ", 1.5)]),
+        ([("ZZ", 0.0)], [("II", 0.0)]),
+    ],
+    ids=["merges_and_drops_zeros", "zero_keeps_one_term"],
+)
+def test_assigned_cost_hamiltonian_is_simplified(
+    dummy_simulator, default_optimizer, terms, expected
+):
+    vqe = _two_qubit_ry_vqe(dummy_simulator, default_optimizer)
+
+    vqe.cost_hamiltonian = SparsePauliOp.from_list(terms)
+
+    assert vqe.cost_hamiltonian == SparsePauliOp.from_list(expected)
+
+
+@pytest.mark.parametrize(
     ("replacement", "message"),
     [
         (

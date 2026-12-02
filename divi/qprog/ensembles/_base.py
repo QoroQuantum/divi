@@ -363,16 +363,6 @@ def _resolve_worker_count(batch_config: BatchConfig, n_programs: int) -> int:
     )
 
 
-def _sampling_type_error(
-    action: str, prog_id: Any, program: QuantumProgram
-) -> TypeError:
-    return TypeError(
-        f"{action} requires variational solution-sampling sub-programs "
-        f"(VariationalQuantumAlgorithm + SolutionSamplingMixin); program "
-        f"{prog_id!r} is {type(program).__name__}."
-    )
-
-
 def _validate_sampling_programs(
     programs: Mapping[Any, QuantumProgram], *, action: str
 ) -> dict[Any, VariationalQuantumAlgorithm]:
@@ -382,7 +372,11 @@ def _validate_sampling_programs(
         if not isinstance(program, VariationalQuantumAlgorithm) or not isinstance(
             program, SolutionSamplingMixin
         ):
-            raise _sampling_type_error(action, prog_id, program)
+            raise TypeError(
+                f"{action} requires variational solution-sampling sub-programs "
+                f"(VariationalQuantumAlgorithm + SolutionSamplingMixin); program "
+                f"{prog_id!r} is {type(program).__name__}."
+            )
         validated[prog_id] = program
     return validated
 
@@ -405,7 +399,8 @@ def _resolve_sampling_params(
             resolved array's last axis does not match the program's
             ``n_layers * n_params_per_layer``.
         TypeError: If any program is not a
-            :class:`~divi.qprog.VariationalQuantumAlgorithm`.
+            :class:`~divi.qprog.VariationalQuantumAlgorithm` with
+            :class:`~divi.qprog.mixins.SolutionSamplingMixin`.
     """
     if len(programs) == 0:
         raise RuntimeError("No programs to sample.")
@@ -621,7 +616,15 @@ class ProgramEnsemble(ABC):
 
     @programs.setter
     def programs(self, value: dict):
-        """Set the programs dictionary; :meth:`run` uses it for its first round."""
+        """Set the programs dictionary; :meth:`run` uses it for its first round.
+
+        Raises:
+            RuntimeError: While an ensemble round is running.
+        """
+        if self._executor is not None:
+            raise RuntimeError(
+                "Cannot replace programs while an ensemble round is running."
+            )
         self._programs = dict(value)
         self._programs_pending = bool(self._programs)
 
@@ -1585,14 +1588,10 @@ class ProgramEnsemble(ABC):
     ) -> Self:
         program_to_id = {program: pid for pid, program in self._programs.items()}
 
-        def _sample_solution_task(program: VariationalQuantumAlgorithm):
+        def _sample_solution_task(program: SolutionSamplingMixin):
             # A completion file written before sampling holds no samples.
             if program in completed_programs and "best_probs" in program._results:
                 return program
-            if not isinstance(program, SolutionSamplingMixin):
-                raise _sampling_type_error(
-                    "sample_solution", program_to_id[program], program
-                )
             result = program.sample_solution(
                 resolved[program_to_id[program]], backend=program.backend
             )
@@ -1661,7 +1660,8 @@ class ProgramEnsemble(ABC):
                 IDs, or any resolved parameter set has the wrong shape
                 for its sub-program's ``n_layers * n_params_per_layer``.
             TypeError: If any sub-program is not a
-                :class:`~divi.qprog.VariationalQuantumAlgorithm`.
+                :class:`~divi.qprog.VariationalQuantumAlgorithm` with
+                :class:`~divi.qprog.mixins.SolutionSamplingMixin`.
         """
         resolved = _resolve_sampling_params(
             self._programs,
@@ -1826,14 +1826,12 @@ class ProgramEnsemble(ABC):
 
     def _emit_progress_message(
         self,
-        program_key: Hashable | None,
+        program_key: Hashable,
         *,
         final_status: TerminalStatus | None = None,
         message: str | None = None,
     ) -> None:
         """Emit typed program feedback through the dispatch's single writer."""
-        if program_key is None:
-            return
         if message is not None:
             self._progress_emitter(ProgressEvent.show(program_key, message))
         if final_status is not None:
@@ -2026,10 +2024,8 @@ class ProgramEnsemble(ABC):
         causes: dict[tuple[type, str], tuple[BaseException, list]] = {}
         key_by_program = {program: key for key, program in self._programs.items()}
         for program, exc in failures:
-            map_key = key_by_program.get(program)
             _, keys = causes.setdefault((type(exc), str(exc)), (exc, []))
-            if map_key is not None:
-                keys.append(map_key)
+            keys.append(key_by_program[program])
         chained_cause = None if chained is None else (type(chained), str(chained))
         for cause, (exc, keys) in causes.items():
             shown = ", ".join(map(str, keys[:_MAX_PANEL_PROGRAMS]))
@@ -2038,7 +2034,7 @@ class ProgramEnsemble(ABC):
             noun = "Program" if len(keys) == 1 else "Programs"
             render_failure(
                 exc,
-                label=f" ({noun} {shown})" if keys else "",
+                label=f" ({noun} {shown})",
                 console=console,
                 show_traceback=cause != chained_cause,
             )
@@ -2086,12 +2082,10 @@ class ProgramEnsemble(ABC):
             # If a task fails, future.result() will raise the exception immediately.
             for future in as_completed(self.futures):
                 future.result()
-                program = self._future_to_program.get(future)
-                if program is not None:
-                    self._emit_progress_message(
-                        program._progress_key,
-                        final_status=TerminalStatus.SUCCESS,
-                    )
+                self._emit_progress_message(
+                    self._future_to_program[future]._progress_key,
+                    final_status=TerminalStatus.SUCCESS,
+                )
             self._finish_workflow_progress(TerminalStatus.SUCCESS)
 
         except KeyboardInterrupt:
@@ -2134,8 +2128,7 @@ class ProgramEnsemble(ABC):
         if len(self._programs) == 0:
             raise RuntimeError("No programs to aggregate. Run create_programs() first.")
 
-        if self._executor is not None:
-            self.join()
+        self.join()
 
         for program in self._programs.values():
             if not program.has_results():

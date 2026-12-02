@@ -11,12 +11,10 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import chain, combinations
 from typing import Literal, Protocol
-from warnings import warn
 
 import dimod
 import numpy as np
 import numpy.typing as npt
-import scipy.sparse as sps
 from qiskit.quantum_info import PauliList, SparsePauliOp
 
 from ._polynomial import normalize_binary_polynomial_problem
@@ -238,11 +236,7 @@ class QuadratizedIsingConverter(BinaryToIsingConverter):
             i, j = var_to_idx[u], var_to_idx[v]
             qubo_matrix[i, j] += float(coeff)
 
-        # Quadratization output may be asymmetric; suppress the user-facing
-        # warning since the asymmetry isn't user-driven here.
-        spo, constant = _convert_qubo_matrix_to_ising_spo(
-            qubo_matrix, warn_on_asymmetric=False
-        )
+        spo, constant = _convert_qubo_matrix_to_ising_spo(qubo_matrix)
         original_vars = set(problem.variable_order)
         ancilla_count = sum(var not in original_vars for var in variable_order)
 
@@ -350,39 +344,8 @@ def qubo_to_ising(
     )
 
 
-def _is_sanitized(
-    qubo_matrix: npt.NDArray[np.float64] | sps.spmatrix,
-) -> bool:
-    """
-    Check if a QUBO matrix is either symmetric or upper triangular.
-
-    This function validates that the input QUBO matrix is in a proper format
-    for conversion to an Ising Hamiltonian. The matrix should be either
-    symmetric (equal to its transpose) or upper triangular.
-
-    Args:
-        qubo_matrix (npt.NDArray[np.float64] | sps.spmatrix): The QUBO matrix to validate.
-            Can be a dense NumPy array or a sparse SciPy matrix.
-
-    Returns:
-        bool: True if the matrix is symmetric or upper triangular, False otherwise.
-    """
-    if sps.issparse(qubo_matrix):
-        sparse_m = sps.csr_matrix(qubo_matrix)
-        return bool(
-            (sparse_m != sparse_m.T).nnz == 0
-            or (sparse_m != sps.triu(sparse_m)).nnz == 0
-        )
-    dense_m = np.asarray(qubo_matrix)
-    return bool(
-        np.allclose(dense_m, dense_m.T) or np.allclose(dense_m, np.triu(dense_m))
-    )
-
-
 def _convert_qubo_matrix_to_ising_spo(
-    qubo_matrix: npt.NDArray[np.float64] | sps.spmatrix,
-    *,
-    warn_on_asymmetric: bool = True,
+    qubo_matrix: npt.NDArray[np.float64],
 ) -> tuple[SparsePauliOp, float]:
     """Convert a QUBO matrix to an Ising Hamiltonian as a ``SparsePauliOp``.
 
@@ -390,35 +353,15 @@ def _convert_qubo_matrix_to_ising_spo(
     Pauli-Z Ising minimisation.
 
     Args:
-        qubo_matrix: Square QUBO matrix Q (dense or scipy.sparse). Symmetrised
-            internally regardless of input shape.
-        warn_on_asymmetric: When ``True`` (default), emit a ``UserWarning`` if
-            the input is neither symmetric nor upper-triangular. Internal
-            callers producing known-asymmetric matrices should pass ``False``.
+        qubo_matrix: Square dense QUBO matrix Q, symmetrised internally.
 
     Returns:
         ``(spo, constant_offset)`` — Pauli-Z-only Ising Hamiltonian and the
         energy offset to add back when scoring.
     """
-    if warn_on_asymmetric and not _is_sanitized(qubo_matrix):
-        warn(
-            "The QUBO matrix is neither symmetric nor upper triangular."
-            " Symmetrising it for the Ising Hamiltonian creation."
-        )
-
-    if sps.issparse(qubo_matrix):
-        sparse_m = sps.csr_matrix(qubo_matrix)
-        symmetrized_qubo = (sparse_m + sparse_m.T) / 2
-        coo_mat = sps.triu(symmetrized_qubo).tocoo()
-        rows = np.asarray(coo_mat.row, dtype=np.int64)
-        cols = np.asarray(coo_mat.col, dtype=np.int64)
-        values = np.asarray(coo_mat.data, dtype=np.float64)
-    else:
-        dense_m = np.asarray(qubo_matrix)
-        symmetrized_qubo = (dense_m + dense_m.T) / 2
-        triu_matrix = np.triu(symmetrized_qubo)
-        rows, cols = (a.astype(np.int64) for a in triu_matrix.nonzero())
-        values = triu_matrix[rows, cols].astype(np.float64)
+    triu_matrix = np.triu((qubo_matrix + qubo_matrix.T) / 2)
+    rows, cols = (a.astype(np.int64) for a in triu_matrix.nonzero())
+    values = triu_matrix[rows, cols].astype(np.float64)
 
     n = qubo_matrix.shape[0]
     linear_terms = np.zeros(n, dtype=np.float64)

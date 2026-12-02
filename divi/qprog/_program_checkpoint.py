@@ -2,21 +2,22 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pydantic models for :class:`~divi.qprog.VariationalQuantumAlgorithm` checkpointing.
+"""Pydantic models for program checkpointing.
 
-The models here own the serialization schema: ``from_program`` builds a
+The models here own the serialisation schema: ``from_program`` builds a
 checkpoint and :meth:`VQACheckpoint.restore` applies one back. Writing and
-loading the files lives on the algorithm class itself (which holds the program
-instance and can coordinate the optimizer).
+loading the files lives on the program classes, which hold the program
+instance and can coordinate the optimizer.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 import numpy as np
 import numpy.typing as npt
 from pydantic import (
+    AliasPath,
     BaseModel,
     ConfigDict,
     Field,
@@ -33,29 +34,6 @@ if TYPE_CHECKING:
     from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 
 
-class _ProgramAttributeView:
-    """Expose program attributes while treating exclusions as absent fields."""
-
-    def __init__(
-        self,
-        program: "QuantumProgram",
-        excluded_attributes: Collection[str] = (),
-        values: dict[str, Any] | None = None,
-    ):
-        self._program = program
-        self._excluded_attributes = frozenset(excluded_attributes)
-        self._values = values or {}
-
-    def __getattr__(self, name: str) -> Any:
-        if name in self._excluded_attributes:
-            raise AttributeError(name)
-        if name in self._values:
-            return self._values[name]
-        if name == "_serialized_program_type":
-            return type(self._program).__name__
-        return getattr(self._program, name)
-
-
 class ProgramCheckpoint(BaseModel):
     """Metadata shared by program checkpoints."""
 
@@ -67,23 +45,18 @@ class ProgramCheckpoint(BaseModel):
     )
 
     version: Literal["1.0"] = "1.0"
-    program_type: str = Field(min_length=1, validation_alias="_serialized_program_type")
+    program_type: str = Field(
+        min_length=1, validation_alias=AliasPath("__class__", "__name__")
+    )
     total_circuit_count: int = Field(ge=0, validation_alias="_total_circuit_count")
     total_run_time: float = Field(
         ge=0, allow_inf_nan=False, validation_alias="_total_run_time"
     )
 
     @classmethod
-    def _from_program(
-        cls,
-        program: "QuantumProgram",
-        *,
-        excluded_attributes: Collection[str] = (),
-        values: dict[str, Any] | None = None,
-    ) -> Self:
-        return cls.model_validate(
-            _ProgramAttributeView(program, excluded_attributes, values)
-        )
+    def from_program(cls, program: "QuantumProgram") -> Self:
+        """Build the checkpoint from ``program``'s attributes."""
+        return cls.model_validate(program)
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -131,18 +104,16 @@ class OptimizerConfig(BaseModel):
 
 
 class VQACheckpoint(ProgramCheckpoint):
-    """Iterative or completed state for a variational quantum algorithm."""
+    """State of a variational quantum algorithm as written on completion;
+    :class:`VQAIterationCheckpoint` adds the optimizer configuration."""
 
-    kind: Literal["iteration", "program_completion"]
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
 
     # Core Algorithm State (mapped to private attributes)
     current_iteration: int
     max_iterations: int
     losses_history: list[dict[str, float]] = Field(validation_alias="_losses_history")
-    param_history: list[list[list[float]]] = Field(
-        default_factory=list, validation_alias="_param_history"
-    )
+    param_history: list[list[list[float]]] = Field(validation_alias="_param_history")
     best_loss: float = Field(validation_alias="_best_loss")
     seed: int | None = Field(validation_alias="_seed")
     stop_reason: str | None = Field(
@@ -170,40 +141,21 @@ class VQACheckpoint(ProgramCheckpoint):
         default=None, validation_alias="_serialized_ansatz_type"
     )
     subclass_state: SubclassState = Field(validation_alias="_serialized_subclass_state")
-    optimizer_config: OptimizerConfig | None = Field(
-        default=None, validation_alias="_serialized_optimizer_config"
-    )
 
     @model_validator(mode="after")
-    def _validate_kind(self) -> Self:
-        if (self.kind == "iteration") != (self.optimizer_config is not None):
+    def _validate_histories(self) -> Self:
+        if len(self.param_history) != len(self.losses_history):
             raise ValueError(
-                "optimizer_config is required for iterative VQA checkpoints"
+                "param_history and losses_history must hold one entry per iteration."
             )
         return self
-
-    @classmethod
-    def from_program(
-        cls,
-        program: "QuantumProgram",
-        *,
-        kind: Literal["iteration", "program_completion"],
-    ) -> Self:
-        excluded = (
-            ("_serialized_optimizer_config",) if kind == "program_completion" else ()
-        )
-        return cls._from_program(
-            program,
-            excluded_attributes=excluded,
-            values={"kind": kind},
-        )
 
     @field_validator("param_history", mode="before")
     @classmethod
     def normalize_param_history(cls, v):
         """Accept nested lists or per-iteration ndarray snapshots from disk or program."""
-        if not v:
-            return []
+        if not isinstance(v, list):
+            return v
         return [np.asarray(item, dtype=np.float64).tolist() for item in v]
 
     @field_validator("losses_history", mode="before")
@@ -270,7 +222,7 @@ class VQACheckpoint(ProgramCheckpoint):
 
             val = getattr(self, name)
 
-            if target_attr == "_param_history" and val is not None:
+            if target_attr == "_param_history":
                 val = [np.asarray(block, dtype=np.float64) for block in val]
             # Handle numpy conversion
             elif "params" in target_attr and val is not None:
@@ -296,3 +248,12 @@ class VQACheckpoint(ProgramCheckpoint):
                 f"this program has {program.n_params}; construct it with the "
                 "same ansatz and n_layers as the checkpointed run."
             )
+
+
+class VQAIterationCheckpoint(VQACheckpoint):
+    """Iteration state for a variational quantum algorithm, with the optimizer
+    configuration needed to continue training."""
+
+    optimizer_config: OptimizerConfig = Field(
+        validation_alias="_serialized_optimizer_config"
+    )

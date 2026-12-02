@@ -535,7 +535,13 @@ class QiskitSimulator(CircuitRunner):
 
         Returns:
             float: Estimated execution time in seconds.
+
+        Raises:
+            ValueError: If ``n_qpus`` is below 1, or neither ``circuits`` nor
+                ``precomputed_durations`` is given.
         """
+        if n_qpus < 1:
+            raise ValueError(f"n_qpus must be >= 1, got {n_qpus}")
 
         # Compute the run time estimates for each given circuit, in descending order
         if precomputed_durations is not None:
@@ -561,15 +567,9 @@ class QiskitSimulator(CircuitRunner):
                 "``precomputed_durations`` to be provided."
             )
 
-        # Optimisation for trivial case
-        if n_qpus >= len(estimated_run_times_sorted):
-            return estimated_run_times_sorted[0] if estimated_run_times_sorted else 0.0
-
         # LPT (Longest Processing Time) scheduling using a min-heap of processor finish times
-        processor_finish_times = [0.0] * n_qpus
+        finish_times = [0.0] * min(n_qpus, len(estimated_run_times_sorted))
         for run_time in estimated_run_times_sorted:
-            heapq.heappush(
-                processor_finish_times, heapq.heappop(processor_finish_times) + run_time
-            )
+            heapq.heapreplace(finish_times, finish_times[0] + run_time)
 
-        return max(processor_finish_times)
+        return max(finish_times, default=0.0)

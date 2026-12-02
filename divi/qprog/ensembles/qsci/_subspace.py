@@ -516,9 +516,6 @@ class ConfigurationSubspace:
             np.concatenate([merged[0], *(d for d, _ in pending)]),
             np.concatenate([merged[1], *(a for _, a in pending)]),
         )
-        if dets.shape[0] == 0:
-            return dets, np.empty(0)
-
         gap = self.energy - self.diagonal_of(dets)
         contributions = np.full(gap.shape, -np.inf)
         open_gap = np.abs(gap) > 1e-10

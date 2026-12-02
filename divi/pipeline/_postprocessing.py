@@ -242,7 +242,7 @@ def _observable_coeff_map(
     padded to ``node.n_qubits`` to match the stored measurement groups.
     """
     observable = node.observable
-    if not isinstance(observable, tuple) or len(observable) != 1:
+    if observable is None or len(observable) != 1:
         return None
     op = observable[0]
     le_labels = op.paulis.to_labels()
@@ -283,7 +283,7 @@ def _counts_to_cost_variance(
     tuples = {
         bk
         for bk, node in batch.items()
-        if isinstance(node.observable, tuple) and len(node.observable) > 1
+        if node.observable is not None and len(node.observable) > 1
     }
     by_tuple = {
         branch_key: counts

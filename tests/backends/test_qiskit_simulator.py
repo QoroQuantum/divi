@@ -793,13 +793,24 @@ class TestQiskitSimulatorRuntimeEstimation:
             precomputed_durations=durations, **qpus
         ) == pytest.approx(expected)
 
-    def test_estimate_run_time_batch_requires_an_input(self):
-        message = (
-            "estimate_run_time_batch requires either ``circuits`` or "
-            "``precomputed_durations`` to be provided."
-        )
+    @pytest.mark.parametrize(
+        "kwargs, message",
+        [
+            (
+                {},
+                "estimate_run_time_batch requires either ``circuits`` or "
+                "``precomputed_durations`` to be provided.",
+            ),
+            (
+                {"precomputed_durations": [1.0], "n_qpus": 0},
+                "n_qpus must be >= 1, got 0",
+            ),
+        ],
+        ids=["no_input", "no_qpus"],
+    )
+    def test_estimate_run_time_batch_rejects_invalid_arguments(self, kwargs, message):
         with pytest.raises(ValueError, match=exact_match(message)):
-            QiskitSimulator.estimate_run_time_batch()
+            QiskitSimulator.estimate_run_time_batch(**kwargs)
 
     def test_estimate_run_time_batch_schedules_auto_estimates(self, mocker):
         """Circuit estimates are computed on 'auto' backends with the given

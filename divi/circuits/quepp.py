@@ -1404,11 +1404,6 @@ class QuEPP(QEMProtocol):
     def _validate_observable_tuple(
         observable: SparsePauliOp | Sequence[SparsePauliOp] | None,
     ) -> tuple[SparsePauliOp, ...]:
-        if observable is None:
-            raise ValueError(
-                "QuEPP requires at least one observable (SparsePauliOp) for "
-                "classical Clifford simulation."
-            )
         if isinstance(observable, SparsePauliOp):
             observable = (observable,)
         if not observable:

@@ -25,7 +25,6 @@ from divi.qprog.ensembles._vqe_sweep import (
     _compute_angle,
     _kabsch_align,
     _safe_normalize,
-    _transform_bonds,
     _zmatrix_to_cartesian,
     _ZMatrixEntry,
 )
@@ -335,6 +334,20 @@ class TestMoleculeTransformerGeneration:
             variants[0.2].coordinates[1] - variants[0.2].coordinates[0]
         )
         assert np.isclose(dist_pos_0_2, original_dist + 0.2)
+
+    def test_generate_rejects_a_bond_shrunk_past_zero(self, water_molecule):
+        length = np.linalg.norm(
+            water_molecule.coordinates[1] - water_molecule.coordinates[0]
+        )
+        mt = MoleculeTransformer(
+            base_molecule=water_molecule,
+            bond_modifiers=[-(length + 0.1)],
+            atom_connectivity=[(0, 1), (0, 2)],
+            bonds_to_transform=[(0, 1)],
+        )
+
+        with pytest.raises(ValueError, match="must be positive"):
+            mt.generate()
 
     def test_generate_handles_identity_transforms(self, mocker, water_molecule):
         """Test that a delta modifier of 0.0 and a scale modifier of 1
@@ -953,8 +966,7 @@ class TestVQEHyperparameterSweep:
             assert call.args[1] == [-(m * 10 + ansatz_idx) for m in available]
             assert call.kwargs["label"] == vqe_sweep.ansatze[ansatz_idx].name
 
-    def test_visualize_results_with_executor(self, mocker, vqe_sweep):
-        """Test visualization calls join() when executor is present."""
+    def test_visualize_results_joins_the_ensemble(self, mocker, vqe_sweep):
         mock_join = mocker.patch.object(vqe_sweep, "join")
         mocker.patch("matplotlib.pyplot.plot")
         mocker.patch("matplotlib.pyplot.show")
@@ -962,11 +974,6 @@ class TestVQEHyperparameterSweep:
         mocker.patch("matplotlib.pyplot.xlabel")
         mocker.patch("matplotlib.pyplot.ylabel")
 
-        # Set up a mock executor
-        mock_executor = mocker.MagicMock()
-        vqe_sweep._executor = mock_executor
-
-        # Setup mock programs
         mock_programs = {}
         for ansatz_idx, ansatz in enumerate(vqe_sweep.ansatze):
             for modifier in vqe_sweep.molecule_transformer.bond_modifiers:
@@ -977,7 +984,6 @@ class TestVQEHyperparameterSweep:
 
         vqe_sweep.visualize_results(graph_type="line")
 
-        # Should call join() when executor is present
         mock_join.assert_called_once()
 
 
@@ -1158,23 +1164,6 @@ class TestZMatrixConversion:
 
         with pytest.raises(ValueError, match="Bond length for atom 1 must be positive"):
             _zmatrix_to_cartesian(zmatrix)
-
-
-def test_transform_bonds_zero_length_error():
-    """Test _transform_bonds raises RuntimeError for zero bond length."""
-    zmatrix = [
-        _ZMatrixEntry(None, None, None, None, None, None),
-        _ZMatrixEntry(0, None, None, 1.0, None, None),
-    ]
-    bonds_to_transform = [(0, 1)]
-
-    # Test scale mode that results in zero length
-    with pytest.raises(RuntimeError, match="New bond length can't be zero"):
-        _transform_bonds(zmatrix, bonds_to_transform, 0.0, "scale")
-
-    # Test delta mode that results in zero length
-    with pytest.raises(RuntimeError, match="New bond length can't be zero"):
-        _transform_bonds(zmatrix, bonds_to_transform, -1.0, "delta")
 
 
 def _rotation(axis, degrees):

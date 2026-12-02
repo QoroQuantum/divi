@@ -340,9 +340,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         self.n_qubits = meta.n_qubits
         self.measured_wires = tuple(sorted(set(meta.measured_wires)))
         self._composed_dag = meta.circuit_bodies[0][1]
-        self.cost_hamiltonian = _z_sum_observable(
-            self.n_qubits, self.measured_wires
-        ).simplify(atol=0)
+        self.cost_hamiltonian = _z_sum_observable(self.n_qubits, self.measured_wires)
         return np.array(meta.parameters, dtype=object)
 
     def _prepare_pennylane_input(self, qs: QuantumScript) -> np.ndarray:
@@ -366,7 +364,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         observable = meta.observable
         if observable is None:
             raise ValueError("Converted QuantumScript has no observable to optimize.")
-        self.cost_hamiltonian = observable[0].simplify(atol=0)
+        self.cost_hamiltonian = observable[0]
         self._composed_circuit = dag_to_circuit(meta.circuit_bodies[0][1])
         return np.array(meta.parameters, dtype=object)
 

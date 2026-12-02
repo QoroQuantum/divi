@@ -224,6 +224,12 @@ def _assert_counts_every_dispatched_program(ensemble):
     )
 
 
+def _stub_futures(ensemble, *futures):
+    """Replace the dispatched futures, each mapped to one of the programs."""
+    ensemble.futures = list(futures)
+    ensemble._future_to_program = dict(zip(futures, ensemble.programs.values()))
+
+
 class TestProgramEnsemble:
     def test_correct_initialization(self, program_ensemble):
         assert program_ensemble._executor is None
@@ -1240,7 +1246,7 @@ class TestProgramEnsemble:
         f1.set_result(_FakeRunResult(10, 5.0))
         f2 = Future()
         f2.set_result(_FakeRunResult(7, 3.0))
-        program_ensemble.futures = [f1, f2]
+        _stub_futures(program_ensemble, f1, f2)
 
         # as_completed yields f1 then raises, simulating an interrupt
         # after one future was already collected by the loop.
@@ -1258,23 +1264,15 @@ class TestProgramEnsemble:
         _assert_counts_every_dispatched_program(program_ensemble)
 
     def test_join_exception_no_double_count(self, program_ensemble, mocker):
-        """All completed futures are counted exactly once after a task exception."""
+        """A failed future does not double-count the completed one."""
         program_ensemble.create_programs()
         program_ensemble.run_one_round(blocking=False)
 
         f1 = Future()
         f1.set_result(_FakeRunResult(10, 5.0))
-        f2 = Future()
-        f2.set_result(_FakeRunResult(7, 3.0))
         f_bad = Future()
         f_bad.set_exception(ValueError("boom"))
-        program_ensemble.futures = [f1, f2, f_bad]
-        progs = list(program_ensemble.programs.values())
-        program_ensemble._future_to_program = {
-            f1: progs[0],
-            f2: progs[1],
-            f_bad: mocker.Mock(_progress_key="prog_bad"),
-        }
+        _stub_futures(program_ensemble, f1, f_bad)
 
         call_count = [0]
 
@@ -1293,7 +1291,12 @@ class TestProgramEnsemble:
             "divi.qprog.ensembles._base.as_completed", side_effect=_mock_as_completed
         )
 
-        with pytest.raises(RuntimeError, match="Ensemble execution failed"):
+        with pytest.raises(
+            RuntimeError,
+            match=exact_match(
+                "Ensemble execution failed: 1/2 programs completed before failure."
+            ),
+        ):
             program_ensemble.join()
 
         _assert_counts_every_dispatched_program(program_ensemble)
@@ -1306,6 +1309,29 @@ class TestProgramEnsemble:
 
         with pytest.raises(RuntimeError, match="Duplicate program instances"):
             program_ensemble.run()
+
+    @pytest.mark.parametrize(
+        "replace_programs, verb",
+        [
+            (lambda ensemble: ensemble.create_programs(), "create"),
+            (lambda ensemble: setattr(ensemble, "programs", {}), "replace"),
+        ],
+        ids=["create_programs", "programs_setter"],
+    )
+    def test_programs_are_fixed_while_a_round_runs(
+        self, program_ensemble, replace_programs, verb
+    ):
+        program_ensemble.create_programs()
+        program_ensemble.run_one_round(blocking=False)
+
+        with pytest.raises(
+            RuntimeError,
+            match=exact_match(
+                f"Cannot {verb} programs while an ensemble round is running."
+            ),
+        ):
+            replace_programs(program_ensemble)
+        program_ensemble.join()
 
     def test_run_rejects_deepcopied_program_target_collision_before_session(
         self, program_ensemble, mocker

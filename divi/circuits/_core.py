@@ -269,8 +269,8 @@ class MetaCircuit:
     * ``None`` — probs/counts measurement (uses :attr:`measured_wires` instead).
     * ``SparsePauliOp`` — accepted as input; ``__post_init__`` wraps it
       in a length-1 tuple.
-    * ``tuple[SparsePauliOp, ...]`` — canonical stored form; one mitigated
-      expectation value per entry."""
+    * ``tuple[SparsePauliOp, ...]`` — canonical stored form, never empty; one
+      mitigated expectation value per entry. Other sequences are converted."""
 
     measured_wires: tuple[int, ...] = ()
     """Qubits a probs/counts readout samples, bit ``k`` of each result key being
@@ -354,10 +354,13 @@ class MetaCircuit:
                 object.__setattr__(self, "circuit_bodies", bodies)
             object.__setattr__(self, "_validated_bodies", self.circuit_bodies)
 
-        # Wrap a bare SparsePauliOp in a 1-tuple to match the canonical shape.
         if isinstance(self.observable, SparsePauliOp):
             object.__setattr__(self, "observable", (self.observable,))
+        elif self.observable is not None and not isinstance(self.observable, tuple):
+            object.__setattr__(self, "observable", tuple(self.observable))
 
+        if self.observable == ():
+            raise ValueError("MetaCircuit.observable must not be empty.")
         if self.observable is not None and (
             self.observable is not self._validated_observable
         ):
@@ -401,8 +404,7 @@ class MetaCircuit:
         """Whether every expectation value is an exact constant, so no circuit runs."""
         return (
             self.result_format is ResultFormat.EXPVALS
-            and isinstance(self.observable, tuple)
-            and len(self.observable) > 0
+            and self.observable is not None
             and all(obs.size == 0 for obs in self.observable)
         )
 

@@ -97,7 +97,7 @@ class CircuitSpecStage(SpecStage[CircuitSpec]):
         self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken
     ) -> dict[str, Any]:
         meta = next(iter(batch.values()), None)
-        if meta is None or not meta.circuit_bodies:
+        if meta is None:
             return {}
         # Use the first body variant — QEM/twirl expansions share qubit
         # layout and gate count with the original.

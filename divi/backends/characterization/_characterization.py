@@ -911,7 +911,7 @@ def characterize_and_validate(
 
     # Factored payloads hide their dimension in byte arrays, so send it
     # explicitly for credit billing and backend validation.
-    if isinstance(wire_qubo, dict) and wire_qubo.get("_format") == "factored_v1":
+    if wire_qubo.get("_format") == "factored_v1":
         if wire_options is None:
             wire_options = {}
         wire_options.setdefault("n_qubits", wire_qubo["n"])

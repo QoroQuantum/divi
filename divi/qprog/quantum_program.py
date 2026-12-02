@@ -111,10 +111,7 @@ class QuantumProgram(ABC):
     n_qubits: int
     """Width of the register this program's circuits act on."""
 
-    def _make_checkpoint(
-        self,
-        checkpoint_dir: Path,
-    ) -> ProgramCheckpoint | None:
+    def _make_checkpoint(self, checkpoint_dir: Path) -> ProgramCheckpoint | None:
         return None
 
     def _restore_checkpoint(self, checkpoint_json: str, checkpoint_dir: Path) -> None:

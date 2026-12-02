@@ -291,16 +291,15 @@ def _execute_vjp(
 
     (node,) = measured.values()
     (payload,) = payloads
-    observables = observable if isinstance(observable, tuple) else (observable,)
-    if cotangents.shape[1] != len(observables):
+    if cotangents.shape[1] != len(observable):
         raise ValueError(
             f"Got {cotangents.shape[1]} cotangents per parameter set for "
-            f"{len(observables)} observables."
+            f"{len(observable)} observables."
         )
     terms = ham_ops.split(";")
     slot = {term: i for i, term in enumerate(terms)}
-    weights = np.zeros((len(observables), len(terms)))
-    for row, obs in enumerate(observables):
+    weights = np.zeros((len(observable), len(terms)))
+    for row, obs in enumerate(observable):
         for term, coeff in zip(
             _sparse_pauli_op_to_ham_string(obs).split(";"), obs.coeffs
         ):

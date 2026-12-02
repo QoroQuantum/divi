@@ -248,7 +248,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
         self._data_symbols = data_params
         self._weight_symbols = weight_params
 
-        self.cost_hamiltonian = observable.simplify(atol=0)
+        self.cost_hamiltonian = observable
 
     def _create_cost_circuit(self) -> MetaCircuit:
         """Single MetaCircuit carrying both parameter groups.

@@ -17,18 +17,21 @@ from qiskit.circuit import ParameterVector
 from qiskit.quantum_info import SparsePauliOp
 from scipy.optimize import OptimizeResult
 
-import divi.qprog._program_checkpoint as program_checkpoint_module
 from divi.backends import MaestroConfig
 from divi.circuits import MetaCircuit
 from divi.exceptions import ExecutionCancelledError
 from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import CircuitPreprocessor, ContractViolation, CostEstimate
 from divi.qprog import EarlyStopping, ParameterSpace, StopReason
-from divi.qprog._program_checkpoint import VQACheckpoint
+from divi.qprog._program_checkpoint import VQACheckpoint, VQAIterationCheckpoint
 from divi.qprog.algorithms import (
     QAOA,
 )
-from divi.qprog.checkpointing import CheckpointConfig, list_checkpoints
+from divi.qprog.checkpointing import (
+    CheckpointConfig,
+    CheckpointCorruptedError,
+    list_checkpoints,
+)
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.optimizers import (
@@ -1357,25 +1360,45 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
 class TestCheckpointing:
     """Tests for VariationalQuantumAlgorithm checkpointing functionality."""
 
-    def test_vqa_checkpoint_kind_controls_optimizer_state(self, sample_program):
-        completed = program_checkpoint_module.VQACheckpoint.from_program(
-            sample_program,
-            kind="program_completion",
+    @pytest.mark.parametrize(
+        "mutate, detail",
+        [
+            (lambda state: state.pop("param_history"), "Field required"),
+            (lambda state: state.update(param_history=None), "valid array"),
+            (lambda state: state["param_history"].pop(), "one entry per iteration"),
+            (lambda state: state.pop("optimizer_config"), "Field required"),
+        ],
+        ids=[
+            "missing_param_history",
+            "null_param_history",
+            "history_length_mismatch",
+            "completion_state",
+        ],
+    )
+    def test_load_state_rejects_an_invalid_iteration_checkpoint(
+        self, sample_program, mock_backend, tmp_path, mutate, detail
+    ):
+        sample_program._losses_history = [{"0": 0.5}]
+        sample_program._param_history = [np.array([[0.1, 0.2, 0.3, 0.4]])]
+        state = json.loads(
+            VQAIterationCheckpoint.from_program(sample_program).model_dump_json()
         )
-        iterative = program_checkpoint_module.VQACheckpoint.from_program(
-            sample_program,
-            kind="iteration",
-        )
+        mutate(state)
+        checkpoint = tmp_path / "checkpoint_001"
+        checkpoint.mkdir()
+        (checkpoint / "optimizer_state.json").write_text("{}")
+        (checkpoint / "program_state.json").write_text(json.dumps(state))
 
-        assert completed.optimizer_config is None
-        assert iterative.optimizer_config is not None
+        with pytest.raises(CheckpointCorruptedError) as exc_info:
+            SampleVQAProgram.load_state(
+                tmp_path, backend=mock_backend, circ_count=0, run_time=0.0
+            )
+        assert detail in exc_info.value.details
 
     def test_restore_accepts_a_checkpoint_without_best_params(
         self, sample_program, mock_backend, default_optimizer
     ):
-        checkpoint = VQACheckpoint.from_program(
-            sample_program, kind="program_completion"
-        )
+        checkpoint = VQACheckpoint.from_program(sample_program)
         target = SampleVQAProgram(
             circ_count=0,
             run_time=0.0,
@@ -1487,7 +1510,7 @@ class TestCheckpointing:
         sample_program.run(max_iterations=1)
         sample_program._results["best_probs"] = {0: {"01": 0.5, "10": 0.5}}
 
-        state = VQACheckpoint.from_program(sample_program, kind="iteration")
+        state = VQAIterationCheckpoint.from_program(sample_program)
 
         assert state.subclass_state.data["best_probs"] == {0: {"01": 0.5, "10": 0.5}}
 
@@ -1651,7 +1674,7 @@ class TestCheckpointing:
         )
         sample_program.run(max_iterations=3)
         sample_program._results["best_probs"] = {0: {"0101": 1.0}}
-        state = VQACheckpoint.from_program(sample_program, kind="iteration")
+        state = VQAIterationCheckpoint.from_program(sample_program)
 
         fresh = SampleVQAProgram(
             circ_count=0,
@@ -1672,15 +1695,6 @@ class TestCheckpointing:
         assert fresh._param_history[0].dtype == np.float64
         # RNG bit-generator state round-trips so resumed runs are reproducible.
         assert fresh._rng.bit_generator.state == sample_program._rng.bit_generator.state
-
-    def test_iterative_vqa_checkpoint_requires_optimizer_config(self, sample_program):
-        payload = VQACheckpoint.from_program(
-            sample_program, kind="iteration"
-        ).model_dump()
-        payload.pop("optimizer_config")
-
-        with pytest.raises(ValidationError, match="optimizer_config"):
-            VQACheckpoint.model_validate(payload)
 
     def test_completed_state_round_trips_without_optimizer_checkpointing(
         self, mock_backend, tmp_path
@@ -1719,8 +1733,7 @@ class TestCheckpointing:
         )
         fresh._restore_checkpoint(checkpoint.model_dump_json(), tmp_path)
 
-        assert isinstance(checkpoint, VQACheckpoint)
-        assert checkpoint.kind == "program_completion"
+        assert type(checkpoint) is VQACheckpoint
         assert fresh.current_iteration == 2
         assert fresh.max_iterations == 4
         assert fresh._losses_history == program._losses_history
@@ -1739,12 +1752,9 @@ class TestCheckpointing:
         self, sample_program, tmp_path
     ):
         sample_program._best_loss = 0.0
-        checkpoint = VQACheckpoint.from_program(
-            sample_program,
-            kind="iteration",
-        )
+        checkpoint = VQAIterationCheckpoint.from_program(sample_program)
 
-        with pytest.raises(ValueError, match="completed VQA checkpoint"):
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
             sample_program._restore_checkpoint(checkpoint.model_dump_json(), tmp_path)
 
     def test_completed_state_restore_rolls_back_when_subclass_restore_fails(
@@ -1812,11 +1822,11 @@ class TestCheckpointing:
         (checkpoint / "program_state.json").write_text(
             json.dumps(
                 {
-                    "kind": "iteration",
                     "program_type": "SampleVQAProgram",
                     "current_iteration": 1,
                     "max_iterations": 1,
                     "losses_history": [],
+                    "param_history": [],
                     "best_loss": 0.0,
                     "total_circuit_count": 0,
                     "total_run_time": 0.0,
@@ -1939,7 +1949,7 @@ class TestCheckpointing:
             backend=mock_backend,
             optimizer=default_optimizer,
         )
-        VQACheckpoint.from_program(sample_program, kind="iteration").restore(fresh)
+        VQAIterationCheckpoint.from_program(sample_program).restore(fresh)
 
         assert fresh.stop_reason is StopReason.PATIENCE_EXCEEDED
 
@@ -1959,7 +1969,7 @@ class TestCheckpointing:
             optimizer=default_optimizer,
         )
         fresh._stop_reason = StopReason.COST_VARIANCE_SETTLED
-        VQACheckpoint.from_program(sample_program, kind="iteration").restore(fresh)
+        VQAIterationCheckpoint.from_program(sample_program).restore(fresh)
 
         assert fresh.stop_reason is None
 
@@ -1973,9 +1983,7 @@ class TestCheckpointing:
         sample_program.run(max_iterations=1)
         sample_program._losses_history = [{"0": np.nan, "1": -np.inf, "2": 0.5}]
         sample_program._best_loss = np.inf
-        text = VQACheckpoint.from_program(
-            sample_program, kind="iteration"
-        ).model_dump_json()
+        text = VQAIterationCheckpoint.from_program(sample_program).model_dump_json()
         fresh = SampleVQAProgram(
             circ_count=0,
             run_time=0.0,
@@ -1983,7 +1991,7 @@ class TestCheckpointing:
             optimizer=default_optimizer,
         )
 
-        VQACheckpoint.model_validate_json(text).restore(fresh)
+        VQAIterationCheckpoint.model_validate_json(text).restore(fresh)
 
         history = fresh._losses_history[0]
         assert np.isnan(history["0"]) and np.isnan(history["1"])
@@ -2410,7 +2418,7 @@ class TestCheckpointing:
         iteration = json.loads(
             (tmp_path / "checkpoint_001" / "program_state.json").read_text()
         )
-        assert completion["kind"] == "program_completion"
+        assert "optimizer_config" not in completion
         assert completion["subclass_state"]["data"]["best_probs"] == {"0": {"01": 1.0}}
         assert "best_probs" not in iteration["subclass_state"]["data"]
 
@@ -3167,7 +3175,7 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
         program.run(perform_final_computation=False)
 
         np.testing.assert_array_equal(program.final_params, np.full(n, 11.0))
-        VQACheckpoint.from_program(program, kind="program_completion")
+        VQACheckpoint.from_program(program)
 
     def test_final_computation_still_runs_after_early_stop(self, mocker):
         """Verify sample_solution is called after early stopping."""

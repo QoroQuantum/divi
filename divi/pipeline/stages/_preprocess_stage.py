@@ -28,8 +28,6 @@ def _with_private_bodies(meta: "MetaCircuit") -> "MetaCircuit":
     so this gives each entry its own. Bodies within one entry that were already the
     same object stay shared, as the upstream arranged them.
     """
-    if not meta.circuit_bodies:
-        return meta
     copies: dict[int, DAGCircuit] = {}
     for _, dag in meta.circuit_bodies:
         if id(dag) not in copies:

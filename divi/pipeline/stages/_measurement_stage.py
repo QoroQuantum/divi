@@ -555,7 +555,12 @@ class MeasurementStage(BundleStage):
         memos_by_id: dict[int, _ObservableMemo] = {}
         memos: dict[Hashable, _ObservableMemo] = {}
         for key, meta in batch.items():
-            observable = meta.observable or ()
+            observable = meta.observable
+            if observable is None:
+                raise ValueError(
+                    f"MeasurementStage (expval path): key '{key}' has no "
+                    "observable set."
+                )
             memo = memos_by_id.get(id(observable)) or previous.get(id(observable))
             if memo is None or memo.observable is not observable:
                 memo = _ObservableMemo(
@@ -738,17 +743,7 @@ class MeasurementStage(BundleStage):
         )
 
         for key, meta in batch.items():
-            if meta.observable is None:
-                raise ValueError(
-                    f"MeasurementStage (expval path): key '{key}' has no "
-                    "observable set."
-                )
             splits = splits_by_key[key]
-            if not splits:
-                raise ValueError(
-                    f"MeasurementStage (expval path): key '{key}' has an empty "
-                    "observable tuple."
-                )
             if sample_budgets is not None and len(splits) != 1:
                 raise ValueError(
                     "estimator_samples requires one scalar observable per circuit."

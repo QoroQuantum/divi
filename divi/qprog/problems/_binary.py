@@ -525,8 +525,6 @@ class BinaryOptimizationProblem(QAOAProblem):
         compiled, forms, targets = self._relaxation
         x = np.asarray(x, dtype=np.float64)
         energy = _evaluate_binary_polynomial(x, self._canonical_problem, compiled)
-        if not len(targets):
-            return energy
         violation = forms @ x - (targets if x.ndim == 1 else targets[:, None])
         return energy + self._penalty_weight * np.sum(violation**2, axis=0)
 
@@ -536,8 +534,6 @@ class BinaryOptimizationProblem(QAOAProblem):
         compiled, forms, targets = self._relaxation
         x = np.asarray(x, dtype=np.float64)
         gradient = _binary_polynomial_gradient(x, compiled)
-        if not len(targets):
-            return gradient
         return gradient + 2.0 * self._penalty_weight * (forms @ x - targets) @ forms
 
     @cached_property

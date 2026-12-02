@@ -197,9 +197,6 @@ def _build_observable_union(
     Returns ``(union, per_obs_term_indices, labels)``, where ``labels`` are the
     union's big-endian Pauli labels (qubit 0 on the left) padded to ``n_qubits``.
     """
-    if not observable:
-        raise ValueError("The observable tuple is empty.")
-
     union, per_obs_term_indices = flatten_observable_tuple(observable)
     return (
         union,

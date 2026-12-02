@@ -78,18 +78,14 @@ class ExactTrotterization(TrotterizationStrategy):
         non_id_spo, identity = _split_identity_terms(spo)
         sorted_spo = _sort_hamiltonian_terms_spo(non_id_spo, order="magnitude")
 
-        if self.keep_fraction is not None:
+        if self.keep_top_n is not None:
+            slice_idx = -self.keep_top_n
+        else:
             absolute_coeffs = np.abs(sorted_spo.coeffs.real)
             target = absolute_coeffs.sum() * self.keep_fraction
             cumsum_from_end = np.cumsum(absolute_coeffs[::-1])
             n_keep = np.searchsorted(cumsum_from_end, target, side="left") + 1
             slice_idx = -min(n_keep, len(absolute_coeffs))
-        elif self.keep_top_n is not None:
-            slice_idx = -self.keep_top_n
-        else:
-            raise RuntimeError(
-                "keep_fraction and keep_top_n are both None; at least one must be set."
-            )
 
         kept_spo = SparsePauliOp(
             sorted_spo.paulis[slice_idx:], sorted_spo.coeffs[slice_idx:]

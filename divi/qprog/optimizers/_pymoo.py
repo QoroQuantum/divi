@@ -213,18 +213,14 @@ class PymooOptimizer(CheckpointableOptimizer):
 
         return optimizer_obj
 
+    @staticmethod
     def _optimize_cmaes(
-        self,
+        es: Any,
         cost_fn: Callable[[npt.NDArray[np.float64]], float | npt.NDArray[np.float64]],
         iterations_to_run: int,
         callback_fn: Callable | None,
     ) -> OptimizeResult:
         """Run CMA-ES optimisation loop."""
-        if self._curr_algorithm_obj is None:
-            raise RuntimeError(
-                "_curr_algorithm_obj is not initialised; call optimize() first."
-            )
-        es = self._curr_algorithm_obj
         for _ in range(iterations_to_run):
             X = es.ask()
             evaluated_X = np.array(X)
@@ -244,19 +240,14 @@ class PymooOptimizer(CheckpointableOptimizer):
             nit=es.countiter,
         )
 
+    @staticmethod
     def _optimize_pymoo(
-        self,
+        algo: Any,
         cost_fn: Callable[[npt.NDArray[np.float64]], float | npt.NDArray[np.float64]],
         iterations_to_run: int,
         callback_fn: Callable | None,
     ) -> OptimizeResult:
         """Run Pymoo (DE) optimisation loop."""
-        if self._curr_algorithm_obj is None:
-            raise RuntimeError(
-                "_curr_algorithm_obj is not initialised; call optimize() first."
-            )
-        algo = self._curr_algorithm_obj
-
         for _ in range(iterations_to_run):
             # Evaluate the initial population first, then each generation's offspring.
             infills = algo.ask() if algo.is_initialized else algo.pop
@@ -315,10 +306,7 @@ class PymooOptimizer(CheckpointableOptimizer):
         max_iterations = kwargs.pop("max_iterations", 5)
         parameter_space = kwargs.pop("parameter_space", None)
 
-        # Resume from checkpoint or initialise fresh
-        if self._curr_algorithm_obj is not None:
-            iterations_to_run = max_iterations
-        else:
+        if self._curr_algorithm_obj is None:
             if initial_params is None:
                 raise ValueError(
                     "initial_params is required for a fresh PymooOptimizer run."
@@ -340,12 +328,13 @@ class PymooOptimizer(CheckpointableOptimizer):
                 self._curr_algorithm_obj = self._initialize_pymoo(
                     initial_params, rng, space
                 )
-            iterations_to_run = max_iterations
 
-        if self.method == PymooMethod.CMAES:
-            return self._optimize_cmaes(cost_fn, iterations_to_run, callback_fn)
-        else:
-            return self._optimize_pymoo(cost_fn, iterations_to_run, callback_fn)
+        run = (
+            self._optimize_cmaes
+            if self.method == PymooMethod.CMAES
+            else self._optimize_pymoo
+        )
+        return run(self._curr_algorithm_obj, cost_fn, max_iterations, callback_fn)
 
     def save_state(self, checkpoint_dir: Path | str) -> None:
         """Save the optimizer's internal state to a checkpoint directory.

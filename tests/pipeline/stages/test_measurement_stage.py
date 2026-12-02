@@ -2202,19 +2202,6 @@ class TestMeasurementStageIdentityOnlyObservable:
                 variance[(("circuit", "pair"), ("param_set", index))], np.zeros((2, 2))
             )
 
-    def test_an_empty_observable_tuple_is_rejected(self):
-        meta = replace(meta_with_observable(SparsePauliOp("Z")), observable=())
-        pipeline = build_measurement_pipeline(meta)
-
-        with pytest.raises(
-            ValueError,
-            match=exact_match(
-                "MeasurementStage (expval path): key '(('spec', 'circ'),)' has an "
-                "empty observable tuple."
-            ),
-        ):
-            pipeline.run("ignored", PipelineEnv(backend=ShotsBackendSpy(shots=100)))
-
     def test_identity_coefficients_sum_without_cancellation_error(self):
         observable = SparsePauliOp(["I", "I", "I", "Z"], [1e16, 1.0, -1e16, 0.0])
         result = build_measurement_pipeline(meta_with_observable(observable)).run(

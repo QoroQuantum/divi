@@ -17,7 +17,6 @@ from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
-from divi.hamiltonians._term_ops import generate_empty_spo
 from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import CircuitPreprocessor
 from divi.pipeline._result_keys_operations import average_by_param_set
@@ -1309,18 +1308,6 @@ def test_all_terms_preprocessor_keeps_identity_terms():
     expanded = _split_observable_into_terms(meta)
 
     assert [o.paulis.to_labels() for o in expanded.observable] == [["I"], ["Z"]]
-
-
-def test_all_terms_preprocessor_rejects_cost_observables_without_terms():
-    qc = QuantumCircuit(1)
-    qc.rx(Parameter("a"), 0)
-    meta = _meta_from(qc, (generate_empty_spo(1),))
-    message = (
-        "The pullback metric requires the cost observables to carry at least one "
-        "Pauli term."
-    )
-    with pytest.raises(ContractViolation, match=exact_match(message)):
-        _split_observable_into_terms(meta)
 
 
 def test_pullback_metric_of_an_identity_only_cost_is_zero(toy_vqe):

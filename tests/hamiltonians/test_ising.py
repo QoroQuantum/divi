@@ -4,7 +4,6 @@
 
 """Tests for binary-to-Ising conversion (_ising.py)."""
 
-import warnings
 from collections import defaultdict
 from itertools import product as iterproduct
 
@@ -25,15 +24,10 @@ from divi.hamiltonians import (
 )
 from divi.hamiltonians._ising import (
     _convert_qubo_matrix_to_ising_spo,
-    _is_sanitized,
     _resolve_ising_converter,
 )
 from tests._helpers import exact_match
 
-_ASYMMETRIC_WARNING = exact_match(
-    "The QUBO matrix is neither symmetric nor upper triangular. "
-    "Symmetrising it for the Ising Hamiltonian creation."
-)
 _INVALID_BUILDER = exact_match(
     "hamiltonian_builder must be either 'native' or 'quadratized'."
 )
@@ -64,22 +58,6 @@ def _spo_z_basis_energy(spo: SparsePauliOp, bits: tuple[int, ...]) -> float:
                 )
         energy += float(coeff.real) * parity
     return energy
-
-
-@pytest.mark.parametrize(
-    "matrix, expected",
-    [
-        (np.array([[1, 2], [2, 3]]), True),  # Symmetric dense
-        (np.array([[1, 2], [0, 3]]), True),  # Upper triangular dense
-        (np.array([[1, 2], [1, 3]]), False),  # Not sanitized dense
-        (sps.csr_matrix([[1, 2], [2, 3]]), True),  # Symmetric sparse
-        (sps.csr_matrix([[1, 2], [0, 3]]), True),  # Upper triangular sparse
-        (sps.csr_matrix([[1, 2], [1, 3]]), False),  # Not sanitized sparse
-    ],
-)
-def test_is_sanitized(matrix, expected):
-    """Tests the _is_sanitized function with various matrix types."""
-    assert _is_sanitized(matrix) == expected
 
 
 class TestQuboToIsingConversion:
@@ -113,16 +91,6 @@ class TestQuboToIsingConversion:
         assert np.isclose(constant, -0.5)
         assert spo.simplify() == expected.simplify()
 
-    def test_sparse_qubo(self):
-        """Sparse-matrix input yields the same Ising as its dense equivalent."""
-        qubo_matrix = sps.csr_matrix([[-1.0, 2.0], [2.0, -1.0]])
-        spo, constant = _convert_qubo_matrix_to_ising_spo(qubo_matrix)
-
-        expected = _SYMMETRIC_2Q_ISING
-
-        assert np.isclose(constant, 0.0)
-        assert spo.simplify() == expected.simplify()
-
     def test_zero_qubo_yields_empty_operator(self):
         spo, constant = _convert_qubo_matrix_to_ising_spo(np.zeros((2, 2)))
         assert spo.size == 0
@@ -150,79 +118,46 @@ class TestQuboToIsingConversion:
         assert spo.simplify() == expected.simplify()
 
     @pytest.mark.parametrize(
-        "qubo_matrix, expect_warning",
+        "qubo_matrix",
         [
-            # Dense symmetric
-            (np.array([[-1.0, 2.0], [2.0, -1.0]]), False),
-            # Dense upper-triangular
-            (np.array([[-1.0, 4.0], [0.0, -1.0]]), False),
-            # Dense 3×3 symmetric
-            (np.array([[1, 2, 3], [2, 4, 5], [3, 5, 6]], dtype=float), False),
-            # Sparse symmetric (CSR)
-            (sps.csr_matrix([[-1.0, 2.0], [2.0, -1.0]]), False),
-            # Sparse upper-triangular (CSC)
-            (sps.csc_matrix([[-1.0, 4.0], [0.0, -1.0]]), False),
-            # Sparse 3×3 symmetric (COO)
-            (
-                sps.coo_matrix(
-                    np.array([[1, 2, 3], [2, 4, 5], [3, 5, 6]], dtype=float)
-                ),
-                False,
+            np.array([[-1.0, 2.0], [2.0, -1.0]]),
+            np.array([[-1.0, 4.0], [0.0, -1.0]]),
+            np.array([[1, 2, 3], [2, 4, 5], [3, 5, 6]], dtype=float),
+            np.array([[-1.0, 3.0], [1.0, -1.0]]),
+            np.array(
+                [
+                    [2, -1, 0, 3, 0],
+                    [-1, 4, 1, 0, -2],
+                    [0, 1, -3, 2, 1],
+                    [3, 0, 2, 1, -1],
+                    [0, -2, 1, -1, 5],
+                ],
+                dtype=float,
             ),
-            # Non-sanitized dense (triggers warning + symmetrization)
-            (np.array([[-1.0, 3.0], [1.0, -1.0]]), True),
-            # Non-sanitized sparse
-            (sps.csc_matrix([[-1.0, 3.0], [1.0, -1.0]]), True),
-            # Larger 5×5 symmetric
-            (
-                np.array(
-                    [
-                        [2, -1, 0, 3, 0],
-                        [-1, 4, 1, 0, -2],
-                        [0, 1, -3, 2, 1],
-                        [3, 0, 2, 1, -1],
-                        [0, -2, 1, -1, 5],
-                    ],
-                    dtype=float,
-                ),
-                False,
-            ),
-            (np.array([[3.0]]), False),
+            np.array([[3.0]]),
         ],
         ids=[
             "2x2_sym_dense",
             "2x2_upper_dense",
             "3x3_sym_dense",
-            "2x2_sym_sparse",
-            "2x2_upper_sparse",
-            "3x3_sym_sparse",
-            "2x2_nonsanitized_dense",
-            "2x2_nonsanitized_sparse",
+            "2x2_asymmetric_dense",
             "5x5_sym_dense",
             "1x1_single_entry",
         ],
     )
-    def test_ising_energies_match_qubo(self, qubo_matrix, expect_warning):
+    def test_ising_energies_match_qubo(self, qubo_matrix):
         """Ising energy for every bitstring matches the original QUBO energy.
 
         This is the definitive correctness test: for each x ∈ {0,1}^n, the
         Ising energy <σ|H|σ> + constant must equal x^T Q x, where σ and x
         are related by x_i = (1 - σ_i) / 2.
 
-        Covers dense, sparse, upper-triangular, non-sanitized (triggers
-        symmetrization), and larger matrix inputs.
+        Covers symmetric, upper-triangular, asymmetric and larger matrices.
         """
-        q_dense = qubo_matrix.toarray() if sps.issparse(qubo_matrix) else qubo_matrix
-        n = q_dense.shape[0]
-        Q_sym = (q_dense + q_dense.T) / 2
+        n = qubo_matrix.shape[0]
+        Q_sym = (qubo_matrix + qubo_matrix.T) / 2
 
-        if expect_warning:
-            with pytest.warns(UserWarning, match=_ASYMMETRIC_WARNING):
-                spo, constant = _convert_qubo_matrix_to_ising_spo(qubo_matrix)
-        else:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error")
-                spo, constant = _convert_qubo_matrix_to_ising_spo(qubo_matrix)
+        spo, constant = _convert_qubo_matrix_to_ising_spo(qubo_matrix)
 
         for bits in iterproduct((0, 1), repeat=n):
             x = np.array(bits, dtype=float)
@@ -506,15 +441,6 @@ class TestBinaryToIsingConverters:
         problem = normalize_binary_polynomial_problem(np.zeros((2, 2)))
         result = QuadratizedIsingConverter().convert(problem)
         assert result.metadata["strength"] == 2.0
-
-    def test_quadratized_converter_does_not_warn(self):
-        problem = normalize_binary_polynomial_problem(
-            {("x0", "x1", "x2"): 1.0, ("x0",): -1.0},
-            variable_order=("x0", "x1", "x2"),
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            QuadratizedIsingConverter(strength=5.0).convert(problem)
 
 
 def _native_operator(hubo):

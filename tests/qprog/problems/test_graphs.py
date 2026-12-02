@@ -28,6 +28,7 @@ from divi.qprog.problems import (
     MaxCliqueProblem,
     MaxCutProblem,
     MaxIndependentSetProblem,
+    MaxWeightCycleProblem,
     MinVertexCoverProblem,
 )
 from tests._helpers import exact_match
@@ -1312,6 +1313,18 @@ class TestIsolatedNodes:
         ((nodes, _score),) = problem.postprocess_candidates([(0.0, candidate)])
 
         assert nodes == expected
+
+    def test_edge_variable_problem_ignores_a_lone_node(self):
+        cycle = nx.DiGraph()
+        cycle.add_weighted_edges_from([(0, 1, 1.0), (1, 2, 2.0), (2, 0, 3.0)])
+        with_lone_node = cycle.copy()
+        with_lone_node.add_node(3)
+        problem = MaxWeightCycleProblem(with_lone_node)
+        bits = [1] * len(problem.wire_labels)
+
+        assert problem.evaluate_global_solution(bits) == (
+            MaxWeightCycleProblem(cycle).evaluate_global_solution(bits)
+        )
 
 
 _CONSTRAINED_PROBLEMS = [

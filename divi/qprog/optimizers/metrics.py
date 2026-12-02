@@ -378,18 +378,13 @@ def _split_into_terms(hamiltonian: SparsePauliOp) -> tuple[SparsePauliOp, ...]:
 def _split_observable_into_terms(meta: MetaCircuit) -> MetaCircuit:
     """Expand a branch's cost observables into their unit-coefficient
     single-Pauli terms as one multi-observable tuple."""
-    if not meta.observable:
+    if meta.observable is None:
         raise ContractViolation(
             "The pullback metric requires each cost branch to carry a loss observable."
         )
     terms = tuple(
         term for observable in meta.observable for term in _split_into_terms(observable)
     )
-    if not terms:
-        raise ContractViolation(
-            "The pullback metric requires the cost observables to carry at least "
-            "one Pauli term."
-        )
     return replace(meta, observable=terms, _was_multi_obs=True)
 
 

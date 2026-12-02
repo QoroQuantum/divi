@@ -105,10 +105,6 @@ class TestComputeMeasurementGroupsSingle:
 class TestComputeMeasurementGroupsMulti:
     """Cross-observable grouping (length > 1 tuple)."""
 
-    def test_empty_tuple_raises(self):
-        with pytest.raises(ValueError, match="empty"):
-            _compute_measurement_groups((), "qwc", 2)
-
     def test_backend_expval_strategy_supports_multi(self):
         """``_backend_expval`` accepts a multi-observable tuple: one analytic
         group over the deduplicated union, with the postprocess re-fanning the

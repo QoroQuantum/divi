@@ -161,6 +161,23 @@ class TestMetaCircuit:
             MetaCircuit(circuit_bodies=())
         assert str(exc_info.value) == "MetaCircuit requires at least one circuit body."
 
+    @pytest.mark.parametrize(
+        "assign",
+        [
+            lambda meta: MetaCircuit(circuit_bodies=meta.circuit_bodies, observable=()),
+            lambda meta: MetaCircuit(circuit_bodies=meta.circuit_bodies, observable=[]),
+            lambda meta: meta.set_observable(()),
+            lambda meta: meta.set_observable((), validated=True),
+        ],
+        ids=["constructor", "constructor-list", "set_observable", "validated"],
+    )
+    def test_empty_observable_raises(self, plain_dag, assign):
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
+        with pytest.raises(
+            ValueError, match=exact_match("MetaCircuit.observable must not be empty.")
+        ):
+            assign(meta)
+
     @pytest.mark.parametrize("wires", [(0, 2), (-1,)], ids=["beyond", "negative"])
     def test_measured_wires_must_name_its_qubits(self, plain_dag, wires):
         with pytest.raises(
