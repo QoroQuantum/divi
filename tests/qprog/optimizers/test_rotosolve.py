@@ -370,7 +370,7 @@ def test_load_state_rejects_a_corrupted_checkpoint(tmp_path):
         RotosolveOptimizer.load_state,
         tmp_path,
         {"shuffle": False},
-        "Failed to validate Rotosolve optimizer checkpoint state: ",
+        "Failed to validate RotosolveOptimizer checkpoint state: ",
     )
 
 

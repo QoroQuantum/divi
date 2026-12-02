@@ -9,7 +9,6 @@ import pytest
 from scipy.optimize import OptimizeResult
 
 from divi.qprog import ParameterSpace
-from divi.qprog._program_checkpoint import OptimizerConfig
 from divi.qprog.optimizers import (
     PymooMethod,
     PymooOptimizer,
@@ -84,7 +83,15 @@ def test_numpy_settings_are_stored_as_plain_python_for_checkpointing():
     assert type(config["sigma0"]) is float
     assert type(optimizer.n_param_sets) is int
     assert json.loads(json.dumps(config)) == config
-    assert OptimizerConfig(type="PymooOptimizer", config=config).model_dump_json()
+
+
+def test_get_config_rebuilds_the_optimizer():
+    optimizer = PymooOptimizer(method=PymooMethod.CMAES, population_size=6, sigma0=0.2)
+
+    rebuilt = PymooOptimizer(**optimizer.get_config())
+
+    assert rebuilt.method is PymooMethod.CMAES
+    assert rebuilt.get_config() == optimizer.get_config()
 
 
 @pytest.mark.parametrize("population_size", [5.0, True, np.True_, np.float64(5)])
@@ -573,13 +580,8 @@ def test_fresh_run_with_zero_iterations_raises(method):
 @pytest.mark.parametrize(
     "state",
     [
-        {"method_value": "DE"},
-        {
-            "method_value": "DE",
-            "population_size": "four",
-            "algorithm_kwargs": {},
-            "algorithm_obj_b64": "",
-        },
+        {"config": {"method": "DE"}},
+        {"config": {"method": "DE"}, "algorithm_obj_b64": 4},
     ],
     ids=["missing-field", "invalid-field"],
 )
@@ -588,5 +590,5 @@ def test_load_state_rejects_a_corrupted_checkpoint(tmp_path, state):
         PymooOptimizer.load_state,
         tmp_path,
         state,
-        "Failed to validate Pymoo optimizer checkpoint state: ",
+        "Failed to validate PymooOptimizer checkpoint state: ",
     )

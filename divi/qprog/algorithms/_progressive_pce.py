@@ -11,6 +11,7 @@ reaches the threshold, and the optimisation restarts from the previous
 parameters, until every variable is binarised.
 """
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -67,21 +68,16 @@ def _next_alpha(
         threshold: The binarisation threshold ``M``, in ``(0, 1)``.
 
     Returns:
-        The next alpha, or ``alpha`` itself when every variable is binarised.
-
-    Raises:
-        ValueError: If every unbinarised variable reads exactly zero, which no
-            alpha can binarise.
+        The next alpha, ``alpha`` itself when every variable is binarised, or
+        ``inf`` when every unbinarised variable reads exactly zero, which no
+        alpha can binarise.
     """
     unbinarised = binarisation[binarisation < threshold]
     if unbinarised.size == 0:
         return alpha
     closest = float(unbinarised.max())
     if closest == 0.0:
-        raise ValueError(
-            "Every unbinarised variable has an expectation of exactly 0, which "
-            "no binarisation parameter can push to the threshold."
-        )
+        return math.inf
     target = float(np.arctanh(threshold))
     factor = target / float(np.arctanh(closest))
     if factor < _MIN_ALPHA_GROWTH:
@@ -523,7 +519,8 @@ class ProgressivePCE(PCE):
 
         Each entry has the keys ``step``, ``attempt`` (0 for the first run,
         counting restarts), ``alpha``, ``next_alpha`` (the alpha the following
-        step uses, or would use), ``best_loss``, ``best_params``,
+        step uses, or would use; ``inf`` when every unbinarised variable reads
+        exactly 0), ``best_loss``, ``best_params``,
         ``n_iterations``, ``binarised_fraction`` (share of variables at or
         above ``threshold``), ``min_binarisation`` (smallest
         ``|tanh(alpha * <P_i>)|``), ``feasible`` (whether the sign-rounded

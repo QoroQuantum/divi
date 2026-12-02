@@ -7,7 +7,6 @@ import time
 from collections.abc import Callable
 from enum import Enum
 from numbers import Integral
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast
 from warnings import warn
 
@@ -15,7 +14,6 @@ import cma
 import dill
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel
 from pymoo.algorithms.soo.nonconvex.de import DE  # type: ignore  # noqa: F401
 from pymoo.core.evaluator import Evaluator
 from pymoo.core.individual import Individual
@@ -26,23 +24,17 @@ from pymoo.problems.static import StaticProblem
 from scipy.optimize import OptimizeResult
 
 from divi.qprog._parameter_space import ParameterSpace
-from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
-from divi.qprog.checkpointing.read import load_checkpoint_model
-from divi.qprog.checkpointing.write import atomic_write
 
-from ._base import CheckpointableOptimizer
+from ._base import CheckpointableOptimizer, OptimizerState
 
 if TYPE_CHECKING:
     from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 
 
-class PymooState(BaseModel):
-    """Pydantic model for Pymoo optimizer state."""
+class PymooState(OptimizerState):
+    """Pymoo optimizer state as saved in a checkpoint."""
 
-    method_value: str
-    population_size: int
-    algorithm_kwargs: dict[str, Any]
-    # We store the pickled algorithm object as base64 encoded string
+    #: The algorithm object, dill-pickled and base64-encoded.
     algorithm_obj_b64: str
 
 
@@ -84,12 +76,15 @@ class PymooOptimizer(CheckpointableOptimizer):
     it, with a warning.
     """
 
+    _state_model = PymooState
+
     def __init__(self, method: PymooMethod, population_size: int = 50, **kwargs):
         """
         Initialise a pymoo-based optimizer.
 
         Args:
-            method (PymooMethod): The optimisation algorithm to use (CMAES or DE).
+            method (PymooMethod): The optimisation algorithm to use (CMAES or
+                DE), or its value.
             population_size (int, optional): Size of the population for the algorithm.
                 Defaults to 50.
             **kwargs: Additional algorithm-specific parameters passed to pymoo/cma.
@@ -101,7 +96,7 @@ class PymooOptimizer(CheckpointableOptimizer):
         ):
             raise TypeError("population_size must be an integer.")
 
-        self.method = method
+        self.method = PymooMethod(method)
         self.population_size = int(population_size)
         self.algorithm_kwargs = {
             key: _plain_python(value) for key, value in kwargs.items()
@@ -336,72 +331,23 @@ class PymooOptimizer(CheckpointableOptimizer):
         )
         return run(self._curr_algorithm_obj, cost_fn, max_iterations, callback_fn)
 
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Save the optimizer's internal state to a checkpoint directory.
-
-        Args:
-            checkpoint_dir (Path | str): Directory path where the optimizer state will be saved.
-
-        Raises:
-            RuntimeError: If optimisation has not been run (no state to save).
-        """
+    def _export_state(self) -> PymooState:
+        """The algorithm object, which carries its population and problem."""
         if self._curr_algorithm_obj is None:
             raise RuntimeError(
                 "Cannot save checkpoint: optimisation has not been run. "
                 "At least one iteration must complete before saving optimizer state."
             )
-
-        checkpoint_path = Path(checkpoint_dir)
-        checkpoint_path.mkdir(parents=True, exist_ok=True)
-
-        state_file = checkpoint_path / OPTIMIZER_STATE_FILE
-
         # dill, not pickle: the DE object carries its population and problem.
-        algorithm_obj_bytes = dill.dumps(self._curr_algorithm_obj)
-        algorithm_obj_b64 = base64.b64encode(algorithm_obj_bytes).decode("ascii")
-
-        state = PymooState(
-            method_value=self.method.value,
-            population_size=self.population_size,
-            algorithm_kwargs=self.algorithm_kwargs,
-            algorithm_obj_b64=algorithm_obj_b64,
+        return PymooState(
+            config=self.get_config(),
+            algorithm_obj_b64=base64.b64encode(
+                dill.dumps(self._curr_algorithm_obj)
+            ).decode("ascii"),
         )
 
-        atomic_write(state_file, state.model_dump_json(indent=2))
-
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Load the optimizer's internal state from a checkpoint directory.
-
-        Creates a new PymooOptimizer instance with the state restored from the checkpoint.
-
-        Args:
-            checkpoint_dir (Path | str): Directory path where the optimizer state is saved.
-
-        Returns:
-            PymooOptimizer: A new optimizer instance with restored state.
-
-        Raises:
-            CheckpointNotFoundError: If the checkpoint file does not exist.
-            CheckpointCorruptedError: If the checkpoint file is invalid.
-        """
-        state = load_checkpoint_model(
-            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
-            PymooState,
-            error_context="Pymoo optimizer",
-        )
-
-        optimizer = cls(
-            method=PymooMethod(state.method_value),
-            population_size=state.population_size,
-            **state.algorithm_kwargs,
-        )
-
-        optimizer._curr_algorithm_obj = dill.loads(
-            base64.b64decode(state.algorithm_obj_b64)
-        )
-
-        return optimizer
+    def _import_state(self, state: PymooState) -> None:
+        self._curr_algorithm_obj = dill.loads(base64.b64decode(state.algorithm_obj_b64))
 
     def reset(self) -> None:
         """Reset the optimizer's internal state.

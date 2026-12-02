@@ -82,8 +82,8 @@ def test_vqe_checkpoint_rejects_changed_optimizer_or_ansatz_options(
 def test_a_fixed_orbitals_run_restores_from_its_checkpoint(
     dummy_expval_backend, mocker, tmp_path
 ):
-    """FixedOrbitals rounds report a NaN orbital gradient, which the checkpoint
-    stores as null."""
+    """FixedOrbitals rounds report a NaN orbital gradient, which survives the
+    checkpoint."""
     ensemble, _ = _solvated_h2o_lassqd(
         dummy_expval_backend, mocker, FixedOrbitals(), {1: 2}
     )

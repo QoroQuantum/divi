@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import shutil
 
 import numpy as np
@@ -78,13 +79,8 @@ class TestNextAlpha:
     def test_keeps_alpha_once_every_variable_is_binarised(self):
         assert _next_alpha(3.0, np.array([0.95, 0.91]), threshold=0.9) == 3.0
 
-    def test_rejects_variables_that_no_alpha_can_binarise(self):
-        message = (
-            "Every unbinarised variable has an expectation of exactly 0, which "
-            "no binarisation parameter can push to the threshold."
-        )
-        with pytest.raises(ValueError, match=exact_match(message)):
-            _next_alpha(3.0, np.array([0.0, 0.95]), threshold=0.9)
+    def test_is_infinite_when_no_alpha_can_binarise(self):
+        assert _next_alpha(3.0, np.array([0.0, 0.95]), threshold=0.9) == math.inf
 
 
 class TestProgressivePCE:
@@ -327,6 +323,32 @@ class TestProgressivePCECheckpointing:
         return ProgressivePCE.load_state(
             checkpoint_dir, backend=backend, **self._build(backend), **kwargs
         )
+
+    def test_an_unbinarisable_run_stops_and_its_infinite_alpha_reloads(
+        self, make_maestro_simulator, tmp_path, mocker
+    ):
+        backend = make_maestro_simulator()
+        program = ProgressivePCE(
+            **self._build(backend),
+            backend=backend,
+            optimizer=MonteCarloOptimizer(population_size=4, n_best_sets=2),
+            seed=1997,
+        )
+        mocker.patch(
+            "divi.qprog.algorithms._progressive_pce._next_alpha",
+            return_value=math.inf,
+        )
+
+        with pytest.warns(UserWarning, match="the next alpha, inf, exceeds max_alpha"):
+            program.run(
+                checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path),
+                perform_final_computation=False,
+            )
+        loaded = self._load(backend, tmp_path)
+
+        assert loaded.step_history[-1]["next_alpha"] == math.inf
+        with pytest.warns(UserWarning, match="reached max_alpha"):
+            loaded.run()
 
     def test_each_step_keeps_its_own_checkpoints(
         self, make_maestro_simulator, tmp_path

@@ -8,8 +8,6 @@ import numpy as np
 import pytest
 from scipy.optimize import OptimizeResult
 
-from divi.qprog._program_checkpoint import OptimizerConfig
-from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.optimizers import (
     MonteCarloOptimizer,
     Optimizer,
@@ -66,7 +64,6 @@ def test_numpy_settings_are_stored_as_plain_python_for_checkpointing():
     assert config == {"population_size": 10, "n_best_sets": 3, "keep_best_params": True}
     assert [type(config[key]) for key in config] == [int, int, bool]
     assert json.loads(json.dumps(config)) == config
-    assert OptimizerConfig(type="MonteCarloOptimizer", config=config).model_dump_json()
     assert type(optimizer.population_size) is int
     assert type(optimizer.n_param_sets) is int
     assert type(optimizer.n_best_sets) is int
@@ -262,7 +259,7 @@ class TestMonteCarloOptimizer:
         )
         np.testing.assert_array_equal(loaded_optimizer._curr_losses, original_losses)
         assert loaded_optimizer._curr_iteration == original_iteration
-        assert loaded_optimizer._curr_rng_state is not None
+        assert loaded_optimizer._curr_rng_state == optimizer._curr_rng_state
         assert loaded_optimizer._curr_best_loss == optimizer._curr_best_loss
         np.testing.assert_array_equal(
             loaded_optimizer._curr_best_params, optimizer._curr_best_params
@@ -663,38 +660,11 @@ def test_holds_resume_state_until_reset():
     assert not optimizer.has_resume_state
 
 
-def test_checkpoint_predating_best_ever_tracking_seeds_it_from_the_last_evaluation(
-    tmp_path,
-):
-    optimizer = _small_optimizer()
-    optimizer.optimize(
-        _constant_losses(-5.0, 1.0, 1.0, 1.0),
-        _POPULATION,
-        max_iterations=1,
-        rng=np.random.default_rng(0),
-    )
-    optimizer.save_state(tmp_path)
-    state_file = tmp_path / OPTIMIZER_STATE_FILE
-    state = json.loads(state_file.read_text())
-    del state["best_params"], state["best_loss"]
-    state_file.write_text(json.dumps(state))
-
-    result = MonteCarloOptimizer.load_state(tmp_path).optimize(
-        _constant_losses(1.0, 1.0, 1.0, 1.0),
-        None,
-        max_iterations=1,
-        rng=np.random.default_rng(1),
-    )
-
-    assert result.fun == -5.0
-    np.testing.assert_array_equal(result.x, _POPULATION[0])
-
-
 @pytest.mark.parametrize(
     "state",
     [
-        {"population_size": 4, "curr_iteration": 0},
-        {"population_size": "four", "curr_iteration": 0, "rng_state_b64": ""},
+        {"config": {"population_size": 4}, "curr_iteration": 0},
+        {"config": {}, "curr_iteration": "zero", "rng_state": {}},
     ],
     ids=["missing-field", "invalid-field"],
 )
@@ -703,5 +673,5 @@ def test_load_state_rejects_a_corrupted_checkpoint(tmp_path, state):
         MonteCarloOptimizer.load_state,
         tmp_path,
         state,
-        "Failed to validate Monte Carlo optimizer checkpoint state: ",
+        "Failed to validate MonteCarloOptimizer checkpoint state: ",
     )

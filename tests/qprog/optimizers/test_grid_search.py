@@ -176,9 +176,12 @@ class TestGridSearchOptimizer:
         assert grid._best_loss is None
         assert grid._all_losses is None
 
-    def test_get_config(self):
+    def test_get_config_rebuilds_the_grid(self):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=10)
-        assert grid.get_config() == {"grid_size": 10}
+
+        rebuilt = GridSearchOptimizer(**grid.get_config())
+
+        np.testing.assert_array_equal(rebuilt._param_grid, grid._param_grid)
 
     # -- Checkpointing --
 
@@ -218,7 +221,7 @@ class TestGridSearchOptimizer:
             GridSearchOptimizer.load_state,
             tmp_path,
             {"param_grid": [[0.0]]},
-            "Failed to validate Grid search optimizer checkpoint state: ",
+            "Failed to validate GridSearchOptimizer checkpoint state: ",
         )
 
     def test_save_state_creates_missing_directories(self, tmp_path):

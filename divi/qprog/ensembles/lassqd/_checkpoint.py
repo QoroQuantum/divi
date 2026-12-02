@@ -167,12 +167,7 @@ def _report_from_metadata(report: Any, index: int) -> LASSQDRoundReport:
             subspace_sizes=tuple(int(size) for size in report["subspace_sizes"]),
             orbital_iterations=int(report["orbital_iterations"]),
             orbital_evaluations=int(report["orbital_evaluations"]),
-            # JSON stores the NaN a FixedOrbitals round reports as null.
-            orbital_gradient_norm=float(
-                "nan"
-                if report["orbital_gradient_norm"] is None
-                else report["orbital_gradient_norm"]
-            ),
+            orbital_gradient_norm=float(report["orbital_gradient_norm"]),
             orbital_converged=bool(report["orbital_converged"]),
             rotation_pairs=int(report["rotation_pairs"]),
             recovery_seconds=float(report["recovery_seconds"]),

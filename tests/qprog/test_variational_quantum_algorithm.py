@@ -38,6 +38,7 @@ from divi.qprog.optimizers import (
     CheckpointableOptimizer,
     GridSearchOptimizer,
     MonteCarloOptimizer,
+    OptimizerState,
     QNGOptimizer,
     QNSPSAOptimizer,
     QUIVEROptimizer,
@@ -1379,7 +1380,7 @@ class TestCheckpointing:
             (lambda state: state.pop("param_history"), "Field required"),
             (lambda state: state.update(param_history=None), "valid array"),
             (lambda state: state["param_history"].pop(), "one entry per iteration"),
-            (lambda state: state.pop("optimizer_config"), "Field required"),
+            (lambda state: state.pop("optimizer_type"), "Field required"),
         ],
         ids=[
             "missing_param_history",
@@ -1845,7 +1846,7 @@ class TestCheckpointing:
                     "total_run_time": 0.0,
                     "seed": None,
                     "grouping_strategy": None,
-                    "optimizer_config": {"type": "ScipyOptimizer", "config": {}},
+                    "optimizer_type": "ScipyOptimizer",
                     "subclass_state": {"data": {}},
                     "rng_state": {},
                     "cost_hamiltonian_fingerprint": "",
@@ -1989,7 +1990,7 @@ class TestCheckpointing:
     def test_non_finite_losses_survive_the_json_round_trip(
         self, sample_program, mock_backend, default_optimizer, mocker
     ):
-        """A non-finite loss and an unset best loss reach disk as null and reload."""
+        """Non-finite losses and an unset best loss reload exactly."""
         sample_program.optimizer.optimize = mocker.Mock(
             side_effect=self._create_mock_optimize(sample_program, n_iterations=1)
         )
@@ -2007,7 +2008,8 @@ class TestCheckpointing:
         VQAIterationCheckpoint.model_validate_json(text).restore(fresh)
 
         history = fresh._losses_history[0]
-        assert np.isnan(history["0"]) and np.isnan(history["1"])
+        assert np.isnan(history["0"])
+        assert history["1"] == -np.inf
         assert history["2"] == 0.5
         assert fresh._best_loss == np.inf
 
@@ -2422,7 +2424,7 @@ class TestCheckpointing:
         iteration = json.loads(
             (tmp_path / "checkpoint_001" / "program_state.json").read_text()
         )
-        assert "optimizer_config" not in completion
+        assert "optimizer_type" not in completion
         assert completion["subclass_state"]["data"]["best_probs"] == {"0": {"01": 1.0}}
         assert "best_probs" not in iteration["subclass_state"]["data"]
 
@@ -3481,12 +3483,11 @@ class _ScriptedOptimizer(CheckpointableOptimizer):
     def get_config(self):
         return {}
 
-    def save_state(self, checkpoint_dir):
-        pass
+    def _export_state(self):
+        return OptimizerState(config={})
 
-    @classmethod
-    def load_state(cls, checkpoint_dir):
-        raise NotImplementedError
+    def _import_state(self, state):
+        pass
 
     def reset(self):
         pass

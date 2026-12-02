@@ -35,7 +35,7 @@ class ProgramRoundRecord(BaseModel):
 class RoundCheckpoint(BaseModel):
     """State saved at an interrupted or completed ensemble round boundary."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", ser_json_inf_nan="constants")
 
     version: Literal["1.0"] = "1.0"
     kind: Literal["round_start", "round_completion"]

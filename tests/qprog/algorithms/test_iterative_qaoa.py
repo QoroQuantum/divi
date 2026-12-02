@@ -501,20 +501,27 @@ class TestIterativeQAOA:
 
         assert iterative.max_iterations == expected
 
-    def test_initial_params_are_ignored_with_a_warning(self, default_test_simulator):
+    def test_initial_params_seed_only_the_first_depth(
+        self, default_test_simulator, mocker
+    ):
         iterative = _bull_iterative(
-            default_test_simulator, max_depth=1, max_iterations_per_depth=1
+            default_test_simulator, max_depth=2, max_iterations_per_depth=1
         )
+        seed = np.array([0.3, 0.2])
+        optimize = mocker.spy(iterative, "_optimize")
 
-        with pytest.warns(
-            UserWarning,
-            match=exact_match(
-                "IterativeQAOA ignores `initial_params` — each depth computes its "
-                "own warm-start via interpolation of the previous depth's best "
-                "parameters. Use QAOA directly if you want to seed the first run."
+        iterative.run(initial_params=seed, perform_final_computation=False)
+
+        first, second = (call.args[0] for call in optimize.call_args_list)
+        np.testing.assert_array_equal(first, seed)
+        np.testing.assert_allclose(
+            second,
+            interpolate_qaoa_params(
+                iterative.depth_history[0]["best_params"],
+                1,
+                InterpolationStrategy.INTERP,
             ),
-        ):
-            iterative.run(initial_params=np.zeros(2), perform_final_computation=False)
+        )
 
     def test_skipping_the_final_computation_leaves_no_solution(
         self, default_test_simulator

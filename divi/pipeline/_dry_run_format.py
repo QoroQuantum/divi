@@ -663,7 +663,7 @@ _ENSEMBLE_RENDERERS = {
 
 
 def format_dry_run(
-    reports: dict[str, DryRunReport] | EnsembleReports,
+    reports: DryRunReport | dict[str, DryRunReport] | EnsembleReports,
     *,
     style: str | None = None,
     file: TextIO | None = None,
@@ -671,15 +671,18 @@ def format_dry_run(
 ) -> None:
     """Print dry-run reports as rich trees with stage metadata.
 
-    Accepts either the flat single-program result from
+    Accepts the flat single-program result from
     :meth:`~divi.qprog.QuantumProgram.dry_run`
-    (``dict[str, DryRunReport]``) or the nested ensemble result from
+    (``dict[str, DryRunReport]``), one :class:`~divi.pipeline.DryRunReport`
+    from it, or the
+    nested ensemble result from
     :meth:`~divi.qprog.ensembles.ProgramEnsemble.dry_run`
     (``dict[program_id, dict[str, DryRunReport]]``), dispatching on the shape
     of the values.
 
     Args:
-        reports: A flat or nested dry-run report dict (see above).
+        reports: A dry-run report, or a flat or nested report dict (see
+            above).
         style: Ensemble rendering style — ``"compact"`` (one summary line per
             pipeline per program plus a grand total), ``"grouped"`` (one tree
             per distinct program shape with a count and subtotal), or
@@ -695,11 +698,7 @@ def format_dry_run(
             totals mid-number.
     """
     if isinstance(reports, DryRunReport):
-        raise TypeError(
-            "format_dry_run expects the dict returned by dry_run(), not a single "
-            f"DryRunReport. Pass the whole result, or wrap it: "
-            f'{{"{reports.pipeline_name}": report}}.'
-        )
+        reports = {reports.pipeline_name: reports}
     if not isinstance(reports, Mapping):
         raise TypeError(
             f"format_dry_run expects the dict returned by dry_run(), got "

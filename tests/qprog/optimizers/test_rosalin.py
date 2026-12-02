@@ -713,12 +713,33 @@ def test_rosalin_rejects_checkpoint_before_first_iteration(tmp_path):
         optimizer.save_state(tmp_path)
 
 
-def test_rosalin_load_state_rejects_a_corrupted_checkpoint(tmp_path):
+_ROSALIN_STATE = {
+    "config": {"learning_rate": 0.1, "total_shots": 100, "lipschitz": 1.0},
+    "theta": [0.1],
+    "shots": [2],
+    "gradient_ema": [0.0],
+    "variance_ema": [0.0],
+    "last_x": [0.1],
+    "last_fun": 1.0,
+    "shots_used": 2,
+    "nit": 1,
+}
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param({"theta": [0.0]}, id="missing-fields"),
+        pytest.param({**_ROSALIN_STATE, "theta": {"a": 1}}, id="array-not-a-list"),
+        pytest.param({**_ROSALIN_STATE, "shots": [2.5]}, id="fractional-shots"),
+    ],
+)
+def test_rosalin_load_state_rejects_a_corrupted_checkpoint(tmp_path, state):
     verify_load_state_rejects_corrupted_state(
         RosalinOptimizer.load_state,
         tmp_path,
-        {"theta": [0.0]},
-        "Failed to validate ROSALIN optimizer checkpoint state: ",
+        state,
+        "Failed to validate RosalinOptimizer checkpoint state: ",
     )
 
 

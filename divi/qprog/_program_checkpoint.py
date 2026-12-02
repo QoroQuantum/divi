@@ -42,6 +42,7 @@ class ProgramCheckpoint(BaseModel):
         extra="forbid",
         from_attributes=True,
         populate_by_name=True,
+        ser_json_inf_nan="constants",
     )
 
     version: Literal["1.0"] = "1.0"
@@ -84,6 +85,8 @@ def _to_jsonable(value: Any) -> Any:
 class SubclassState(BaseModel):
     """Container for subclass-specific state."""
 
+    model_config = ConfigDict(ser_json_inf_nan="constants")
+
     data: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -96,16 +99,9 @@ def require_state_keys(state: Mapping[str, Any], *keys: str) -> None:
         )
 
 
-class OptimizerConfig(BaseModel):
-    """Configuration for reconstructing an optimizer."""
-
-    type: str
-    config: dict[str, Any] = Field(default_factory=dict)
-
-
 class VQACheckpoint(ProgramCheckpoint):
     """State of a variational quantum algorithm as written on completion;
-    :class:`VQAIterationCheckpoint` adds the optimizer configuration."""
+    :class:`VQAIterationCheckpoint` adds the optimizer type."""
 
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
 
@@ -157,30 +153,6 @@ class VQACheckpoint(ProgramCheckpoint):
         if not isinstance(v, list):
             return v
         return [np.asarray(item, dtype=np.float64).tolist() for item in v]
-
-    @field_validator("losses_history", mode="before")
-    @classmethod
-    def restore_non_finite_losses(cls, v):
-        """JSON writes a non-finite loss as ``null``; it comes back as NaN."""
-        if not isinstance(v, list):
-            return v
-        return [
-            (
-                {
-                    key: float("nan") if loss is None else loss
-                    for key, loss in entry.items()
-                }
-                if isinstance(entry, dict)
-                else entry
-            )
-            for entry in v
-        ]
-
-    @field_validator("best_loss", mode="before")
-    @classmethod
-    def restore_unset_best_loss(cls, v):
-        """JSON writes an infinite ``best_loss`` (no finite loss yet) as ``null``."""
-        return float("inf") if v is None else v
 
     @field_serializer("best_params", "final_params")
     def serialize_arrays(self, v: npt.NDArray | list | None, _info):
@@ -251,9 +223,7 @@ class VQACheckpoint(ProgramCheckpoint):
 
 
 class VQAIterationCheckpoint(VQACheckpoint):
-    """Iteration state for a variational quantum algorithm, with the optimizer
-    configuration needed to continue training."""
+    """Iteration state for a variational quantum algorithm, with the type of
+    the optimizer whose own state file continues training."""
 
-    optimizer_config: OptimizerConfig = Field(
-        validation_alias="_serialized_optimizer_config"
-    )
+    optimizer_type: str = Field(validation_alias="_serialized_optimizer_type")

@@ -6,11 +6,16 @@ import copy
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer
 from scipy.optimize import OptimizeResult
+
+from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
+from divi.qprog.checkpointing.read import load_checkpoint_model
+from divi.qprog.checkpointing.write import atomic_write
 
 if TYPE_CHECKING:
     from divi.pipeline import CircuitPreprocessor
@@ -177,6 +182,41 @@ class Optimizer(ABC):
         return max_iterations
 
 
+def _build_array_field(
+    dtype: type[np.generic], kinds: str
+) -> tuple[BeforeValidator, PlainSerializer]:
+    """Validators that read a ``dtype`` array of numpy ``kinds`` from lists and
+    write it back."""
+
+    def validate(value: Any) -> npt.NDArray:
+        array = np.asarray(value)
+        if array.size and array.dtype.kind not in kinds:
+            raise ValueError(f"expected an array of {np.dtype(dtype).name} values")
+        return array.astype(dtype)
+
+    return (
+        BeforeValidator(validate),
+        PlainSerializer(lambda array: array.tolist(), return_type=list),
+    )
+
+
+#: A float array field, written to JSON as nested lists.
+FloatArray = Annotated[npt.NDArray[np.float64], *_build_array_field(np.float64, "iuf")]
+#: An integer array field, written to JSON as nested lists.
+IntArray = Annotated[npt.NDArray[np.int64], *_build_array_field(np.int64, "iu")]
+
+
+class OptimizerState(BaseModel):
+    """A checkpointed optimizer: its constructor configuration, plus the run
+    state each subclass declares."""
+
+    model_config = ConfigDict(
+        ser_json_inf_nan="constants", arbitrary_types_allowed=True
+    )
+
+    config: dict[str, Any]
+
+
 #: Every :class:`CheckpointableOptimizer` subclass by name, for loading checkpoints.
 _CHECKPOINTABLE_OPTIMIZERS: dict[str, type["CheckpointableOptimizer"]] = {}
 
@@ -186,7 +226,11 @@ class CheckpointableOptimizer(Optimizer):
 
     Only a program driven by one of these accepts a ``checkpoint_dir``. Each
     subclass is registered under its class name, which checkpoints record.
+    A subclass names its :class:`OptimizerState` model in ``_state_model``
+    and converts its run state to and from it.
     """
+
+    _state_model: ClassVar[type[OptimizerState]]
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -194,13 +238,46 @@ class CheckpointableOptimizer(Optimizer):
 
     @abstractmethod
     def get_config(self) -> dict[str, Any]:
-        """Constructor configuration, for checkpoint reconstruction."""
+        """Constructor keyword arguments that rebuild this optimizer."""
 
     @abstractmethod
+    def _export_state(self) -> OptimizerState:
+        """This optimizer's checkpoint state.
+
+        Raises:
+            RuntimeError: If no optimisation has run yet.
+        """
+
+    @abstractmethod
+    def _import_state(self, state: Any) -> None:
+        """Restore the run state held in ``state``, a ``_state_model``."""
+
     def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Save the optimizer's internal state to ``checkpoint_dir``."""
+        """Save the optimizer's configuration and run state to ``checkpoint_dir``.
+
+        Raises:
+            RuntimeError: If no optimisation has run yet.
+        """
+        state = self._export_state()
+        checkpoint_path = Path(checkpoint_dir)
+        checkpoint_path.mkdir(parents=True, exist_ok=True)
+        atomic_write(
+            checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json(indent=2)
+        )
 
     @classmethod
-    @abstractmethod
     def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Build an optimizer with the state saved in ``checkpoint_dir``."""
+        """Build an optimizer with the state saved in ``checkpoint_dir``.
+
+        Raises:
+            CheckpointNotFoundError: If the checkpoint file does not exist.
+            CheckpointCorruptedError: If the checkpoint file is invalid.
+        """
+        state = load_checkpoint_model(
+            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
+            cls._state_model,
+            error_context=cls.__name__,
+        )
+        optimizer = cls(**state.config)
+        optimizer._import_state(state)
+        return optimizer

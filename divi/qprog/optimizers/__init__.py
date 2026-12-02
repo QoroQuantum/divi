@@ -8,10 +8,10 @@ Each optimizer lives in its own submodule; this package re-exports the public
 API so ``from divi.qprog.optimizers import X`` resolves regardless of layout.
 """
 
-from ._base import CheckpointableOptimizer, Optimizer, argmin_finite
+from ._base import CheckpointableOptimizer, Optimizer, OptimizerState, argmin_finite
 from ._grid_search import GridSearchOptimizer
-from ._monte_carlo import MonteCarloOptimizer, MonteCarloState
-from ._pymoo import PymooMethod, PymooOptimizer, PymooState
+from ._monte_carlo import MonteCarloOptimizer
+from ._pymoo import PymooMethod, PymooOptimizer
 from ._qng import QNGOptimizer
 from ._rosalin import RosalinOptimizer
 from ._rotosolve import RotosolveOptimizer
@@ -22,11 +22,10 @@ __all__ = [
     "CheckpointableOptimizer",
     "GridSearchOptimizer",
     "MonteCarloOptimizer",
-    "MonteCarloState",
     "Optimizer",
+    "OptimizerState",
     "PymooMethod",
     "PymooOptimizer",
-    "PymooState",
     "QNGOptimizer",
     "QNSPSAOptimizer",
     "QUIVEROptimizer",

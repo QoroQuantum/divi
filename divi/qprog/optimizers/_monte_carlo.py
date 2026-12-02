@@ -2,44 +2,29 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
-import pickle
 from collections.abc import Callable
 from numbers import Integral
-from pathlib import Path
 from typing import Any, Self
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel
 from scipy.optimize import OptimizeResult
 
-from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
-from divi.qprog.checkpointing.read import load_checkpoint_model
-from divi.qprog.checkpointing.write import atomic_write
-
-from ._base import CheckpointableOptimizer
+from ._base import CheckpointableOptimizer, FloatArray, OptimizerState
 
 
-class MonteCarloState(BaseModel):
-    """Pydantic model for Monte Carlo optimizer state."""
+class MonteCarloState(OptimizerState):
+    """Monte Carlo optimizer state as saved in a checkpoint."""
 
-    population_size: int
-    n_best_sets: int
-    keep_best_params: bool
     curr_iteration: int
-    # Store arrays as lists for JSON serialisation
-    # Population arrays are always 2D: (population_size, n_params)
-    population: list[list[float]]
-    evaluated_population: list[list[float]]
-    # JSON has no NaN, so a failed evaluation's loss is stored as null.
-    losses: list[float | None]
-    # RNG state is a dict/tuple complex structure, simplified storage as dict or bytes
-    # Stored as base64 encoded string for JSON compatibility
-    rng_state_b64: str
-    # Best-ever parameters across all generations
-    best_params: list[float] | None = None
-    best_loss: float | None = None
+    #: ``(population_size, n_params)``: the next population to evaluate.
+    population: FloatArray
+    evaluated_population: FloatArray
+    losses: FloatArray
+    rng_state: dict[str, Any]
+    #: The best set seen across all generations.
+    best_params: FloatArray | None
+    best_loss: float | None
 
 
 class MonteCarloOptimizer(CheckpointableOptimizer):
@@ -55,6 +40,8 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
     generations. :attr:`n_param_sets` equals ``population_size``. Supports
     checkpointing, restoring the population and RNG state.
     """
+
+    _state_model = MonteCarloState
 
     def __init__(
         self,
@@ -263,14 +250,6 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
             start_iter = 0
             end_iter = max_iterations
 
-        # Seed best-ever from a resumed population predating best-ever tracking.
-        if (
-            self._curr_best_loss is None
-            and self._curr_losses is not None
-            and self._curr_evaluated_population is not None
-        ):
-            self._update_best_ever(self._curr_losses, self._curr_evaluated_population)
-
         for curr_iter in range(start_iter, end_iter):
             # Evaluate the entire population once
             self._curr_losses = np.atleast_1d(cost_fn(self._curr_population)).astype(
@@ -319,107 +298,39 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
             nit=total_iterations_completed,
         )
 
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Save the optimizer's internal state to a checkpoint directory.
-
-        Args:
-            checkpoint_dir (Path | str): Directory path where the optimizer state will be saved.
-
-        Raises:
-            RuntimeError: If optimisation has not been run (no state to save).
-        """
+    def _export_state(self) -> MonteCarloState:
+        """The next population, the last evaluated one, the RNG state and the
+        best set seen."""
         if (
             self._curr_population is None
             or self._curr_evaluated_population is None
             or self._curr_losses is None
             or self._curr_iteration is None
+            or self._curr_rng_state is None
         ):
             raise RuntimeError(
                 "Cannot save checkpoint: optimisation has not been run. "
                 "At least one iteration must complete before saving optimizer state."
             )
-
-        checkpoint_path = Path(checkpoint_dir)
-        checkpoint_path.mkdir(parents=True, exist_ok=True)
-
-        state_file = checkpoint_path / OPTIMIZER_STATE_FILE
-
-        # RNG state is a dict/tuple structure, pickle it for bytes storage
-        # Then encode to base64 string for JSON serialisation
-        rng_state_bytes = pickle.dumps(self._curr_rng_state)
-        rng_state_b64 = base64.b64encode(rng_state_bytes).decode("ascii")
-
-        state = MonteCarloState(
-            population_size=self._population_size,
-            n_best_sets=self._n_best_sets,
-            keep_best_params=self._keep_best_params,
+        return MonteCarloState(
+            config=self.get_config(),
             curr_iteration=self._curr_iteration,
-            population=self._curr_population.tolist(),
-            evaluated_population=self._curr_evaluated_population.tolist(),
-            losses=self._curr_losses.tolist(),
-            rng_state_b64=rng_state_b64,
-            best_params=(
-                self._curr_best_params.tolist()
-                if self._curr_best_params is not None
-                else None
-            ),
+            population=self._curr_population,
+            evaluated_population=self._curr_evaluated_population,
+            losses=self._curr_losses,
+            rng_state=self._curr_rng_state,
+            best_params=self._curr_best_params,
             best_loss=self._curr_best_loss,
         )
 
-        atomic_write(state_file, state.model_dump_json(indent=2))
-
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Load the optimizer's internal state from a checkpoint directory.
-
-        Creates a new MonteCarloOptimizer instance with the state restored from the checkpoint.
-
-        Args:
-            checkpoint_dir (Path | str): Directory path where the optimizer state is saved.
-
-        Returns:
-            MonteCarloOptimizer: A new optimizer instance with restored state.
-
-        Raises:
-            CheckpointNotFoundError: If the checkpoint file does not exist.
-            CheckpointCorruptedError: If the checkpoint file is invalid.
-        """
-        state = load_checkpoint_model(
-            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
-            MonteCarloState,
-            error_context="Monte Carlo optimizer",
-        )
-
-        # Create new instance with saved configuration
-        optimizer = cls(
-            population_size=state.population_size,
-            n_best_sets=state.n_best_sets,
-            keep_best_params=state.keep_best_params,
-        )
-
-        # Restore state
-        optimizer._curr_population = (
-            np.array(state.population) if state.population else None
-        )
-        optimizer._curr_evaluated_population = (
-            np.array(state.evaluated_population) if state.evaluated_population else None
-        )
-        optimizer._curr_losses = (
-            np.array(state.losses, dtype=np.float64) if state.losses else None
-        )
-        optimizer._curr_iteration = (
-            state.curr_iteration if state.curr_iteration != -1 else None
-        )
-        optimizer._curr_best_params = (
-            np.array(state.best_params) if state.best_params else None
-        )
-        optimizer._curr_best_loss = state.best_loss
-
-        # Restore RNG state from base64 string -> bytes -> pickle
-        rng_state_bytes = base64.b64decode(state.rng_state_b64)
-        optimizer._curr_rng_state = pickle.loads(rng_state_bytes)
-
-        return optimizer
+    def _import_state(self, state: MonteCarloState) -> None:
+        self._curr_population = state.population
+        self._curr_evaluated_population = state.evaluated_population
+        self._curr_losses = state.losses
+        self._curr_iteration = state.curr_iteration
+        self._curr_rng_state = state.rng_state
+        self._curr_best_params = state.best_params
+        self._curr_best_loss = state.best_loss
 
     def reset(self) -> None:
         """Reset the optimizer's internal state.

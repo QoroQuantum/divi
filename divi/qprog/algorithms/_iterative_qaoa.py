@@ -404,9 +404,9 @@ class IterativeQAOA(QAOA):
         training or finalising; build a new program to run them again.
 
         Args:
-            initial_params: Ignored — each depth computes its own warm-start
-                via interpolation of the previous depth's best parameters.
-                Passing a non-None value emits a ``UserWarning``.
+            initial_params: Starting parameters of depth 1; later depths
+                start from the previous depth's best parameters, interpolated.
+                Unused when the run resumes past the start of depth 1.
             perform_final_computation: Whether to sample the best depth's
                 parameters once the last depth finishes. Defaults to True.
             checkpoint_config: Each depth is checkpointed under its own
@@ -421,15 +421,6 @@ class IterativeQAOA(QAOA):
         Returns:
             IterativeQAOA: Returns ``self`` for method chaining.
         """
-        if initial_params is not None:
-            warn(
-                "IterativeQAOA ignores `initial_params` — each depth computes its "
-                "own warm-start via interpolation of the previous depth's best "
-                "parameters. Use QAOA directly if you want to seed the first run.",
-                UserWarning,
-                stacklevel=3,
-            )
-
         if checkpoint_config is not None:
             self._checkpoint_config = checkpoint_config
         checkpoint_config = self._checkpoint_config or CheckpointConfig()
@@ -494,6 +485,8 @@ class IterativeQAOA(QAOA):
                         self._strategy,
                         self._n_basis_terms,
                     )
+                elif depth == 1:
+                    depth_initial_params = initial_params
 
             self.max_iterations = (
                 self._get_max_iters(depth) if max_iterations is None else max_iterations

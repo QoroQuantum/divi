@@ -6,22 +6,17 @@
 
 from collections.abc import Callable
 from numbers import Integral
-from pathlib import Path
 from typing import Any, Literal, Self
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel, ConfigDict
 from scipy.optimize import OptimizeResult
 
 from divi.pipeline import ContractViolation
 from divi.qprog._parameter_space import ParameterSpace
-from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
-from divi.qprog.checkpointing.read import load_checkpoint_model
-from divi.qprog.checkpointing.write import atomic_write
 from divi.qprog.mixins import DataBindingMixin
 
-from ._base import CheckpointableOptimizer
+from ._base import CheckpointableOptimizer, FloatArray, IntArray, OptimizerState
 
 
 def _compute_icans_shots_and_gains(
@@ -160,17 +155,14 @@ def _resolve_shift_rule_layout(
     return shifts, weights, owners, evaluation_counts
 
 
-class RosalinState(BaseModel):
+class RosalinState(OptimizerState):
     """ROSALIN optimizer state as saved in a checkpoint."""
 
-    model_config = ConfigDict(ser_json_inf_nan="constants")
-
-    config: dict[str, Any]
-    theta: list[float]
-    shots: list[int]
-    gradient_ema: list[float]
-    variance_ema: list[float]
-    last_x: list[float]
+    theta: FloatArray
+    shots: IntArray
+    gradient_ema: FloatArray
+    variance_ema: FloatArray
+    last_x: FloatArray
     last_fun: float
     shots_used: int
     nit: int
@@ -212,6 +204,7 @@ class RosalinOptimizer(CheckpointableOptimizer):
     """
 
     requires_variance = True
+    _state_model = RosalinState
 
     def __init__(
         self,
@@ -516,8 +509,8 @@ class RosalinOptimizer(CheckpointableOptimizer):
             "allocation": self.allocation,
         }
 
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Persist configuration and adaptive state after a completed iteration."""
+    def _export_state(self) -> RosalinState:
+        """The iterate and adaptive allocation state after a completed iteration."""
         if (
             self._theta is None
             or self._shots is None
@@ -528,42 +521,27 @@ class RosalinOptimizer(CheckpointableOptimizer):
             raise RuntimeError(
                 "Cannot save checkpoint: ROSALIN optimisation has not been run."
             )
-
-        checkpoint_path = Path(checkpoint_dir)
-        checkpoint_path.mkdir(parents=True, exist_ok=True)
-        state = RosalinState(
+        return RosalinState(
             config=self.get_config(),
-            theta=self._theta.tolist(),
-            shots=self._shots.tolist(),
-            gradient_ema=self._gradient_ema.tolist(),
-            variance_ema=self._variance_ema.tolist(),
-            last_x=self._last_x.tolist(),
+            theta=self._theta,
+            shots=self._shots,
+            gradient_ema=self._gradient_ema,
+            variance_ema=self._variance_ema,
+            last_x=self._last_x,
             last_fun=self._last_fun,
             shots_used=self._shots_used,
             nit=self._nit,
         )
-        atomic_write(
-            checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json(indent=2)
-        )
 
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Restore a ROSALIN optimizer from a checkpoint directory."""
-        state = load_checkpoint_model(
-            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
-            RosalinState,
-            error_context="ROSALIN optimizer",
-        )
-        optimizer = cls(**state.config)
-        optimizer._theta = np.asarray(state.theta, dtype=np.float64)
-        optimizer._shots = np.asarray(state.shots, dtype=np.int64)
-        optimizer._gradient_ema = np.asarray(state.gradient_ema, dtype=np.float64)
-        optimizer._variance_ema = np.asarray(state.variance_ema, dtype=np.float64)
-        optimizer._last_x = np.asarray(state.last_x, dtype=np.float64)
-        optimizer._last_fun = state.last_fun
-        optimizer._shots_used = state.shots_used
-        optimizer._nit = state.nit
-        return optimizer
+    def _import_state(self, state: RosalinState) -> None:
+        self._theta = state.theta
+        self._shots = state.shots
+        self._gradient_ema = state.gradient_ema
+        self._variance_ema = state.variance_ema
+        self._last_x = state.last_x
+        self._last_fun = state.last_fun
+        self._shots_used = state.shots_used
+        self._nit = state.nit
 
     def reset(self) -> None:
         """Clear the iterate, budget usage, and adaptive allocation state."""

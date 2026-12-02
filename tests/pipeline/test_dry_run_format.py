@@ -619,20 +619,15 @@ class TestEnsembleDryRunFormatting:
         with pytest.warns(UserWarning, match=exact_match(_IGNORED_STYLE_WARNING)):
             format_dry_run(reports, style="grouped")
 
-    def test_format_dry_run_rejects_a_bare_report(
+    def test_format_dry_run_prints_a_bare_report_as_its_one_entry_dict(
         self, default_test_simulator, default_optimizer
     ):
-        """``dry_run()`` returns a dict of reports, so passing one is a natural
-        slip — it must name the fix instead of failing on ``.values()``."""
         report = h2_vqe(default_test_simulator, default_optimizer).dry_run()["cost"]
-        with pytest.raises(
-            TypeError,
-            match=exact_match(
-                "format_dry_run expects the dict returned by dry_run(), not a single "
-                'DryRunReport. Pass the whole result, or wrap it: {"cost": report}.'
-            ),
-        ):
-            format_dry_run(report)
+
+        lines = _render_lines(report)
+
+        assert lines
+        assert lines == _render_lines({"cost": report})
 
     def test_format_dry_run_rejects_a_value_that_is_not_a_dict(self):
         with pytest.raises(

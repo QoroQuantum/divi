@@ -35,7 +35,6 @@ from divi.pipeline import cost_preprocessor as _default_cost_preprocessor
 from divi.qprog._early_stopping import EarlyStopping, StopReason
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog._program_checkpoint import (
-    OptimizerConfig,
     SubclassState,
     VQACheckpoint,
     VQAIterationCheckpoint,
@@ -561,11 +560,8 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         return self.optimizer
 
     @property
-    def _serialized_optimizer_config(self) -> OptimizerConfig:
-        optimizer = self._require_checkpointable_optimizer()
-        return OptimizerConfig(
-            type=type(optimizer).__name__, config=optimizer.get_config()
-        )
+    def _serialized_optimizer_type(self) -> str:
+        return type(self._require_checkpointable_optimizer()).__name__
 
     @property
     def _serialized_subclass_state(self) -> SubclassState:
@@ -725,12 +721,11 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         checkpoint_path: Path, state: VQAIterationCheckpoint
     ) -> CheckpointableOptimizer:
         """Reconstruct the optimizer recorded in a program checkpoint."""
-        opt_config = state.optimizer_config
-        optimizer_class = _CHECKPOINTABLE_OPTIMIZERS.get(opt_config.type)
+        optimizer_class = _CHECKPOINTABLE_OPTIMIZERS.get(state.optimizer_type)
         if optimizer_class is None:
             supported = ", ".join(sorted(_CHECKPOINTABLE_OPTIMIZERS))
             raise ValueError(
-                f"Unsupported optimizer type: {opt_config.type}. "
+                f"Unsupported optimizer type: {state.optimizer_type}. "
                 f"Checkpoints can be loaded for: {supported}."
             )
         return optimizer_class.load_state(checkpoint_path)

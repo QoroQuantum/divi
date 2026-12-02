@@ -5,19 +5,13 @@
 """Sequential minimisation along one parameter at a time."""
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, Self
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel, ConfigDict
 from scipy.optimize import OptimizeResult
 
-from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
-from divi.qprog.checkpointing.read import load_checkpoint_model
-from divi.qprog.checkpointing.write import atomic_write
-
-from ._base import CheckpointableOptimizer
+from ._base import CheckpointableOptimizer, FloatArray, OptimizerState
 
 #: Relative improvement below which a step is rounding noise on a flat direction.
 _FLAT_TOLERANCE = 1e-12
@@ -47,15 +41,12 @@ def _find_trigonometric_minimum(samples: npt.NDArray[np.float64]) -> float:
     return float(candidates[best])
 
 
-class RotosolveState(BaseModel):
+class RotosolveState(OptimizerState):
     """Rotosolve optimizer state as saved in a checkpoint."""
 
-    model_config = ConfigDict(ser_json_inf_nan="constants")
-
-    shuffle: bool
-    x: list[float]
+    x: FloatArray
     fun: float
-    best_x: list[float]
+    best_x: FloatArray
     best_fun: float
     nit: int
 
@@ -87,6 +78,8 @@ class RotosolveOptimizer(CheckpointableOptimizer):
             drawn from the run's random number generator. A resumed run draws a
             new order.
     """
+
+    _state_model = RotosolveState
 
     def __init__(self, *, shuffle: bool = False):
         self.shuffle = shuffle
@@ -206,42 +199,27 @@ class RotosolveOptimizer(CheckpointableOptimizer):
         """Return constructor configuration for checkpoint reconstruction."""
         return {"shuffle": self.shuffle}
 
-    def save_state(self, checkpoint_dir: Path | str) -> None:
-        """Persist the configuration, the current and best iterates and the
-        iteration count."""
+    def _export_state(self) -> RotosolveState:
+        """The current and best iterates and the iteration count."""
         if self._x is None or self._best_x is None:
             raise RuntimeError(
                 "Cannot save checkpoint: Rotosolve optimisation has not been run."
             )
-        checkpoint_path = Path(checkpoint_dir)
-        checkpoint_path.mkdir(parents=True, exist_ok=True)
-        state = RotosolveState(
-            shuffle=self.shuffle,
-            x=self._x.tolist(),
+        return RotosolveState(
+            config=self.get_config(),
+            x=self._x,
             fun=self._fun,
-            best_x=self._best_x.tolist(),
+            best_x=self._best_x,
             best_fun=self._best_fun,
             nit=self._nit,
         )
-        atomic_write(
-            checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json(indent=2)
-        )
 
-    @classmethod
-    def load_state(cls, checkpoint_dir: Path | str) -> Self:
-        """Restore a Rotosolve optimizer from a checkpoint directory."""
-        state = load_checkpoint_model(
-            Path(checkpoint_dir) / OPTIMIZER_STATE_FILE,
-            RotosolveState,
-            error_context="Rotosolve optimizer",
-        )
-        optimizer = cls(shuffle=state.shuffle)
-        optimizer._x = np.asarray(state.x, dtype=np.float64)
-        optimizer._fun = state.fun
-        optimizer._best_x = np.asarray(state.best_x, dtype=np.float64)
-        optimizer._best_fun = state.best_fun
-        optimizer._nit = state.nit
-        return optimizer
+    def _import_state(self, state: RotosolveState) -> None:
+        self._x = state.x
+        self._fun = state.fun
+        self._best_x = state.best_x
+        self._best_fun = state.best_fun
+        self._nit = state.nit
 
     def reset(self) -> None:
         """Clear the iterates and iteration count."""

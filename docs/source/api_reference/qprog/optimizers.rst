@@ -10,13 +10,9 @@ tuning, from classical gradient-based methods to quantum-inspired approaches.
    :no-inheritance-diagram:
    :no-inherited-members:
    :include-all-objects:
-   :skip: MonteCarloState
-   :skip: PymooState
+   :skip: OptimizerState
 
-.. autopydantic_model:: divi.qprog.optimizers.MonteCarloState
-   :members:
-
-.. autopydantic_model:: divi.qprog.optimizers.PymooState
+.. autopydantic_model:: divi.qprog.optimizers.OptimizerState
    :members:
 
 .. automodapi:: divi.qprog.optimizers.metrics
