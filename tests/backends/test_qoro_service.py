@@ -9,6 +9,7 @@ import json
 import pickle
 import re
 import signal
+import threading
 import warnings
 from dataclasses import replace
 from http import HTTPStatus
@@ -68,7 +69,8 @@ from tests.backends._circuit_runner_contracts import (
 )
 from tests.backends._helpers import (
     VJP_COTANGENTS,
-    build_qh_histogram,
+    build_qhist,
+    build_qhist_envelope,
     create_failed_job,
     http_response,
     make_execution_result,
@@ -105,6 +107,7 @@ _LIVE_MAESTRO_CONFIG = MaestroConfig(
 _CONFIG_GETTERS = (QoroService.get_maestro_config, QoroService.get_device_config)
 _QPU_JOB_CONFIG = JobConfig(qpu_system=QPUSystem(name="hw", supports_expval=False))
 _API = _qoro_service.API_URL
+RESULTS_PAGE_SIZE = _qoro_service._RESULTS_PAGE_SIZE
 
 
 def _init_payload(mock_make_request) -> dict:
@@ -114,8 +117,8 @@ def _init_payload(mock_make_request) -> dict:
 
 
 def _serve_job_results(mocker, service, pages, run_time=None, qpu_system_name=None):
-    """Serve ``pages``, ``run_time`` (if given) and ``qpu_system_name`` as the API would."""
-    pages = iter(pages)
+    """Serve ``pages`` by offset with their total ``count``, plus ``run_time`` (if given) and ``qpu_system_name``."""
+    total = sum(len(page["results"]) for page in pages)
     status = {"status": "COMPLETED"}
     if run_time is not None:
         status["run_time"] = run_time
@@ -127,22 +130,33 @@ def _serve_job_results(mocker, service, pages, run_time=None, qpu_system_name=No
         elif endpoint.endswith("/meta/"):
             body = meta
         else:
-            body = next(pages)
+            offset = int(re.search(r"offset=(\d+)", endpoint).group(1))
+            body = {"count": total} | pages[offset // RESULTS_PAGE_SIZE]
         return mocker.MagicMock(status_code=HTTPStatus.OK, json=lambda: body)
 
     return mocker.patch.object(service, "_make_request", side_effect=respond)
 
 
-def _qh1_row(label, n_bits, index):
-    """A ``resultsV2`` row whose QH1 histogram holds ``index`` three times."""
-    blob = build_qh_histogram(n_bits, [(index, 3)])
+def _serve_rows(mocker, service, rows, *, page_size=RESULTS_PAGE_SIZE, count=None):
+    """Serve ``rows`` in pages of ``page_size`` whatever the requested limit, declaring ``count`` (default: all rows)."""
+    declared = len(rows) if count is None else count
+
+    def respond(_method, endpoint, **_kwargs):
+        if endpoint.endswith("/status/"):
+            body = {"status": "COMPLETED"}
+        else:
+            offset = int(re.search(r"offset=(\d+)", endpoint).group(1))
+            body = {"count": declared, "results": rows[offset : offset + page_size]}
+        return mocker.MagicMock(status_code=HTTPStatus.OK, json=lambda: body)
+
+    return mocker.patch.object(service, "_make_request", side_effect=respond)
+
+
+def _qhist_row(label, n_bits, index):
+    """A ``resultsV2`` row whose qhist histogram holds ``index`` three times."""
     return {
         "label": label,
-        "results": {
-            "encoding": "qh1",
-            "n_bits": n_bits,
-            "payload": base64.b64encode(blob).decode("ascii"),
-        },
+        "results": build_qhist_envelope(build_qhist(n_bits, [(index, 3)])),
     }
 
 
@@ -484,7 +498,9 @@ def make_vjp_transport(mocker, status=JobStatus.COMPLETED, metadata=None):
         if path.endswith("add_circuits/"):
             return make_mock_add_response(mocker)
         if "resultsV2" in path:
-            return mocker.MagicMock(json=lambda: {"results": rows, "next": None})
+            return mocker.MagicMock(
+                json=lambda: {"count": len(rows), "results": rows, "next": None}
+            )
         return mocker.MagicMock(json=lambda: {"status": status.value, "run_time": 0.5})
 
     return respond
@@ -1982,8 +1998,8 @@ class TestQoroServiceMock:
             pytest.param([], id="no-results"),
             pytest.param([{"label": "c0", "results": None}], id="null-results"),
             pytest.param(
-                [{"label": "c0", "results": {"encoding": "qh1", "payload": ""}}],
-                id="empty-payload",
+                [{"label": "c0", "results": {"ZZ": 0.5, "XI": -0.25}}],
+                id="expectation-values",
             ),
         ],
     )
@@ -1999,6 +2015,17 @@ class TestQoroServiceMock:
         assert result.results == results
         decode.assert_not_called()
 
+    def test_get_job_results_empty_envelope_is_empty_histogram(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        results = [{"label": "c0", "results": {"encoding": "qhist", "payload": ""}}]
+        _serve_job_results(mocker, service, [{"next": None, "results": results}])
+
+        result = service.get_job_results(make_execution_result("job_1"))
+
+        assert result.results == [{"label": "c0", "results": {}}]
+
     def test_get_job_results_raises_a_decoding_error(
         self, mocker, qoro_service_factory
     ):
@@ -2006,7 +2033,7 @@ class TestQoroServiceMock:
         page = {
             "next": None,
             "results": [
-                {"label": "c0", "results": {"encoding": "qh1", "payload": "..."}}
+                {"label": "c0", "results": {"encoding": "qhist", "payload": "..."}}
             ],
         }
         _serve_job_results(mocker, service, [page])
@@ -2075,30 +2102,24 @@ class TestQoroServiceMock:
         result = service.get_job_results(make_execution_result("job_1"))
 
         assert [c.args[1] for c in mock_request.call_args_list] == [
-            "job/job_1/resultsV2/?limit=100&offset=0",
+            "job/job_1/resultsV2/?limit=100&offset=0&encoding=qhist",
             "job/job_1/status/",
         ]
         assert len(result.results) == 2
         assert result.run_time == 4.5
 
-    def test_get_job_results_decodes_qh2_histogram(self, mocker, qoro_service_factory):
+    @pytest.mark.parametrize("layout", [0, 1], ids=["gaps", "trie"])
+    def test_get_job_results_decodes_wide_qhist_histogram(
+        self, mocker, qoro_service_factory, layout
+    ):
         """The service decodes a real wide histogram from the cloud envelope."""
         service = qoro_service_factory()
-        n_bits = 256
-        blob = build_qh_histogram(n_bits, [(1 << (n_bits - 1), 2)], magic=b"QH2")
+        n_bits = 300
+        blob = build_qhist(n_bits, [(1 << (n_bits - 1), 2)], layout=layout)
         page = {
             "count": 1,
             "next": None,
-            "results": [
-                {
-                    "label": "wide",
-                    "results": {
-                        "encoding": "qh2",
-                        "n_bits": n_bits,
-                        "payload": base64.b64encode(blob).decode("ascii"),
-                    },
-                }
-            ],
+            "results": [{"label": "wide", "results": build_qhist_envelope(blob)}],
         }
         _serve_job_results(mocker, service, [page])
 
@@ -2118,7 +2139,7 @@ class TestQoroServiceMock:
     ):
         """QPU counts arrive with c[0] rightmost, simulator counts leftmost."""
         service = qoro_service_factory()
-        page = {"next": None, "results": [_qh1_row("c0", 3, 1)]}
+        page = {"next": None, "results": [_qhist_row("c0", 3, 1)]}
         _serve_job_results(mocker, service, [page], qpu_system_name=qpu_system_name)
 
         result = service.get_job_results(make_execution_result("job_1"))
@@ -2130,8 +2151,8 @@ class TestQoroServiceMock:
     ):
         service = qoro_service_factory()
         pages = [
-            {"next": next_page, "results": [_qh1_row(f"c{i}", 3, index)]}
-            for i, (next_page, index) in enumerate([("page-2", 1), (None, 6)])
+            {"results": [_qhist_row(f"c{i}", 3, 1) for i in range(RESULTS_PAGE_SIZE)]},
+            {"results": [_qhist_row("last", 3, 6)]},
         ]
         mock_request = _serve_job_results(
             mocker, service, pages, qpu_system_name="qpu_x"
@@ -2139,10 +2160,9 @@ class TestQoroServiceMock:
 
         result = service.get_job_results(make_execution_result("job_1"))
 
-        assert result.results == [
-            {"label": "c0", "results": {"100": 3}},
-            {"label": "c1", "results": {"011": 3}},
-        ]
+        assert len(result.results) == RESULTS_PAGE_SIZE + 1
+        assert result.results[0] == {"label": "c0", "results": {"100": 3}}
+        assert result.results[-1] == {"label": "last", "results": {"011": 3}}
         endpoints = [call.args[1] for call in mock_request.call_args_list]
         assert endpoints.count("job/job_1/meta/") == 1
 
@@ -2218,6 +2238,117 @@ class TestQoroServiceMock:
 
         with pytest.raises(requests.exceptions.HTTPError, match="Server Error"):
             service.get_job_results(make_execution_result("job_1"))
+
+    def test_get_job_results_fetches_every_page_from_the_count(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        rows = [{"label": f"c{i}", "results": {}} for i in range(250)]
+        pages = [
+            {"results": rows[start : start + RESULTS_PAGE_SIZE]}
+            for start in (0, 100, 200)
+        ]
+        mock_request = _serve_job_results(mocker, service, pages)
+
+        result = service.get_job_results(make_execution_result("job_1"))
+
+        endpoints = [call.args[1] for call in mock_request.call_args_list]
+        assert endpoints[0] == "job/job_1/resultsV2/?limit=100&offset=0&encoding=qhist"
+        assert sorted(endpoints[1:3]) == [
+            "job/job_1/resultsV2/?limit=100&offset=100&encoding=qhist",
+            "job/job_1/resultsV2/?limit=100&offset=200&encoding=qhist",
+        ]
+        assert endpoints[3:] == ["job/job_1/status/"]
+        assert result.results == rows
+        assert result.run_time == 0.0
+
+    def test_get_job_results_strides_by_a_shorter_server_page(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        rows = [{"label": f"c{i}", "results": {}} for i in range(120)]
+        mock_request = _serve_rows(mocker, service, rows, page_size=50)
+
+        result = service.get_job_results(make_execution_result("job_1"))
+
+        offsets = sorted(
+            int(match.group(1))
+            for call in mock_request.call_args_list
+            if (match := re.search(r"offset=(\d+)", call.args[1]))
+        )
+        assert offsets == [0, 50, 100]
+        assert result.results == rows
+
+    def test_get_job_results_raises_when_pages_miss_rows(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        rows = [{"label": f"c{i}", "results": {}} for i in range(120)]
+        _serve_rows(mocker, service, rows, count=150)
+
+        with pytest.raises(
+            RuntimeError, match=exact_match("Job job_1 returned 120 of its 150 results")
+        ):
+            service.get_job_results(make_execution_result("job_1"))
+
+    def test_get_job_results_fetches_pages_concurrently_in_page_order(
+        self, mocker, qoro_service_factory
+    ):
+        """The second page answers only once the third has: a sequential fetch would time out."""
+        service = qoro_service_factory()
+        rows = [{"label": f"c{i}", "results": {}} for i in range(201)]
+        third_page_served = threading.Event()
+
+        def respond(_method, endpoint, **_kwargs):
+            if endpoint.endswith("/status/"):
+                body = {"status": "COMPLETED"}
+            else:
+                offset = int(re.search(r"offset=(\d+)", endpoint).group(1))
+                if offset == 100:
+                    assert third_page_served.wait(timeout=5)
+                body = {
+                    "count": len(rows),
+                    "results": rows[offset : offset + RESULTS_PAGE_SIZE],
+                }
+                if offset == 200:
+                    third_page_served.set()
+            return mocker.MagicMock(status_code=HTTPStatus.OK, json=lambda: body)
+
+        mocker.patch.object(service, "_make_request", side_effect=respond)
+
+        result = service.get_job_results(make_execution_result("job_1"))
+
+        assert result.results == rows
+
+    def test_get_job_results_raises_a_page_error_without_waiting_for_other_pages(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        rows = [{"label": f"c{i}", "results": {}} for i in range(201)]
+        release, third_page_done = threading.Event(), threading.Event()
+        error = requests.exceptions.HTTPError(
+            "Server Error", response=mocker.MagicMock(status_code=500)
+        )
+
+        def respond(_method, endpoint, **_kwargs):
+            offset = int(re.search(r"offset=(\d+)", endpoint).group(1))
+            if offset == 100:
+                raise error
+            if offset == 200:
+                release.wait(timeout=5)
+                third_page_done.set()
+            body = {
+                "count": len(rows),
+                "results": rows[offset : offset + RESULTS_PAGE_SIZE],
+            }
+            return mocker.MagicMock(status_code=HTTPStatus.OK, json=lambda: body)
+
+        mocker.patch.object(service, "_make_request", side_effect=respond)
+
+        with pytest.raises(requests.exceptions.HTTPError, match="Server Error"):
+            service.get_job_results(make_execution_result("job_1"))
+        assert not third_page_done.is_set()
+        release.set()
 
     # --- Tests for cancel_job ---
 
@@ -2948,26 +3079,6 @@ def test_packing_is_off_unless_asked_for(submit_circuits_mock, job_config):
     }
 
 
-def test_get_job_results_follows_every_page(mocker, qoro_service_factory):
-    service = qoro_service_factory()
-    pages = [
-        {"next": next_page, "results": [{"label": f"c{i}", "results": {}}]}
-        for i, next_page in enumerate(["page-2", "page-3", None])
-    ]
-    mock_request = _serve_job_results(mocker, service, pages)
-
-    result = service.get_job_results(make_execution_result("job_1"))
-
-    assert [call.args[1] for call in mock_request.call_args_list] == [
-        "job/job_1/resultsV2/?limit=100&offset=0",
-        "job/job_1/resultsV2/?limit=100&offset=100",
-        "job/job_1/resultsV2/?limit=100&offset=200",
-        "job/job_1/status/",
-    ]
-    assert [r["label"] for r in result.results] == ["c0", "c1", "c2"]
-    assert result.run_time == 0.0
-
-
 def test_construction_fetches_the_available_targets(mocker, qoro_service_factory):
     request = mocker.MagicMock(return_value=mocker.MagicMock(json=list))
 
@@ -3453,7 +3564,7 @@ class TestQoroServiceWithApiKey:
         """Regression test: circuits with >64 qubits must return properly
         decoded bitstrings.
 
-        An earlier version of the QH1 decoder used a signed ``int64``
+        An earlier version of the histogram decoder used a signed ``int64``
         accumulator, so any histogram index ``>= 2**63`` overflowed and
         rendered either with a ``-`` prefix (length ``n_qubits + 1``) or
         silently-truncated content.  This end-to-end test pushes a

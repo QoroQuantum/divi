@@ -3,115 +3,110 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+import binascii
+import zlib
 from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 
-from ._numba_kernels import _decompress_histogram_jit
+from ._numba_kernels import (
+    _LAYOUT_GAPS,
+    _LAYOUT_TRIE,
+    _decode_qhist_body_jit,
+    _decode_uleb128_jit,
+)
 
-#: Widest histogram this decoder accepts. QH2's ULEB128 width is unbounded and
-#: every declared bit costs limbs in every decoded row.
-_MAX_HISTOGRAM_WIDTH = 1 << 20
+#: Layout-byte bit marking a body sent without zlib.
+_STORED_BODY = 0x80
+
+#: Largest total shot count; counts are held as ``int64``.
+_MAX_TOTAL = (1 << 63) - 1
+
+_QHIST_MAGIC = b"QHST"
+_QHIST_VERSION = 1
+_HEADER_BYTES = 6
 
 #: Maximum number of unpacked bit cells rendered per pass.
 _RENDER_BLOCK_CELLS = 8 * 1024 * 1024
 
 
 def _decode_histogram_b64(encoded: dict) -> dict[str, int]:
-    """
-    Decode a {'encoding':'qh1'|'qh2','n_bits':N,'payload':base64} histogram
-    into a dict with bitstring keys -> int counts.
-
-    ``qh2`` is the same container with a ULEB128 width, which the cloud emits
-    for circuits wider than 255 qubits.
+    """Decode a ``{"encoding": "qhist", "payload": base64}`` envelope into
+    bitstring counts; an empty or missing payload is the empty histogram.
 
     Raises:
-        ValueError: If the encoding is unsupported or the payload does not
-            decode to the declared format.
+        ValueError: If the encoding is not ``qhist`` or the payload is malformed.
     """
     encoding = encoded.get("encoding")
-    if encoding not in ("qh1", "qh2"):
+    if encoding != "qhist":
         raise ValueError(f"Unsupported encoding: {encoding}")
-
-    blob = base64.b64decode(encoded["payload"])
-    expected_magic = b"QH1" if encoding == "qh1" else b"QH2"
-    return _decompress_histogram(
-        blob,
-        expected_n_bits=encoded.get("n_bits"),
-        expected_magic=expected_magic,
-    )
-
-
-def _width_limit_error(width: int) -> ValueError:
-    return ValueError(
-        f"declared width {width} exceeds the maximum supported "
-        f"{_MAX_HISTOGRAM_WIDTH} bits"
-    )
-
-
-def _parse_histogram_header(buf: bytes) -> tuple[bytes, int, int]:
-    """Return ``(magic, n_bits, body_offset)`` after bounded header parsing."""
-    magic = buf[:3]
-    if magic not in (b"QH1", b"QH2"):
-        raise ValueError("bad magic")
-
-    if magic == b"QH1":
-        if len(buf) < 4:
-            raise ValueError("truncated QH1 width")
-        return magic, buf[3], 4
-
-    width = 0
-    shift = 0
-    pos = 3
-    while True:
-        if pos >= len(buf):
-            raise ValueError("truncated QH2 width")
-        byte = buf[pos]
-        pos += 1
-        width |= (byte & 0x7F) << shift
-        if width > _MAX_HISTOGRAM_WIDTH:
-            raise _width_limit_error(width)
-        if byte < 0x80:
-            return magic, width, pos
-        shift += 7
-        if shift > _MAX_HISTOGRAM_WIDTH.bit_length():
-            raise _width_limit_error(width)
-
-
-def _decompress_histogram(
-    buf: bytes,
-    expected_n_bits: int | None = None,
-    expected_magic: bytes | None = None,
-) -> dict[str, int]:
-    if not buf:
+    payload = encoded.get("payload")
+    if not payload:
         return {}
+    if not isinstance(payload, str):
+        raise ValueError("payload must be a base64 string")
+    try:
+        blob = base64.b64decode(payload, validate=True)
+    except binascii.Error as exc:
+        raise ValueError("payload is not valid base64") from exc
+    return _decode_qhist(blob)
 
-    magic, declared, body_pos = _parse_histogram_header(buf)
-    if expected_magic is not None and magic != expected_magic:
-        raise ValueError(
-            f"payload magic {magic.decode('ascii')} does not match "
-            f"envelope encoding {expected_magic.decode('ascii').lower()}"
-        )
-    data = np.frombuffer(buf, dtype=np.uint8)
-    if expected_n_bits is not None and declared != expected_n_bits:
-        raise ValueError(
-            f"payload declares {declared} bits but the envelope declares "
-            f"{expected_n_bits}"
-        )
 
-    indices, counts, n_bits, L, unique, total_shots, n_decoded = (
-        _decompress_histogram_jit(data, declared, body_pos)
-    )
+def _inflate(stream: bytes) -> bytes:
+    """Inflate exactly one complete zlib stream."""
+    inflater = zlib.decompressobj()
+    try:
+        body = inflater.decompress(stream)
+    except zlib.error as exc:
+        raise ValueError("payload is not a valid zlib stream") from exc
+    if not inflater.eof:
+        raise ValueError("payload is not a valid zlib stream")
+    if inflater.unused_data:
+        raise ValueError("trailing data after the zlib stream")
+    return body
 
-    # Integrity checks (order matches original: shot sum first, unique second)
-    if int(counts.sum()) != total_shots:
-        raise ValueError("corrupt stream: shot sum mismatch")
-    if n_decoded != unique:
-        raise ValueError("corrupt stream: unique mismatch")
 
-    bitstrings = _limbs_to_bitstrings(indices, n_bits, L)
-    return dict(zip(bitstrings, counts.tolist()))
+def _decode_qhist(blob: bytes) -> dict[str, int]:
+    """Decode a qhist payload into bitstring counts, ``s[0]`` the most significant bit.
+
+    Raises:
+        ValueError: If the payload is malformed or exceeds a decoder limit.
+    """
+    if len(blob) < _HEADER_BYTES:
+        raise ValueError("truncated header")
+    if blob[:4] != _QHIST_MAGIC:
+        raise ValueError("bad magic")
+    version, layout = blob[4], blob[5] & ~_STORED_BODY
+    if version != _QHIST_VERSION:
+        raise ValueError(f"unsupported qhist version {version}")
+    if layout not in (_LAYOUT_GAPS, _LAYOUT_TRIE):
+        raise ValueError(f"unsupported qhist layout {blob[5]}")
+
+    if blob[5] & _STORED_BODY:
+        body = blob[_HEADER_BYTES:]
+    else:
+        body = _inflate(blob[_HEADER_BYTES:])
+    data = np.frombuffer(body, dtype=np.uint8)
+    n_bits, pos = _decode_uleb128_jit(data, 0)
+    k, pos = _decode_uleb128_jit(data, pos)
+    total, pos = _decode_uleb128_jit(data, pos)
+    n_bits, k, total = int(n_bits), int(k), int(total)
+    if total > _MAX_TOTAL:
+        raise ValueError(f"total exceeds {_MAX_TOTAL}")
+    if k == 0 and total:
+        raise ValueError("empty histogram must have zero total")
+    if n_bits < 64 and k > 1 << n_bits:
+        raise ValueError("more outcomes than the width allows")
+    bytes_per_outcome = 2 if layout == _LAYOUT_GAPS else 1
+    if k * bytes_per_outcome > len(body) - pos:
+        raise ValueError("more outcomes than the payload can hold")
+
+    rows, counts, end = _decode_qhist_body_jit(data, pos, layout, n_bits, k, total)
+    if end != len(body):
+        raise ValueError("trailing bytes after the body")
+    keys = _limbs_to_bitstrings(rows, n_bits, rows.shape[1])
+    return dict(zip(keys, counts.tolist()))
 
 
 def _limbs_to_bitstrings(limbs: np.ndarray, n_bits: int, L: int) -> list[str]:

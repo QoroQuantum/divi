@@ -2,360 +2,382 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
-
 import numpy as np
 import pytest
 
 from divi.backends import _results_processing as results_processing
 from divi.backends import convert_counts_to_probs
-from divi.backends._numba_kernels import (
-    _decode_uleb128_limbs_jit,
-    _decompress_histogram_jit,
-)
+from divi.backends._numba_kernels import _decode_uleb128_jit
 from divi.backends._results_processing import (
-    _MAX_HISTOGRAM_WIDTH,
     _decode_histogram_b64,
-    _decompress_histogram,
+    _decode_qhist,
     _fit_counts_width,
     _limbs_to_bitstrings,
     _reverse_bitstrings,
 )
-from tests.backends._helpers import build_qh_histogram, encode_uleb128
+from tests.backends._helpers import (
+    build_qhist,
+    build_qhist_envelope,
+    build_qhist_payload,
+    encode_qhist_gap_body,
+    encode_qhist_trie_body,
+    encode_shuffled_gaps,
+    encode_uleb128,
+)
+
+# {"001": 1, "101": 3, "111": 1}: n=3, k=3, total=5; gaps 1, 3, 1 one byte wide; counts - 1 are 0, 2, 0.
+HAND_HISTOGRAM = {"001": 1, "101": 3, "111": 1}
+GAP_BODY = bytes.fromhex("03030501010301000200")
+# Gaps 0x0102 and 0x0304 two bytes wide, high bytes first, then low bytes: outcomes 258 and 1031.
+WIDE_GAP_HISTOGRAM = {format(258, "016b"): 1, format(1031, "016b"): 2}
+WIDE_GAP_BODY = bytes.fromhex("10020302010302040001")
+# Same histogram as a trie: split 1 of 3 ("01"), leaf "01", split 1 of 2 ("01"), leaves "1", "1": 0x57.
+TRIE_BODY = bytes.fromhex("0303050157000200")
+# {"000", "001", "010", "011"}: split 4 of 4 ("100"), "010", "01", "01"; 10 bits padded to 0x89 0x40.
+TRIE_BODY_J4 = bytes.fromhex("03040402894000000000")
+
+
+def encode_uleb128s(*values: int) -> bytes:
+    return b"".join(encode_uleb128(value) for value in values)
 
 
 class TestQoroServiceUtilities:
-    """
-    Test suite for QoroService utility functions for histogram decompression.
-    This suite has been corrected to remove misleading tests and add proper
-    validation for both success and failure paths.
-    """
-
-    # --- Top-level Wrapper Function Tests ---
-
-    def test_decode_histogram_b64_unsupported_encoding(self):
-        """Tests that _decode_histogram_b64 raises an error for unsupported encodings."""
-        with pytest.raises(ValueError, match="Unsupported encoding: invalid"):
-            _decode_histogram_b64({"encoding": "invalid", "payload": "dGVzdA=="})
+    """Decoding of qhist histogram payloads."""
 
     @pytest.mark.parametrize(
-        ("encoding", "magic", "n_bits"),
-        [("qh1", b"QH1", 3), ("qh2", b"QH2", 256)],
+        ("body", "expected"),
+        [
+            pytest.param(GAP_BODY, HAND_HISTOGRAM, id="one-byte-gaps"),
+            pytest.param(WIDE_GAP_BODY, WIDE_GAP_HISTOGRAM, id="two-byte-gaps"),
+        ],
     )
-    def test_decode_histogram_b64_decodes_supported_envelopes(
-        self, encoding, magic, n_bits
-    ):
-        """Base64 decoding and format dispatch produce the encoded histogram."""
-        key = "1" + "0" * (n_bits - 1)
-        blob = build_qh_histogram(n_bits, [(1 << (n_bits - 1), 2)], magic=magic)
-        encoded = {
-            "encoding": encoding,
-            "n_bits": n_bits,
-            "payload": base64.b64encode(blob).decode("ascii"),
-        }
-
-        assert _decode_histogram_b64(encoded) == {key: 2}
-
-    @pytest.mark.parametrize(("encoding", "magic"), [("qh1", b"QH2"), ("qh2", b"QH1")])
-    def test_decode_histogram_b64_rejects_magic_disagreement(self, encoding, magic):
-        """The envelope encoding and payload magic must describe one format."""
-        n_bits = 3
-        blob = build_qh_histogram(n_bits, [(0, 1)], magic=magic)
-        encoded = {
-            "encoding": encoding,
-            "n_bits": n_bits,
-            "payload": base64.b64encode(blob).decode("ascii"),
-        }
-
-        with pytest.raises(ValueError, match="does not match"):
-            _decode_histogram_b64(encoded)
-
-    # --- Core Decompression Logic Tests ---
-
-    def test_decompress_histogram_empty_buffer(self):
-        """Tests that an empty byte buffer returns an empty histogram."""
-        assert _decompress_histogram(b"") == {}
-
-    def test_decompress_histogram_bad_magic(self):
-        """Tests that a payload with an invalid magic header raises a ValueError."""
-        with pytest.raises(ValueError, match="bad magic"):
-            _decompress_histogram(b"INVALID_MAGIC")
-
-    @pytest.mark.parametrize("payload", [b"QH1", b"QH2", b"QH2\x80"])
-    def test_decompress_histogram_truncated_header_raises(self, payload):
-        """Both header formats report truncation as a decoder ValueError."""
-        with pytest.raises(ValueError, match="truncated"):
-            _decompress_histogram(payload)
-
-    def test_decompress_histogram_successful(self):
-        """
-        ⭐ Tests the entire decompression 'happy path' with a valid, non-trivial
-        QH1 payload. This is the most critical test for the decoder.
-        """
-        # This payload encodes the histogram: {"001": 1, "101": 3, "111": 1}
-        # Details: n_bits=3, unique=3, total_shots=5
-        # Gaps between sorted indices [1, 5, 7] are [1, 4, 2]
-        # Counts [1, 3, 1] are RLE-encoded.
-        valid_payload = (
-            b"QH1"  # Magic header
-            b"\x03"  # n_bits = 3
-            b"\x03"  # unique = 3
-            b"\x05"  # total_shots = 5
-            b"\x03"  # num_gaps = 3
-            b"\x01\x04\x02"  # gaps data
-            b"\x05"  # RLE data length
-            b"\x03\x01\x01\x01"  # RLE data for [True, False, True]
-            b"\x01"  # extras_len = 1
-            b"\x01" + b"\x01"  # extras data for count=3
-        )
-
-        expected_histogram = {"001": 1, "101": 3, "111": 1}
-        result = _decompress_histogram(valid_payload)
-        assert result == expected_histogram
-
-    def test_decompress_histogram_shot_sum_mismatch_error(self):
-        """Tests that a corrupt stream with a shot sum mismatch raises a ValueError."""
-        # This payload is now correctly formed but has an invalid `total_shots` value.
-        # The RLE data is b"\x03\x01\x01\x01\x01" (num_runs=3, first_val=T, len1=1, len2=1, len3=1)
-        # The length of this RLE data is 5 bytes, so rb_len is b"\x05".
-        invalid_payload = (
-            b"QH1"  # Magic header
-            b"\x03"  # n_bits = 3
-            b"\x03"  # unique = 3
-            b"\x0a"  # total_shots = 10 (INCORRECT)
-            b"\x03"  # num_gaps = 3
-            b"\x01\x04\x02"  # gaps data
-            b"\x05"  # rb_len = 5
-            b"\x03\x01\x01\x01\x01"  # Correct RLE data
-            b"\x01"  # extras_len = 1
-            b"\x01"  # extras data
-        )
-        with pytest.raises(ValueError, match="corrupt stream: shot sum mismatch"):
-            _decompress_histogram(invalid_payload)
-
-    def test_decompress_histogram_unique_mismatch_error(self):
-        """Tests that a corrupt stream with a unique count mismatch raises a ValueError."""
-        # This payload is correctly formed but has an invalid `unique` value.
-        # The RLE data is b"\x03\x01\x01\x01\x01" (num_runs=3, first_val=T, len1=1, len2=1, len3=1)
-        # The length of this RLE data is 5 bytes, so rb_len is b"\x05".
-        invalid_payload = (
-            b"QH1"  # Magic header
-            b"\x03"  # n_bits = 3
-            b"\x02"  # unique = 2 (INCORRECT)
-            b"\x05"  # total_shots = 5
-            b"\x03"  # num_gaps = 3
-            b"\x01\x04\x02"  # gaps data
-            b"\x05"  # rb_len = 5
-            b"\x03\x01\x01\x01\x01"  # Correct RLE data
-            b"\x01"  # extras_len = 1
-            b"\x01"  # extras data
-        )
-
-        with pytest.raises(ValueError, match="corrupt stream: unique mismatch"):
-            _decompress_histogram(invalid_payload)
-
-    # --- JIT Kernel Tests ---
-
-    def test_uleb128_decode_limbs_jit(self):
-        """Tests JIT ULEB128 decoding into a limb buffer."""
-        out = np.zeros(1, dtype=np.uint64)
-
-        # Single-byte value
-        pos = _decode_uleb128_limbs_jit(np.array([0x05], dtype=np.uint8), 0, out)
-        assert out[0] == 5 and pos == 1
-
-        # Multi-byte value (128)
-        pos = _decode_uleb128_limbs_jit(np.array([0x80, 0x01], dtype=np.uint8), 0, out)
-        assert out[0] == 128 and pos == 2
-
-        # Decoding with an offset
-        pos = _decode_uleb128_limbs_jit(np.array([0x00, 0x05], dtype=np.uint8), 1, out)
-        assert out[0] == 5 and pos == 2
-
-    def test_uleb128_decode_limbs_jit_buffer_overflow_raises(self):
-        """A varint wider than the destination limb buffer must raise."""
-        # 10 bytes encoding 2**64 — bit 64 must spill past a 1-limb buffer,
-        # so the decoder must raise rather than silently truncate.
-        data = np.frombuffer(encode_uleb128(1 << 64), dtype=np.uint8)
-        out = np.zeros(1, dtype=np.uint64)
-        with pytest.raises(ValueError, match="exceeds destination width"):
-            _decode_uleb128_limbs_jit(data, 0, out)
-
-        # Same varint decodes cleanly into a 2-limb buffer.
-        out2 = np.zeros(2, dtype=np.uint64)
-        pos = _decode_uleb128_limbs_jit(data, 0, out2)
-        assert pos == len(data)
-        assert (int(out2[1]) << 64) | int(out2[0]) == 1 << 64
-
-    def test_decompress_histogram_jit_matches_wrapper(self):
-        """Tests that the JIT kernel output matches the Python wrapper."""
-        valid_payload = (
-            b"QH1"
-            b"\x03"  # n_bits = 3
-            b"\x03"  # unique = 3
-            b"\x05"  # total_shots = 5
-            b"\x03"  # num_gaps = 3
-            b"\x01\x04\x02"  # gaps
-            b"\x05"  # RLE data length
-            b"\x03\x01\x01\x01"  # RLE data
-            b"\x01"  # extras_len = 1
-            b"\x01" + b"\x01"  # extras
-        )
-        data = np.frombuffer(valid_payload, dtype=np.uint8)
-        indices, counts, n_bits, L, unique, total_shots, n_decoded = (
-            _decompress_histogram_jit(data, 3, 4)
-        )
-
-        assert n_bits == 3
-        assert L == 1
-        assert unique == 3
-        assert total_shots == 5
-        assert n_decoded == 3
-        np.testing.assert_array_equal(indices.ravel(), [1, 5, 7])
-        np.testing.assert_array_equal(counts, [1, 3, 1])
-
-    @pytest.mark.parametrize(("num_gaps", "rle_count"), [(2, 1), (1, 2)])
-    def test_decompress_rejects_gap_count_cardinality_mismatch(
-        self, num_gaps, rle_count
-    ):
-        """Every decoded count must have exactly one decoded index."""
-        rle_body = b"\x01\x01" + encode_uleb128(rle_count)
-        blob = b"".join(
-            [
-                b"QH1\x03",
-                encode_uleb128(rle_count),
-                encode_uleb128(rle_count),
-                encode_uleb128(num_gaps),
-                b"\x00" * num_gaps,
-                encode_uleb128(len(rle_body)),
-                rle_body,
-                b"\x00",
-            ]
-        )
-
-        with pytest.raises(ValueError, match="gap/count length mismatch"):
-            _decompress_histogram(blob)
-
-    @pytest.mark.parametrize(("extras_len", "extras"), [(0, b""), (2, b"\x00\x00")])
-    def test_decompress_rejects_extra_count_cardinality_mismatch(
-        self, extras_len, extras
-    ):
-        """Every non-unit count must consume exactly one extras entry."""
-        rle_body = b"\x01\x00\x01"
-        blob = b"".join(
-            [
-                b"QH1\x03\x01\x02\x01\x00",
-                encode_uleb128(len(rle_body)),
-                rle_body,
-                encode_uleb128(extras_len),
-                extras,
-            ]
-        )
-
-        with pytest.raises(ValueError, match="extras/count length mismatch"):
-            _decompress_histogram(blob)
-
-    # --- Wide-register (limb array) tests ---
-
-    @pytest.mark.parametrize("n_bits", [1, 63, 64, 65, 100, 128, 129, 200])
-    def test_decompress_top_bit_set_index(self, n_bits):
-        """Index with the top bit set must decode to the correct bitstring.
-
-        This exercises the uint64 limb path: the pre-refactor kernel used a
-        signed int64 accumulator, so any index >= 2**63 decoded to a negative
-        number and produced garbage bitstrings (with a ``-`` prefix, wrong
-        length, or silent truncation).
-        """
-        index = 1 << (n_bits - 1)
-        blob = build_qh_histogram(n_bits, [(index, 1)])
-        result = _decompress_histogram(blob)
-        expected_key = "1" + "0" * (n_bits - 1)
-        assert result == {expected_key: 1}
-        assert len(expected_key) == n_bits
-
-    @pytest.mark.parametrize("n_bits", [64, 100, 200])
-    def test_decompress_multiple_entries_wide(self, n_bits):
-        """Several entries mixing small and wide indices decode correctly."""
-        top = 1 << (n_bits - 1)
-        entries = [(0, 2), (1, 1), (top - 1, 4), (top, 3), (top | 1, 1)]
-        blob = build_qh_histogram(n_bits, entries)
-        result = _decompress_histogram(blob)
-
-        def to_key(i: int) -> str:
-            return format(i, f"0{n_bits}b")
-
-        expected = {to_key(i): c for i, c in entries}
-        assert result == expected
-        assert all(len(k) == n_bits for k in result)
+    def test_decode_qhist_hand_vectors_gaps(self, body, expected):
+        assert _decode_qhist(build_qhist_payload(body, 0)) == expected
 
     @pytest.mark.parametrize(
-        "n_bits, entries, magic, match",
+        ("body", "layout"), [(GAP_BODY, 0), (TRIE_BODY, 1)], ids=["gaps", "trie"]
+    )
+    def test_decode_qhist_stored_body(self, body, layout):
+        """The layout byte's top bit marks a body sent without zlib."""
+        payload = build_qhist_payload(body, layout, stored=True)
+        assert _decode_qhist(payload) == HAND_HISTOGRAM
+
+    def test_qhist_gap_body_matches_hand_vectors(self):
+        assert encode_qhist_gap_body(3, [(1, 1), (5, 3), (7, 1)]) == GAP_BODY
+        assert encode_qhist_gap_body(16, [(258, 1), (1031, 2)]) == WIDE_GAP_BODY
+
+    @pytest.mark.parametrize(
+        ("section", "match"),
         [
             pytest.param(
-                4, [(16, 1)], b"QH1", "exceeds n_bits", id="qh1_index_too_wide"
+                encode_uleb128s(2) + bytes([0, 1]),
+                "non-minimal gap width",
+                id="non-minimal",
             ),
             pytest.param(
-                300, [(1 << 300, 1)], b"QH2", "exceeds n_bits", id="qh2_index_too_wide"
+                encode_uleb128s(3) + bytes([1, 0, 0]),
+                "gap width exceeds the register",
+                id="wider-than-register",
+            ),
+            pytest.param(encode_uleb128s(2), "truncated gap section", id="truncated"),
+            pytest.param(encode_uleb128s(0), "at least one byte", id="zero-width"),
+        ],
+    )
+    def test_decode_qhist_gap_section_rejects(self, section, match):
+        """A 16-bit histogram with one outcome: its gap is at most two bytes wide, minimal, and present."""
+        body = encode_uleb128s(16, 1, 1) + section + encode_uleb128s(0)
+        with pytest.raises(ValueError, match=match):
+            _decode_qhist(build_qhist_payload(body, 0))
+
+    def test_qhist_trie_body_matches_hand_vectors(self):
+        assert encode_qhist_trie_body(3, [(1, 1), (5, 3), (7, 1)]) == TRIE_BODY
+        assert encode_qhist_trie_body(3, [(i, 1) for i in range(4)]) == TRIE_BODY_J4
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            pytest.param(TRIE_BODY, HAND_HISTOGRAM, id="three-outcomes"),
+            pytest.param(
+                TRIE_BODY_J4,
+                {"000": 1, "001": 1, "010": 1, "011": 1},
+                id="four-outcome-split",
+            ),
+            pytest.param(bytes.fromhex("0001050004"), {"": 5}, id="zero-width"),
+            pytest.param(bytes.fromhex("03000000"), {}, id="empty"),
+        ],
+    )
+    def test_decode_qhist_hand_vectors_trie(self, body, expected):
+        assert _decode_qhist(build_qhist_payload(body, 1)) == expected
+
+    @pytest.mark.parametrize("n_bits", [63, 64, 65, 128, 129, 300])
+    def test_decode_qhist_trie_wide(self, n_bits):
+        top = 1 << (n_bits - 1)
+        entries = [(0, 2), (1, 1), (top - 1, 4), (top, 3), ((1 << n_bits) - 1, 1)]
+        assert _decode_qhist(build_qhist(n_bits, entries, layout=1)) == {
+            format(i, f"0{n_bits}b"): c for i, c in entries
+        }
+
+    @pytest.mark.parametrize(
+        ("body", "match"),
+        [
+            pytest.param(
+                bytes.fromhex("02020201c00000"),
+                "trie split exceeds node size",
+                id="split-above-node",
             ),
             pytest.param(
-                64,
-                [(1 << 63, 1), (1 << 64, 1)],
-                b"QH1",
-                "overflows limb buffer",
-                id="gap_sum_overflow",
+                bytes.fromhex("03040402894100000000"),
+                "nonzero trie padding",
+                id="padding",
+            ),
+            pytest.param(
+                bytes.fromhex("030404018900000000"),
+                "truncated trie stream",
+                id="truncated",
+            ),
+            pytest.param(
+                bytes.fromhex("030305025700000200"),
+                "trie stream length mismatch",
+                id="spare-byte",
+            ),
+            pytest.param(
+                bytes.fromhex("01020201800000"),
+                "trie has duplicate outcomes",
+                id="duplicate",
             ),
         ],
     )
-    def test_decompress_corrupt_blob_raises(self, n_bits, entries, magic, match):
-        """Corrupt blobs must fail loudly rather than return wrong-width bitstrings.
-
-        An encoded index past the declared ``n_bits`` sets top-limb bits that must
-        be zero, on both the QH1 and QH2 paths. Gaps that each fit in a uint64 but
-        sum to 2**64 wrap to 0; with ``n_bits == 64`` the top-limb mask check is
-        skipped, so only the ripple-carry guard catches it.
-        """
-        blob = build_qh_histogram(n_bits, entries, magic=magic)
+    def test_decode_qhist_trie_rejects(self, body, match):
         with pytest.raises(ValueError, match=match):
-            _decompress_histogram(blob)
+            _decode_qhist(build_qhist_payload(body, 1))
 
-    # --- QH2 (>255 bits, ULEB128 width) tests ---
+    def test_build_qhist_picks_smaller_layout(self):
+        rng = np.random.default_rng(0)
+        n_bits = 300
+        entries = sorted(
+            {(int.from_bytes(rng.bytes(38), "big") >> 4, 1) for _ in range(50)}
+        )
+        chosen = build_qhist(n_bits, entries)
+        assert chosen == min(
+            build_qhist(n_bits, entries, 0), build_qhist(n_bits, entries, 1), key=len
+        )
+        assert _decode_qhist(chosen) == {
+            format(i, f"0{n_bits}b"): c for i, c in entries
+        }
+
+    def test_decode_qhist_empty_histogram(self):
+        assert _decode_qhist(build_qhist_payload(bytes.fromhex("03000001"), 0)) == {}
+        with pytest.raises(ValueError, match="empty histogram must have zero total"):
+            _decode_qhist(build_qhist_payload(bytes.fromhex("030005"), 0))
+
+    def test_decode_qhist_zero_width(self):
+        assert _decode_qhist(build_qhist_payload(bytes.fromhex("000105010004"), 0)) == {
+            "": 5
+        }
+        with pytest.raises(ValueError, match="more outcomes than the width allows"):
+            _decode_qhist(build_qhist_payload(encode_uleb128s(0, 2, 2, 0, 0, 0, 0), 0))
+
+    @pytest.mark.parametrize("n_bits", [1, 63, 64, 65, 128, 129, 300])
+    def test_decode_qhist_gap_top_bit_set(self, n_bits):
+        """The top bit and the all-ones outcome decode at every limb boundary."""
+        entries = dict([(1 << (n_bits - 1), 1), ((1 << n_bits) - 1, 2)])
+        blob = build_qhist(n_bits, list(entries.items()), layout=0)
+        assert _decode_qhist(blob) == {
+            format(i, f"0{n_bits}b"): c for i, c in entries.items()
+        }
+
+    @pytest.mark.parametrize("n_bits", [64, 128])
+    def test_decode_qhist_gap_carry_overflow_raises(self, n_bits):
+        """A gap that carries past the top limb cannot wrap to a small index."""
+        body = (
+            encode_uleb128s(n_bits, 2, 2)
+            + encode_shuffled_gaps([(1 << n_bits) - 1, 0])
+            + encode_uleb128s(0, 0)
+        )
+        with pytest.raises(ValueError, match="overflows limb buffer"):
+            _decode_qhist(build_qhist_payload(body, 0))
+
+    def test_decode_qhist_gap_index_above_width_raises(self):
+        with pytest.raises(ValueError, match="exceeds n_bits"):
+            body = (
+                encode_uleb128s(4, 1, 1)
+                + encode_shuffled_gaps([16])
+                + encode_uleb128s(0)
+            )
+            _decode_qhist(build_qhist_payload(body, 0))
 
     @pytest.mark.parametrize(
-        ("n_bits", "magic"), [(255, b"QH1"), (256, b"QH2"), (300, b"QH2")]
+        ("total", "count_minus_one", "match"),
+        [(2, 2, "counts exceed total"), (5, 0, "counts do not sum to total")],
     )
-    def test_decompress_histogram_across_qh2_boundary(self, n_bits, magic):
-        """Both width encodings decode exact histograms across the boundary."""
-        top = 1 << (n_bits - 1)
-        entries = [(0, 2), (1, 1), (top, 3), (top | 1, 1)]
-        blob = build_qh_histogram(n_bits, entries, magic=magic)
-        result = _decompress_histogram(blob)
+    def test_decode_qhist_counts_must_match_total(self, total, count_minus_one, match):
+        with pytest.raises(ValueError, match=match):
+            body = (
+                encode_uleb128s(3, 1, total)
+                + encode_shuffled_gaps([0])
+                + encode_uleb128s(count_minus_one)
+            )
+            _decode_qhist(build_qhist_payload(body, 0))
 
-        expected = {format(i, f"0{n_bits}b"): c for i, c in entries}
-        assert result == expected
+    def test_decode_qhist_total_above_63_bits_raises(self):
+        with pytest.raises(ValueError, match="total exceeds"):
+            _decode_qhist(build_qhist_payload(encode_uleb128s(3, 1, 1 << 63, 0, 0), 0))
 
-    def test_decompress_qh2_width_at_the_maximum_decodes(self):
-        blob = build_qh_histogram(_MAX_HISTOGRAM_WIDTH, [(1, 2)], magic=b"QH2")
-        assert _decompress_histogram(blob) == {
-            "0" * (_MAX_HISTOGRAM_WIDTH - 1) + "1": 2
-        }
+    def test_decode_qhist_non_shortest_uleb128_raises(self):
+        body = b"\x83\x00" + encode_uleb128s(1, 1, 0, 0)
+        with pytest.raises(ValueError, match="non-shortest"):
+            _decode_qhist(build_qhist_payload(body, 0))
 
-    @pytest.mark.parametrize("n_bits", [_MAX_HISTOGRAM_WIDTH + 1, 2**63 + 5])
-    def test_decompress_qh2_width_above_the_maximum_raises(self, n_bits):
-        """A few header bytes must not be able to demand a huge allocation."""
-        blob = build_qh_histogram(n_bits, [(0, 1)], magic=b"QH2")
-        with pytest.raises(ValueError, match="exceeds the maximum supported"):
-            _decompress_histogram(blob)
+    def test_decode_qhist_huge_k_rejected_before_allocation(self):
+        body = encode_uleb128s(300, 10**12, 10**12)
+        with pytest.raises(ValueError, match="more outcomes than the payload can hold"):
+            _decode_qhist(build_qhist_payload(body, 0))
 
-    def test_decompress_envelope_width_disagreement_raises(self):
-        """The envelope's n_bits and the payload's must agree."""
-        blob = build_qh_histogram(256, [(1, 1)], magic=b"QH2")
-        encoded = {
-            "encoding": "qh2",
-            "n_bits": 255,
-            "payload": base64.b64encode(blob).decode("ascii"),
-        }
-        with pytest.raises(ValueError, match="envelope declares"):
+    @pytest.mark.parametrize(
+        ("blob", "match"),
+        [
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0, magic=b"QHSX"), "bad magic", id="magic"
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0, version=2),
+                "unsupported qhist version 2",
+                id="version",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 7),
+                "unsupported qhist layout 7",
+                id="layout",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0x40),
+                "unsupported qhist layout 64",
+                id="unknown-flag",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0x82),
+                "unsupported qhist layout 130",
+                id="stored-unknown-layout",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY + b"\x00", 0, stored=True),
+                "trailing bytes after the body",
+                id="after-stored-body",
+            ),
+            pytest.param(
+                build_qhist_payload(b"", 0, stored=True),
+                "truncated ULEB128 varint",
+                id="empty-stored-body",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0)[:5],
+                "truncated header",
+                id="short-header",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0)[:6]
+                + b"\x00"
+                + build_qhist_payload(GAP_BODY, 0)[7:],
+                "not a valid zlib stream",
+                id="corrupt-zlib",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0)[:-3],
+                "not a valid zlib stream",
+                id="truncated-zlib",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY, 0) + b"\x00",
+                "trailing data after the zlib stream",
+                id="after-zlib",
+            ),
+            pytest.param(
+                build_qhist_payload(GAP_BODY + b"\x00", 0),
+                "trailing bytes after the body",
+                id="after-body",
+            ),
+        ],
+    )
+    def test_decode_qhist_rejects_framing(self, blob, match):
+        with pytest.raises(ValueError, match=match):
+            _decode_qhist(blob)
+
+    def test_decode_qhist_million_bit_width_decodes(self):
+        n_bits = (1 << 20) + 1
+        blob = build_qhist(n_bits, [(1, 2)])
+        assert _decode_qhist(blob) == {"0" * (n_bits - 1) + "1": 2}
+
+    @pytest.mark.parametrize(
+        ("encoded", "expected"),
+        [
+            pytest.param(
+                build_qhist_envelope(build_qhist_payload(GAP_BODY, 0)),
+                HAND_HISTOGRAM,
+                id="qhist",
+            ),
+            pytest.param(
+                build_qhist_envelope(build_qhist_payload(GAP_BODY, 0)) | {"n_bits": 99},
+                HAND_HISTOGRAM,
+                id="extra-field-ignored",
+            ),
+            pytest.param({"encoding": "qhist", "payload": ""}, {}, id="empty"),
+            pytest.param({"encoding": "qhist"}, {}, id="missing"),
+        ],
+    )
+    def test_decode_histogram_b64(self, encoded, expected):
+        assert _decode_histogram_b64(encoded) == expected
+
+    @pytest.mark.parametrize(
+        ("encoded", "match"),
+        [
+            pytest.param(
+                {"encoding": "qh1", "payload": "AA=="},
+                "Unsupported encoding: qh1",
+                id="old-format",
+            ),
+            pytest.param(
+                {"encoding": "qhist", "payload": "not base64!"},
+                "payload is not valid base64",
+                id="bad-base64",
+            ),
+            pytest.param(
+                {"encoding": "qhist", "payload": 5},
+                "payload must be a base64 string",
+                id="not-a-string",
+            ),
+        ],
+    )
+    def test_decode_histogram_b64_rejects(self, encoded, match):
+        with pytest.raises(ValueError, match=match):
             _decode_histogram_b64(encoded)
+
+    @pytest.mark.parametrize(
+        ("data", "start", "expected"),
+        [
+            pytest.param([0x05], 0, (5, 1), id="one-byte"),
+            pytest.param([0x80, 0x01], 0, (128, 2), id="two-bytes"),
+            pytest.param([0x00, 0x05], 1, (5, 2), id="offset"),
+            pytest.param(
+                list(encode_uleb128((1 << 64) - 1)), 0, ((1 << 64) - 1, 10), id="max"
+            ),
+        ],
+    )
+    def test_uleb128_decode(self, data, start, expected):
+        value, pos = _decode_uleb128_jit(np.array(data, dtype=np.uint8), start)
+        assert (int(value), pos) == expected
+
+    @pytest.mark.parametrize(
+        ("data", "match"),
+        [
+            pytest.param([0x80, 0x00], "non-shortest", id="non-shortest"),
+            pytest.param(list(encode_uleb128(1 << 64)), "exceeds 64 bits", id="2**64"),
+            pytest.param([0x80], "truncated", id="truncated-after-one-byte"),
+            pytest.param([0x80, 0x80, 0x80], "truncated", id="truncated-mid-value"),
+        ],
+    )
+    def test_uleb128_decode_rejects(self, data, match):
+        with pytest.raises(ValueError, match=match):
+            _decode_uleb128_jit(np.array(data, dtype=np.uint8), 0)
 
     @pytest.mark.parametrize("n_bits", [65, -3])
     def test_limbs_to_bitstrings_width_wider_than_limbs_raises(self, n_bits):
@@ -371,14 +393,8 @@ class TestQoroServiceUtilities:
         rendered = _limbs_to_bitstrings(limbs, 20, 1)
         assert rendered == [format(i, "020b") for i in range(n_rows)]
 
-    # --- Reviewer defensive-decoding cases ---
-
     def test_limbs_to_bitstring_zero_width(self):
-        """Zero-width render must return an empty string, not the full limb.
-
-        Python's ``s[-0:]`` returns ``s`` in full, so a naive implementation
-        would emit 64 chars for a ``n_bits == 0`` input.
-        """
+        """Zero-width rows render as empty strings, whatever the limbs hold."""
         limbs = np.zeros((1, 1), dtype=np.uint64)
         assert _limbs_to_bitstrings(limbs, 0, 1) == [""]
 
@@ -420,23 +436,6 @@ class TestQoroServiceUtilities:
             for row in limbs
         ]
         assert _limbs_to_bitstrings(limbs, n_bits, n_limbs) == expected
-
-    def test_uleb128_decode_truncated_varint_raises(self):
-        """A varint whose final byte still has the continuation bit set must raise.
-
-        This covers the case where the stream ends in the middle of a
-        varint — the pre-fix decoder silently returned a partial value.
-        """
-        # Single byte with continuation bit set and no follow-up.
-        data = np.array([0x80], dtype=np.uint8)
-        out = np.zeros(1, dtype=np.uint64)
-        with pytest.raises(ValueError, match="truncated"):
-            _decode_uleb128_limbs_jit(data, 0, out)
-
-        # Multi-byte varint truncated mid-stream (all continuation bytes).
-        data = np.array([0x80, 0x80, 0x80], dtype=np.uint8)
-        with pytest.raises(ValueError, match="truncated"):
-            _decode_uleb128_limbs_jit(data, 0, out)
 
 
 @pytest.mark.parametrize(

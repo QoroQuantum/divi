@@ -4,7 +4,9 @@
 
 """Shared helpers for backend tests."""
 
+import base64
 import weakref
+import zlib
 from collections.abc import Callable
 from http import HTTPStatus
 
@@ -187,55 +189,88 @@ def encode_uleb128(value: int) -> bytes:
             return bytes(out)
 
 
-def build_qh_histogram(
-    n_bits: int, entries: list[tuple[int, int]], magic: bytes = b"QH1"
-) -> bytes:
-    """Build a QH1/QH2 histogram payload from ``(index, count)`` entries."""
-    entries = sorted(entries, key=lambda entry: entry[0])
+def encode_shuffled_gaps(gaps: list[int]) -> bytes:
+    """The byte-shuffled gap section: the byte width, then byte ``j`` of every gap, for each ``j``."""
+    width = max(1, (max(gaps).bit_length() + 7) // 8) if gaps else 1
+    rows = [gap.to_bytes(width, "big") for gap in gaps]
+    return encode_uleb128(width) + bytes(row[j] for j in range(width) for row in rows)
+
+
+def encode_qhist_gap_body(n_bits: int, entries: list[tuple[int, int]]) -> bytes:
+    """A qhist body in the byte-shuffled gap layout for ``(index, count)`` entries."""
+    entries = sorted(entries)
     indices = [index for index, _ in entries]
-    counts = [count for _, count in entries]
-
-    gaps = []
-    previous = 0
-    for index in indices:
-        gaps.append(index - previous)
-        previous = index
-
-    is_one = [count == 1 for count in counts]
-    if not is_one:
-        rle_body = b""
-    else:
-        runs = []
-        current = is_one[0]
-        run_length = 1
-        for value in is_one[1:]:
-            if value == current:
-                run_length += 1
-            else:
-                runs.append(run_length)
-                current = not current
-                run_length = 1
-        runs.append(run_length)
-        first_value = 1 if is_one[0] else 0
-        rle_body = (
-            encode_uleb128(len(runs))
-            + bytes([first_value])
-            + b"".join(encode_uleb128(run) for run in runs)
-        )
-
-    extras = [count - 2 for count in counts if count != 1]
-    width = encode_uleb128(n_bits) if magic == b"QH2" else bytes([n_bits])
+    gaps = [b - a - 1 for a, b in zip([-1, *indices], indices)]
     return b"".join(
         [
-            magic,
-            width,
+            encode_uleb128(n_bits),
             encode_uleb128(len(entries)),
-            encode_uleb128(sum(counts)),
-            encode_uleb128(len(gaps)),
-            *(encode_uleb128(gap) for gap in gaps),
-            encode_uleb128(len(rle_body)),
-            rle_body,
-            encode_uleb128(len(extras)),
-            *(encode_uleb128(extra) for extra in extras),
+            encode_uleb128(sum(count for _, count in entries)),
+            encode_shuffled_gaps(gaps),
+            *(encode_uleb128(count - 1) for _, count in entries),
         ]
     )
+
+
+def encode_qhist_trie_body(n_bits: int, entries: list[tuple[int, int]]) -> bytes:
+    """A qhist body in the binary-trie layout for ``(index, count)`` entries."""
+    entries = sorted(entries)
+    bits: list[str] = []
+
+    def walk(indices: list[int], depth: int) -> None:
+        if not indices or depth == n_bits:
+            return
+        if len(indices) == 1:
+            width = n_bits - depth
+            bits.append(format(indices[0] & ((1 << width) - 1), f"0{width}b"))
+            return
+        bit = 1 << (n_bits - depth - 1)
+        left = [index for index in indices if not index & bit]
+        bits.append(format(len(left), f"0{len(indices).bit_length()}b"))
+        walk(left, depth + 1)
+        walk([index for index in indices if index & bit], depth + 1)
+
+    walk([index for index, _ in entries], 0)
+    stream = "".join(bits)
+    stream += "0" * (-len(stream) % 8)
+    trie = int(stream, 2).to_bytes(len(stream) // 8, "big") if stream else b""
+    return b"".join(
+        [
+            encode_uleb128(n_bits),
+            encode_uleb128(len(entries)),
+            encode_uleb128(sum(count for _, count in entries)),
+            encode_uleb128(len(trie)),
+            trie,
+            *(encode_uleb128(count - 1) for _, count in entries),
+        ]
+    )
+
+
+def build_qhist_payload(
+    body: bytes,
+    layout: int,
+    *,
+    stored: bool = False,
+    version: int = 1,
+    magic: bytes = b"QHST",
+) -> bytes:
+    """A qhist payload: header bytes, then ``body`` zlib-compressed, or as is when ``stored``."""
+    if stored:
+        return magic + bytes([version, layout | 0x80]) + body
+    return magic + bytes([version, layout]) + zlib.compress(body, 9)
+
+
+def build_qhist(
+    n_bits: int, entries: list[tuple[int, int]], layout: int | None = None
+) -> bytes:
+    """A qhist payload for ``(index, count)`` entries; ``None`` keeps the smaller layout."""
+    if layout is not None:
+        body = (encode_qhist_gap_body, encode_qhist_trie_body)[layout](n_bits, entries)
+        return build_qhist_payload(body, layout)
+    gaps, trie = build_qhist(n_bits, entries, 0), build_qhist(n_bits, entries, 1)
+    return trie if len(trie) < len(gaps) else gaps
+
+
+def build_qhist_envelope(blob: bytes) -> dict:
+    """The ``resultsV2`` envelope carrying a qhist payload."""
+    return {"encoding": "qhist", "payload": base64.b64encode(blob).decode("ascii")}

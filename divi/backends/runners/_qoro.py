@@ -10,11 +10,13 @@ import platform
 import re
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from enum import Enum
+from functools import partial
 from http import HTTPStatus
 from importlib import metadata
-from threading import Event
+from threading import BoundedSemaphore, Event
 from typing import Any, TypeVar
 
 import numpy as np
@@ -99,6 +101,13 @@ def _build_user_agent() -> str:
 
 
 USER_AGENT = _build_user_agent()
+
+#: Circuits per ``resultsV2`` page.
+_RESULTS_PAGE_SIZE = 100
+
+#: Most ``resultsV2`` pages in flight at once, across all callers.
+_RESULTS_PAGE_WORKERS = 8
+_RESULTS_PAGE_SLOTS = BoundedSemaphore(_RESULTS_PAGE_WORKERS)
 
 session = requests.Session()
 retry_configuration = Retry(
@@ -1121,42 +1130,37 @@ class QoroService(AsyncJobBackend):
             ValueError: If the ExecutionResult does not have a job_id.
             requests.exceptions.HTTPError: If the job results are not available
                 (e.g., job is still running) or if the request fails.
+            RuntimeError: If the pages do not add up to the job's row count.
         """
         job_id = self._extract_job_id(execution_result)
 
-        all_results: list[dict] = []
-        histograms: list[dict] = []
-        limit = 100
-        offset = 0
-
-        while True:
+        try:
+            results, histograms, count = self._fetch_results_page(job_id, 0)
+        except requests.exceptions.HTTPError as e:
+            if e.response.status_code == HTTPStatus.BAD_REQUEST:
+                raise requests.exceptions.HTTPError(
+                    "400 Bad Request: Job results not available, likely job is still running"
+                ) from e
+            raise
+        if results:
+            stride = len(results)
+            pool = ThreadPoolExecutor(
+                max_workers=_RESULTS_PAGE_WORKERS, thread_name_prefix="qoro-results"
+            )
             try:
-                response = self._make_request(
-                    "get",
-                    f"job/{job_id}/resultsV2/?limit={limit}&offset={offset}",
-                    timeout=100,
+                pages = pool.map(
+                    partial(self._fetch_results_page, job_id),
+                    range(stride, count, stride),
                 )
-            except requests.exceptions.HTTPError as e:
-                # Provide a more specific error message for 400 Bad Request
-                if e.response.status_code == HTTPStatus.BAD_REQUEST:
-                    raise requests.exceptions.HTTPError(
-                        "400 Bad Request: Job results not available, likely job is still running"
-                    ) from e
-                # Re-raise any other HTTP error
-                raise e
-
-            data = response.json()
-
-            for result in data["results"]:
-                encoded = result["results"]
-                if encoded and encoded.get("payload"):
-                    result["results"] = _decode_histogram_b64(encoded)
-                    histograms.append(result)
-            all_results.extend(data["results"])
-
-            if data.get("next") is None:
-                break
-            offset += limit
+                for page_results, page_histograms, _ in pages:
+                    results.extend(page_results)
+                    histograms.extend(page_histograms)
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+        if len(results) != count:
+            raise RuntimeError(
+                f"Job {job_id} returned {len(results)} of its {count} results"
+            )
 
         if histograms:
             meta = self._make_request("get", f"job/{job_id}/meta/", timeout=100)
@@ -1167,8 +1171,33 @@ class QoroService(AsyncJobBackend):
 
         status = self._make_request("get", f"job/{job_id}/status/", timeout=200)
         return execution_result.with_results(
-            all_results, run_time=float(status.json().get("run_time", 0))
+            results, run_time=float(status.json().get("run_time", 0))
         )
+
+    def _fetch_results_page(
+        self, job_id: str, offset: int
+    ) -> tuple[list[dict], list[dict], int]:
+        """Fetch one ``resultsV2`` page and decode its histograms in place.
+
+        Returns:
+            The page's rows, those of them that held histograms, and the job's
+            row count.
+        """
+        with _RESULTS_PAGE_SLOTS:
+            response = self._make_request(
+                "get",
+                f"job/{job_id}/resultsV2/"
+                f"?limit={_RESULTS_PAGE_SIZE}&offset={offset}&encoding=qhist",
+                timeout=100,
+            )
+        page = response.json()
+        histograms = []
+        for result in page["results"]:
+            encoded = result["results"]
+            if encoded and "encoding" in encoded:
+                result["results"] = _decode_histogram_b64(encoded)
+                histograms.append(result)
+        return page["results"], histograms, page["count"]
 
     def poll_job_status(
         self,
