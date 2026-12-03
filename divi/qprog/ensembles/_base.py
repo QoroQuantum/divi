@@ -663,7 +663,8 @@ class ProgramEnsemble(ABC):
                 DAGs and QASM strings. Defaults to ``False``.
 
         Raises:
-            RuntimeError: If no programs exist, or a sub-program's dry-run fails.
+            RuntimeError: If no programs exist. A sub-program's dry-run error
+                propagates unchanged, with a note naming the program.
 
         Example:
             >>> from divi.pipeline import format_dry_run
@@ -680,9 +681,8 @@ class ProgramEnsemble(ABC):
                     force_circuit_generation=force_circuit_generation
                 )
             except Exception as exc:
-                raise RuntimeError(
-                    f"Dry run failed for program {program_id!r}: {exc}"
-                ) from exc
+                exc.add_note(f"Dry run failed for program {program_id!r}.")
+                raise
         return reports
 
     def initial_state(self) -> Any:

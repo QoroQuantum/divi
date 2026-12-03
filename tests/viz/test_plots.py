@@ -284,6 +284,22 @@ def test_pca_plot_bands_span_finite_range(levels):
     assert norm.boundaries[-1] == np.nanmax(values)
 
 
+@pytest.mark.parametrize(
+    "limits, expected",
+    [
+        ({"vmin": -1.0, "vmax": 30.0}, (-1.0, 30.0)),
+        ({"vmin": -1.0}, (-1.0, _PLANE.max())),
+        ({"vmax": 30.0}, (_PLANE.min(), 30.0)),
+    ],
+    ids=["both", "vmin", "vmax"],
+)
+def test_pca_plot_bands_span_the_given_limits(limits, expected):
+    _, ax = _pca_scan().plot(**limits)
+
+    boundaries = _mesh(ax).norm.boundaries
+    assert (boundaries[0], boundaries[-1]) == expected
+
+
 def test_pca_plot_constant_grid_is_bracketed():
     _, ax = _pca_scan(values=np.full_like(_PLANE, 2.5)).plot()
 

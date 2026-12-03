@@ -520,6 +520,13 @@ class TestQoroServiceMock:
                 {}, {"QORO_API_KEY": "os_env_key"}, None, "os_env_key", id="os-environ"
             ),
             pytest.param(
+                {"QORO_API_KEY": None},
+                {"QORO_API_KEY": "os_env_key"},
+                None,
+                "os_env_key",
+                id="dotenv-key-without-value",
+            ),
+            pytest.param(
                 {"QORO_API_KEY": "env_api_key"},
                 {"QORO_API_KEY": "os_env_key"},
                 "explicit_key",

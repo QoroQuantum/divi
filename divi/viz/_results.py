@@ -114,8 +114,10 @@ def _plot_pca_scan_cells(
 
     z_plot = np.ma.masked_invalid(z)
 
-    vmin = float(np.nanmin(z))
-    vmax = float(np.nanmax(z))
+    vmin = pm_kwargs.pop("vmin", None)
+    vmax = pm_kwargs.pop("vmax", None)
+    vmin = float(np.nanmin(z) if vmin is None else vmin)
+    vmax = float(np.nanmax(z) if vmax is None else vmax)
     if vmin == vmax:
         eps = 1e-12 + 1e-9 * (abs(vmin) + 1.0)
         vmin -= eps
@@ -127,8 +129,6 @@ def _plot_pca_scan_cells(
     bounds = np.linspace(vmin, vmax, levels + 1)
     norm = BoundaryNorm(bounds, cmap.N, clip=True)
 
-    pm_kwargs.pop("vmin", None)
-    pm_kwargs.pop("vmax", None)
     mesh = ax.pcolormesh(
         xe,
         ye,
@@ -384,7 +384,8 @@ class PCAScanResult:
             gradient_kwargs: Optional keyword arguments forwarded to
                 ``ax.quiver`` for the gradient overlay.
             **contour_kwargs: Additional keyword arguments forwarded to
-                ``ax.pcolormesh`` (``corner_mask`` is ignored). PCA scans use a
+                ``ax.pcolormesh`` (``corner_mask`` is ignored); ``vmin`` and
+                ``vmax`` set the range the colour bands span. PCA scans use a
                 cell heatmap instead of ``contourf`` so noisy objectives still
                 fill the axes.
 

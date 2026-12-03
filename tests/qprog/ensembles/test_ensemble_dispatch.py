@@ -2721,5 +2721,8 @@ class TestProgramEnsembleDryRun:
         mocker.patch.object(
             programs["prog2"], "dry_run", side_effect=ValueError("boom")
         )
-        with pytest.raises(RuntimeError, match="prog2"):
+        with pytest.raises(ValueError) as caught:
             program_ensemble.dry_run()
+
+        assert str(caught.value) == "boom"
+        assert caught.value.__notes__ == ["Dry run failed for program 'prog2'."]

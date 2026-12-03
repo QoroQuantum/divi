@@ -311,12 +311,10 @@ class QoroService(AsyncJobBackend):
 
         # Set up auth_token first (needed for API calls like fetch_simulator_clusters)
         if auth_token is None:
-            try:
-                env_path = find_dotenv(usecwd=True)
-                auth_token = dotenv_values(env_path)["QORO_API_KEY"]
-            except KeyError:
-                auth_token = os.environ.get("QORO_API_KEY")
-        if auth_token is None:
+            auth_token = dotenv_values(find_dotenv(usecwd=True)).get(
+                "QORO_API_KEY"
+            ) or os.environ.get("QORO_API_KEY")
+        if not auth_token:
             raise ValueError(
                 "Qoro API key not provided nor found in a .env file "
                 "or QORO_API_KEY environment variable."
