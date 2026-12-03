@@ -21,12 +21,19 @@ from divi.circuits.zne import (
     LinearExtrapolator,
     LocalFoldPass,
     RichardsonExtrapolator,
-    _warn_on_collapsed_scales,
+    _check_effective_scales,
     fold_global,
     fold_local,
 )
 from divi.pipeline.abc import ResultFormat
 from tests._helpers import exact_match, same_unitary
+
+_NOTHING_TO_EXTRAPOLATE = (
+    "ZNE: requested scale factors [1.0, 3.0] all fold to effective scale 1.0 on "
+    "this circuit, which has too few foldable gates to scale its noise, so there "
+    "is nothing to extrapolate. Use a circuit with more foldable gates or "
+    "wider-spaced scale factors."
+)
 
 
 def _op_names(dag):
@@ -632,6 +639,20 @@ class TestZNE:
         assert out[0] == pytest.approx(2.0)
         assert out[1] == pytest.approx(4.0)
 
+    def test_reduce_averages_results_at_a_collapsed_scale(self):
+        zne = ZNE(scale_factors=[1.0, 1.5, 3.0])
+
+        out = zne.reduce([1.0, 3.0, -2.0], {"effective_scales": (1.0, 1.0, 3.0)})
+
+        # Richardson through (1, 2) and (3, -2): 2 - 2·(0 - 1) = 4.
+        assert out == pytest.approx([4.0])
+
+    def test_expand_rejects_a_circuit_without_foldable_gates(self):
+        zne = ZNE(scale_factors=[1.0, 3.0])
+
+        with pytest.raises(ValueError, match=exact_match(_NOTHING_TO_EXTRAPOLATE)):
+            zne.expand(circuit_to_dag(QuantumCircuit(1)))
+
 
 @pytest.mark.parametrize(
     "scale_factors",
@@ -682,13 +703,14 @@ def test_fold_passes_reject_nan_scale_factor(fold_pass):
 
 def test_collapsed_scales_warning_formats_numpy_values_as_floats():
     with pytest.warns(UserWarning) as caught:
-        _warn_on_collapsed_scales(
-            [np.float32(1.5), np.float32(1.75)], [np.float64(2.0), np.float64(2.0)]
+        _check_effective_scales(
+            [np.float32(1.5), np.float32(1.75), np.float32(3.0)],
+            [np.float64(2.0), np.float64(2.0), np.float64(3.0)],
         )
 
     message = str(caught[0].message)
-    assert "[1.5, 1.75]" in message
-    assert "[2.0, 2.0]" in message
+    assert "[1.5, 1.75, 3.0]" in message
+    assert "[2.0, 2.0, 3.0]" in message
     assert "np." not in message
 
 
@@ -756,11 +778,11 @@ class TestZNEDryExpand:
         with pytest.warns(UserWarning, match="collapse to effective scales"):
             zne.dry_expand(bell_dag)
 
-    def test_circuit_without_foldable_gates_stays_at_unit_scale(self):
+    def test_rejects_a_circuit_without_foldable_gates(self):
         zne = ZNE(scale_factors=[1.0, 3.0])
-        with pytest.warns(UserWarning, match="collapse to effective scales"):
-            _, ctx = zne.dry_expand(circuit_to_dag(QuantumCircuit(1)))
-        assert ctx["effective_scales"] == (1.0, 1.0)
+
+        with pytest.raises(ValueError, match=exact_match(_NOTHING_TO_EXTRAPOLATE)):
+            zne.dry_expand(circuit_to_dag(QuantumCircuit(1)))
 
 
 class TestLinearExtrapolator:

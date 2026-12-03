@@ -55,19 +55,28 @@ def _count_foldable_gates(
     )
 
 
-def _warn_on_collapsed_scales(
+def _check_effective_scales(
     requested: Sequence[float], effective: Sequence[float]
 ) -> None:
-    """Warn when folding maps distinct requested scales onto the same one."""
-    if len(set(effective)) == len(effective):
+    """Raise when folding leaves fewer than two distinct scales, and warn when
+    distinct requested scales collapse onto the same one."""
+    requested_list = [float(s) for s in requested]
+    effective_list = [float(s) for s in effective]
+    if len(set(effective_list)) < 2:
+        raise ValueError(
+            f"ZNE: requested scale factors {requested_list} all fold to effective "
+            f"scale {effective_list[0]} on this circuit, which has too few foldable "
+            f"gates to scale its noise, so there is nothing to extrapolate. Use a "
+            f"circuit with more foldable gates or wider-spaced scale factors."
+        )
+    if len(set(effective_list)) == len(effective_list):
         return
     warnings.warn(
-        f"ZNE: requested scale factors {[float(s) for s in requested]} collapse to "
-        f"effective scales {[float(s) for s in effective]} — the foldable gate "
-        f"count is too small for "
-        f"the requested granularity. Extrapolation may fail or be biased; "
-        f"consider fewer scale factors, integer scales only, or a circuit with "
-        f"more foldable gates.",
+        f"ZNE: requested scale factors {requested_list} collapse to effective "
+        f"scales {effective_list} — the foldable gate count is too small for the "
+        f"requested granularity. Results at a shared scale are averaged, so "
+        f"extrapolation uses fewer points; consider fewer scale factors, integer "
+        f"scales only, or a circuit with more foldable gates.",
         stacklevel=3,
     )
 
@@ -418,7 +427,9 @@ class ZNE(QEMProtocol):
     the *effective* scale factors via the context and :meth:`reduce`
     forwards them to the extrapolator, so extrapolation stays unbiased.
     A warning is emitted if two requested scales collapse to the same
-    effective value.
+    effective value; their results are then averaged into one point.  If
+    fewer than two distinct effective scales remain, ``expand`` raises
+    ``ValueError`` before any circuit runs.
 
     Args:
         scale_factors: Noise scale factors (≥ 1; e.g. ``[1, 3, 5]`` or
@@ -527,7 +538,7 @@ class ZNE(QEMProtocol):
         folded_dags = tuple(pair[0] for pair in folded_pairs)
         effective_scales = tuple(float(pair[1]) for pair in folded_pairs)
 
-        _warn_on_collapsed_scales(self._scale_factors, effective_scales)
+        _check_effective_scales(self._scale_factors, effective_scales)
 
         return folded_dags, {"effective_scales": effective_scales}
 
@@ -557,7 +568,7 @@ class ZNE(QEMProtocol):
             float(self._dry_effective_scale(dag, s)) for s in scales
         )
 
-        _warn_on_collapsed_scales(scales, effective_scales)
+        _check_effective_scales(scales, effective_scales)
 
         return (dag,) * len(scales), {"effective_scales": effective_scales}
 
@@ -570,7 +581,8 @@ class ZNE(QEMProtocol):
 
         Each entry of ``quantum_results`` is a ``list[float]`` of per-
         observable expectation values from one scale factor.  Extrapolation
-        runs independently per observable.
+        runs independently per observable.  Results at scales that folding
+        realised identically are averaged into one point.
         """
         selected = list(quantum_results)
         scales = context.get("effective_scales", self._scale_factors)
@@ -580,8 +592,14 @@ class ZNE(QEMProtocol):
 
         if np.ndim(selected[0]) == 0:
             selected = [[v] for v in selected]
-        n_obs = len(selected[0])
+        rows_by_scale: dict[float, list[Any]] = {}
+        for scale, row in zip(scales, selected, strict=True):
+            rows_by_scale.setdefault(float(scale), []).append(row)
+        distinct_scales = list(rows_by_scale)
+        points = np.array([np.mean(rows, axis=0) for rows in rows_by_scale.values()])
         return [
-            float(self._extrapolator.extrapolate(scales, [row[i] for row in selected]))
-            for i in range(n_obs)
+            float(
+                self._extrapolator.extrapolate(distinct_scales, points[:, i].tolist())
+            )
+            for i in range(points.shape[1])
         ]

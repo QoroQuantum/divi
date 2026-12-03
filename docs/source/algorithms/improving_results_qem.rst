@@ -117,7 +117,9 @@ specific gate classes.
 .. note::
    With ``d`` foldable gates, effective scales are quantised in increments of
    ``2/d``. ZNE forwards the effective scale and warns when requested scales
-   collapse to one value.
+   collapse to one value. Results at a shared scale are averaged into one
+   point. If fewer than two distinct scales remain, there is nothing to
+   extrapolate, and ZNE raises ``ValueError`` before running any circuit.
 
 Quantum Enhanced Pauli Propagation (QuEPP)
 ------------------------------------------
