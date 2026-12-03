@@ -97,18 +97,16 @@ def get_qpu_system(name: str) -> QPUSystem:
         The QPUSystem object with the matching name.
 
     Raises:
-        ValueError: If the cache is empty or the system is not found.
+        ValueError: If the cache holds no system of that name.
     """
     with _CACHE_LOCK:
-        if not _AVAILABLE_QPU_SYSTEMS:
-            raise ValueError(
-                "QPU systems cache is empty. Call `QoroService.fetch_qpu_systems()` to populate it."
-            )
         try:
             return _AVAILABLE_QPU_SYSTEMS[name]
         except KeyError:
             raise ValueError(
-                f"QPUSystem with name '{name}' not found in cache."
+                f"QPU system {name!r} is not in the cache, which holds "
+                f"{sorted(_AVAILABLE_QPU_SYSTEMS)}. Call "
+                "`QoroService.fetch_qpu_systems()` to refresh it."
             ) from None
 
 
@@ -141,19 +139,16 @@ def get_simulator_cluster(name: str) -> SimulatorCluster:
         The SimulatorCluster object with the matching name.
 
     Raises:
-        ValueError: If the cache is empty or the cluster is not found.
+        ValueError: If the cache holds no cluster of that name.
     """
     with _CACHE_LOCK:
-        if not _AVAILABLE_SIMULATOR_CLUSTERS:
-            raise ValueError(
-                "Simulator clusters cache is empty. "
-                "Call `QoroService.fetch_simulator_clusters()` to populate it."
-            )
         try:
             return _AVAILABLE_SIMULATOR_CLUSTERS[name]
         except KeyError:
             raise ValueError(
-                f"SimulatorCluster with name '{name}' not found in cache."
+                f"Simulator cluster {name!r} is not in the cache, which holds "
+                f"{sorted(_AVAILABLE_SIMULATOR_CLUSTERS)}. Call "
+                "`QoroService.fetch_simulator_clusters()` to refresh it."
             ) from None
 
 

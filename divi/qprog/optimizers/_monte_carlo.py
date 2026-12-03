@@ -215,7 +215,8 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
 
                 - max_iterations (int, optional): Iterations to run in this call.
                   The caller subtracts whatever a previous run already spent, so a
-                  resumed optimisation receives only what is left. Defaults to 5.
+                  resumed optimisation receives only what is left. Must be at
+                  least 1. Defaults to 10.
                 - rng (np.random.Generator, optional): Random number generator for
                   parameter sampling. Defaults to a new generator if not provided.
 
@@ -223,7 +224,7 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
             Optimised parameters.
         """
         rng = kwargs.pop("rng", np.random.default_rng())
-        max_iterations = kwargs.pop("max_iterations", 5)
+        max_iterations = self._resolve_max_iterations(kwargs)
 
         # Resume from checkpoint or initialise fresh
         if self._state is not None:
@@ -273,15 +274,6 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
             if callback_fn:
                 callback_fn(OptimizeResult(x=evaluated_population, fun=losses))
 
-        if self._state is None:
-            raise RuntimeError(
-                "MonteCarloOptimizer.optimize produced no evaluated population; "
-                "nothing to return."
-            )
         # Return the best result seen across ALL generations, not just the last
         # population, which under shot noise can regress below an earlier best.
-        return OptimizeResult(
-            x=self._state.best_params,
-            fun=self._state.best_loss,
-            nit=self._state.curr_iteration + 1,
-        )
+        return OptimizeResult(x=best_params, fun=best_loss, nit=end_iter)

@@ -9,10 +9,6 @@ from qiskit.quantum_info import SparsePauliOp
 
 from tests._helpers import exact_match
 
-KEEP_TOP_N_NO_OP = exact_match(
-    "keep_top_n is greater than or equal to the number of terms; "
-    "returning the full Hamiltonian."
-)
 SAMPLING_BUDGET_NOT_SET = exact_match(
     "sampling_budget is not set; only the kept terms will be applied, "
     "equivalent to ExactTrotterization."

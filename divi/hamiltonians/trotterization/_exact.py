@@ -18,7 +18,7 @@ from divi.hamiltonians.trotterization._base import (
     TrotterizationResult,
     TrotterizationStrategy,
     TrotterSpec,
-    _warn_truncation_no_op,
+    _keeps_every_term,
 )
 
 
@@ -68,7 +68,7 @@ class ExactTrotterization(TrotterizationStrategy):
             return TrotterizationResult(hamiltonian)
 
         terms, _ = _split_identity_terms(hamiltonian)
-        if _warn_truncation_no_op(self.keep_fraction, self.keep_top_n, terms.size):
+        if _keeps_every_term(self.keep_fraction, self.keep_top_n, terms.size):
             return TrotterizationResult(hamiltonian)
 
         return TrotterizationResult(self._truncate_spo(hamiltonian))

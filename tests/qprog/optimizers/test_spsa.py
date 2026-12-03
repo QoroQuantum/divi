@@ -36,6 +36,7 @@ from divi.qprog.problems import MaxCutProblem
 from tests._helpers import exact_match
 from tests.qprog.optimizers._helpers import (
     FIXED_SINGLE_DIRECTION,
+    ZERO_ITERATIONS,
     bowl_jac,
     bowl_metric,
     callback_trace,
@@ -309,11 +310,7 @@ def test_requires_initial_params(optimizer_cls, config, optimize_kwargs):
 
 @_over_family
 def test_zero_iterations_raises(optimizer_cls, config, optimize_kwargs):
-    message = (
-        "max_iterations must be >= 1, got 0; the optimisation loop performs no "
-        "evaluation with zero steps."
-    )
-    with pytest.raises(ValueError, match=exact_match(message)):
+    with pytest.raises(ValueError, match=ZERO_ITERATIONS):
         optimizer_cls(**config).optimize(
             _sphere, initial_params=np.ones(2), max_iterations=0, **optimize_kwargs
         )

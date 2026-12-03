@@ -20,7 +20,7 @@ from divi.hamiltonians.trotterization._base import (
     TrotterizationResult,
     TrotterizationStrategy,
     TrotterSpec,
-    _warn_truncation_no_op,
+    _keeps_every_term,
 )
 from divi.hamiltonians.trotterization._exact import ExactTrotterization
 from divi.hamiltonians.trotterization._state_drift import StateDriftCache
@@ -282,16 +282,13 @@ class QDrift(TrotterizationStrategy):
             return TrotterizationResult(identity)
 
         if self.keep_fraction is not None or self.keep_top_n is not None:
-            all_kept = (
-                self.keep_fraction is not None and self.keep_fraction == 1.0
-            ) or (self.keep_top_n is not None and self.keep_top_n >= terms.size)
-            if all_kept:
-                _warn_truncation_no_op(self.keep_fraction, self.keep_top_n, terms.size)
-                warn(
-                    "All terms were kept; there are no terms left to sample. "
-                    "Returning the full Hamiltonian.",
-                    UserWarning,
-                )
+            if _keeps_every_term(self.keep_fraction, self.keep_top_n, terms.size):
+                if self.sampling_budget is not None:
+                    warn(
+                        "All terms were kept; there are no terms left to sample. "
+                        "Returning the full Hamiltonian.",
+                        UserWarning,
+                    )
                 return TrotterizationResult(hamiltonian)
 
             keep_spo = ExactTrotterization(

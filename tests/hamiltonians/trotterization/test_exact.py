@@ -4,19 +4,16 @@
 
 """Tests for ExactTrotterization."""
 
+import warnings
+
 import pytest
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.hamiltonians.trotterization import ExactTrotterization, TrotterSpec
 from tests._helpers import exact_match
 from tests.hamiltonians.trotterization._helpers import (
-    KEEP_TOP_N_NO_OP,
     SIMPLE_HAMILTONIAN,
     single_term_hamiltonians,
-)
-
-_KEEP_FRACTION_NO_OP = exact_match(
-    "keep_fraction is 1.0 (no truncation); returning the full Hamiltonian."
 )
 
 
@@ -61,12 +58,12 @@ class TestExactTrotterization:
         assert result.effective_hamiltonian.simplify() == simple_hamiltonian.simplify()
 
     @pytest.mark.parametrize(
-        "strategy_kwargs, warn_match, hamiltonian",
+        "strategy_kwargs, hamiltonian",
         [
-            ({"keep_fraction": 1.0}, _KEEP_FRACTION_NO_OP, SIMPLE_HAMILTONIAN),
-            ({"keep_top_n": 10}, KEEP_TOP_N_NO_OP, SIMPLE_HAMILTONIAN),
-            ({"keep_top_n": 1}, KEEP_TOP_N_NO_OP, 0.5 * SparsePauliOp("Z")),
-            ({"keep_top_n": 1}, KEEP_TOP_N_NO_OP, SparsePauliOp("Z")),
+            ({"keep_fraction": 1.0}, SIMPLE_HAMILTONIAN),
+            ({"keep_top_n": 10}, SIMPLE_HAMILTONIAN),
+            ({"keep_top_n": 1}, 0.5 * SparsePauliOp("Z")),
+            ({"keep_top_n": 1}, SparsePauliOp("Z")),
         ],
         ids=[
             "keep_fraction_one",
@@ -75,15 +72,15 @@ class TestExactTrotterization:
             "single_term_unit",
         ],
     )
-    def test_early_return_returns_full_and_warns(
-        self, strategy_kwargs, warn_match, hamiltonian
+    def test_keeping_every_term_returns_the_hamiltonian_in_order(
+        self, strategy_kwargs, hamiltonian
     ):
-        """When keep_fraction=1.0 or keep_top_n >= terms, returns full Hamiltonian and warns."""
-        with pytest.warns(UserWarning, match=warn_match):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             result = ExactTrotterization(**strategy_kwargs).process_hamiltonian(
                 TrotterSpec(hamiltonian)
             )
-        assert result.effective_hamiltonian.simplify() == hamiltonian.simplify()
+        assert result.effective_hamiltonian == hamiltonian.simplify(atol=0)
 
     @single_term_hamiltonians
     def test_single_term_hamiltonian_with_keep_fraction(self, single_term_spo):
@@ -182,10 +179,9 @@ class TestExactTrotterization:
     def test_identity_terms_do_not_count_towards_keep_top_n(self):
         hamiltonian = SIMPLE_HAMILTONIAN + SparsePauliOp("II", 1.0)
 
-        with pytest.warns(UserWarning, match=KEEP_TOP_N_NO_OP):
-            result = ExactTrotterization(keep_top_n=3).process_hamiltonian(
-                TrotterSpec(hamiltonian)
-            )
+        result = ExactTrotterization(keep_top_n=3).process_hamiltonian(
+            TrotterSpec(hamiltonian)
+        )
 
         assert result.effective_hamiltonian.equiv(hamiltonian)
 

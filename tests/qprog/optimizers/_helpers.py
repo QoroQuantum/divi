@@ -15,7 +15,12 @@ from divi.circuits import MetaCircuit
 from divi.qprog import VariationalQuantumAlgorithm
 from divi.qprog.algorithms import VQE, CustomVQA, GenericLayerAnsatz
 from divi.qprog.problems import HamiltonianProblem
+from tests._helpers import exact_match
 
+ZERO_ITERATIONS = exact_match(
+    "max_iterations must be >= 1, got 0; the optimisation loop performs no "
+    "evaluation with zero steps."
+)
 #: Eigenvalues of the bowl the noisy contracts descend; condition number 10. Its
 #: length fixes the parameter count for every ``noisy_bowl`` run.
 BOWL_CURVATURE = np.logspace(0.0, 1.0, 4)

@@ -21,7 +21,10 @@ from tests.qprog.optimizers._checkpointing_contracts import (
     verify_save_creates_directory_if_needed,
     verify_save_load_round_trip,
 )
-from tests.qprog.optimizers._helpers import sphere_cost_fn_population
+from tests.qprog.optimizers._helpers import (
+    ZERO_ITERATIONS,
+    sphere_cost_fn_population,
+)
 
 #: Four two-parameter sets with distinct rows.
 _POPULATION = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
@@ -287,24 +290,17 @@ class TestPymooOptimizer:
         assert isinstance(result, OptimizeResult)
         assert result.nit == 6  # 2 restored iterations plus the 4 it was given
 
-    def test_optimize_with_zero_max_iterations(self):
-        """Test that optimize with max_iterations=0 returns immediately."""
+    def test_resume_with_zero_max_iterations_raises(self):
         optimizer = PymooOptimizer(method=PymooMethod.CMAES, population_size=5)
         initial_params = self.rng.random((5, self.n_params)) * 2 * np.pi
-
-        # First run some iterations
         optimizer.optimize(
             sphere_cost_fn_population, initial_params, max_iterations=3, rng=self.rng
         )
 
-        # Now try to resume with max_iterations=0
-        result = optimizer.optimize(
-            sphere_cost_fn_population, max_iterations=0, rng=self.rng
-        )
-
-        # Should return current state without running more iterations
-        assert isinstance(result, OptimizeResult)
-        assert result.nit == 3  # Should still be at iteration 3
+        with pytest.raises(ValueError, match=ZERO_ITERATIONS):
+            optimizer.optimize(
+                sphere_cost_fn_population, max_iterations=0, rng=self.rng
+            )  # Should still be at iteration 3
 
     def test_resume_adds_to_what_it_already_ran(self):
         """The optimizer does not cap itself against a total — it runs what it is
@@ -362,7 +358,7 @@ def test_default_population_iterations_and_config():
     assert optimizer.population_size == 50
 
     result, _ = _run(PymooOptimizer(method=PymooMethod.DE, population_size=4))
-    assert result.nit == 5
+    assert result.nit == 10
 
     assert PymooOptimizer(
         method=PymooMethod.CMAES, population_size=4, sigma0=0.3
@@ -567,13 +563,8 @@ def test_cmaes_popsize_override_sets_the_evaluated_population():
 
 
 @pytest.mark.parametrize("method", list(PymooMethod), ids=lambda m: m.value)
-def test_fresh_run_with_zero_iterations_raises(method):
-    with pytest.raises(
-        ValueError,
-        match=exact_match(
-            "A fresh PymooOptimizer run needs max_iterations >= 1, got 0."
-        ),
-    ):
+def test_zero_iterations_raises(method):
+    with pytest.raises(ValueError, match=ZERO_ITERATIONS):
         _run(PymooOptimizer(method=method, population_size=4), max_iterations=0)
 
 

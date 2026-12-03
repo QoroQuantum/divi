@@ -267,10 +267,9 @@ def create_backend_from_properties(
         calibration values.
 
     Raises:
-        ValueError: If n_qubits is not provided and cannot be inferred from properties
-            (i.e., qubits list is empty or missing), if n_qubits is less than 1,
-            if a calibration entry has no ``name``, or if a gate entry has no
-            ``qubits``.
+        ValueError: If n_qubits, given or inferred from the properties' qubits
+            list, is less than 1, if a calibration entry has no ``name``, or if
+            a gate entry has no ``qubits``.
 
     Example:
         >>> props = {
@@ -292,14 +291,11 @@ def create_backend_from_properties(
     # Infer number of qubits from qubits list length if not provided
     if n_qubits is None:
         n_qubits = len(normalized_properties["qubits"])
-        if n_qubits == 0:
-            raise ValueError(
-                "n_qubits must be provided when properties dictionary has no qubits, "
-                "or qubits list must contain at least one qubit"
-            )
-
     if n_qubits < 1:
-        raise ValueError("n_qubits must be at least 1")
+        raise ValueError(
+            f"n_qubits must be at least 1, got {n_qubits}; pass n_qubits when the "
+            "properties list no qubits."
+        )
 
     # ``GenericBackendV2`` populates its target with random calibration; the
     # ``basis_gates=["id"]`` placeholder keeps the constructor happy for

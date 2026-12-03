@@ -6,6 +6,7 @@
 
 import copy
 import itertools
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -20,10 +21,14 @@ from divi.hamiltonians.trotterization._state_drift import StateDriftExpansion
 from divi.qprog.initial_states import CustomPerQubitState, DickeState, ZerosState
 from tests._helpers import exact_match
 from tests.hamiltonians.trotterization._helpers import (
-    KEEP_TOP_N_NO_OP,
     SAMPLING_BUDGET_NOT_SET,
     SIMPLE_HAMILTONIAN,
     single_term_hamiltonians,
+)
+
+_NO_TERMS_LEFT = exact_match(
+    "All terms were kept; there are no terms left to sample. "
+    "Returning the full Hamiltonian."
 )
 
 # ``simplify()`` merges the two IZ entries and reorders the terms.
@@ -378,44 +383,34 @@ class TestQDrift:
         assert first.effective_hamiltonian == second.effective_hamiltonian
         assert first.sampled_terms == second.sampled_terms
 
-    def test_keep_fraction_one_warns_on_each_stateless_call(self, simple_hamiltonian):
+    def test_keep_fraction_one_warns_once_on_each_stateless_call(
+        self, simple_hamiltonian
+    ):
         strategy = QDrift(keep_fraction=1.0, sampling_budget=5, seed=0)
-        with pytest.warns(UserWarning) as first_record:
-            first_result = strategy.process_hamiltonian(TrotterSpec(simple_hamiltonian))
-        first_messages = [str(w.message) for w in first_record]
-        assert any("no terms left to sample" in m for m in first_messages)
-        assert (
-            first_result.effective_hamiltonian.simplify()
-            == simple_hamiltonian.simplify()
-        )
+        for _ in range(2):
+            with pytest.warns(UserWarning, match=_NO_TERMS_LEFT) as record:
+                result = strategy.process_hamiltonian(TrotterSpec(simple_hamiltonian))
+            assert len(record) == 1
+            assert result.effective_hamiltonian == simple_hamiltonian
 
-        with pytest.warns(UserWarning) as second_record:
-            second_result = strategy.process_hamiltonian(
-                TrotterSpec(simple_hamiltonian)
-            )
-        second_messages = [str(w.message) for w in second_record]
-        assert any("no terms left to sample" in m for m in second_messages)
-        assert (
-            second_result.effective_hamiltonian.simplify()
-            == simple_hamiltonian.simplify()
-        )
+    def test_keeping_every_term_without_a_sampling_budget_does_not_warn(
+        self, simple_hamiltonian
+    ):
+        with pytest.warns(UserWarning, match=SAMPLING_BUDGET_NOT_SET):
+            strategy = QDrift(keep_fraction=1.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = strategy.process_hamiltonian(TrotterSpec(simple_hamiltonian))
+        assert result.effective_hamiltonian == simple_hamiltonian
 
     @single_term_hamiltonians
     def test_single_term_hamiltonian_with_keep_top_n(self, single_term_spo):
         """Single-term operators work with QDrift keep_top_n; no len() error."""
-        with (
-            pytest.warns(UserWarning, match=KEEP_TOP_N_NO_OP),
-            pytest.warns(
-                UserWarning,
-                match=exact_match(
-                    "All terms were kept; there are no terms left to sample. "
-                    "Returning the full Hamiltonian."
-                ),
-            ),
-        ):
+        with pytest.warns(UserWarning, match=_NO_TERMS_LEFT) as record:
             result = QDrift(
                 keep_top_n=1, sampling_budget=2, seed=42
             ).process_hamiltonian(TrotterSpec(single_term_spo))
+        assert len(record) == 1
         assert result.effective_hamiltonian.simplify() == single_term_spo.simplify()
 
     @single_term_hamiltonians

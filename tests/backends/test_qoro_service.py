@@ -647,30 +647,26 @@ class TestQoroServiceMock:
 
     def test_get_qpu_system(self):
         """Test get_qpu_system functionality with caching."""
-        # Test 1: Cache is empty
         update_qpu_systems_cache([])
         with pytest.raises(
             ValueError,
             match=exact_match(
-                "QPU systems cache is empty. "
-                "Call `QoroService.fetch_qpu_systems()` to populate it."
+                "QPU system 'system1' is not in the cache, which holds []. "
+                "Call `QoroService.fetch_qpu_systems()` to refresh it."
             ),
         ):
             get_qpu_system("system1")
 
-        # Test 2: Cache is populated, system found
-        mock_systems = [
-            QPUSystem(name="system1"),
-            QPUSystem(name="system2"),
-        ]
-        update_qpu_systems_cache(mock_systems)
-        system = get_qpu_system("system1")
-        assert system.name == "system1"
+        update_qpu_systems_cache([QPUSystem(name="system2"), QPUSystem(name="system1")])
+        assert get_qpu_system("system1").name == "system1"
 
-        # Test 3: Cache is populated, system not found
         with pytest.raises(
             ValueError,
-            match=exact_match("QPUSystem with name 'system3' not found in cache."),
+            match=exact_match(
+                "QPU system 'system3' is not in the cache, which holds "
+                "['system1', 'system2']. "
+                "Call `QoroService.fetch_qpu_systems()` to refresh it."
+            ),
         ):
             get_qpu_system("system3")
 
@@ -829,8 +825,8 @@ class TestQoroServiceMock:
         with pytest.raises(
             ValueError,
             match=exact_match(
-                "Simulator clusters cache is empty. "
-                "Call `QoroService.fetch_simulator_clusters()` to populate it."
+                "Simulator cluster 'cluster1' is not in the cache, which holds []. "
+                "Call `QoroService.fetch_simulator_clusters()` to refresh it."
             ),
         ):
             get_simulator_cluster("cluster1")
@@ -841,7 +837,9 @@ class TestQoroServiceMock:
         with pytest.raises(
             ValueError,
             match=exact_match(
-                "SimulatorCluster with name 'missing' not found in cache."
+                "Simulator cluster 'missing' is not in the cache, which holds "
+                "['cluster1']. "
+                "Call `QoroService.fetch_simulator_clusters()` to refresh it."
             ),
         ):
             get_simulator_cluster("missing")

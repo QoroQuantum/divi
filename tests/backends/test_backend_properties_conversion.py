@@ -164,27 +164,20 @@ class TestCreateBackendFromProperties:
 
         assert backend.num_qubits == 120
 
-    def test_raises_error_when_no_qubits_and_no_n_qubits(self):
-        """Test that ValueError is raised when qubits is empty and n_qubits is None."""
+    @pytest.mark.parametrize(
+        "n_qubits", [None, 0], ids=["inferred_from_no_qubits", "given_zero"]
+    )
+    def test_raises_error_when_n_qubits_is_zero(self, n_qubits):
         props = {"backend_name": "test", "gates": []}
 
         with pytest.raises(
             ValueError,
             match=exact_match(
-                "n_qubits must be provided when properties dictionary has no "
-                "qubits, or qubits list must contain at least one qubit"
+                "n_qubits must be at least 1, got 0; pass n_qubits when the "
+                "properties list no qubits."
             ),
         ):
-            create_backend_from_properties(props)
-
-    def test_raises_error_when_n_qubits_is_zero(self):
-        """Test that ValueError is raised when n_qubits is 0."""
-        props = {"backend_name": "test"}
-
-        with pytest.raises(
-            ValueError, match=exact_match("n_qubits must be at least 1")
-        ):
-            create_backend_from_properties(props, n_qubits=0)
+            create_backend_from_properties(props, n_qubits=n_qubits)
 
 
 class TestTargetReflectsCalibration:

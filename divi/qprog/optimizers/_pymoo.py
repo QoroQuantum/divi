@@ -288,7 +288,8 @@ class PymooOptimizer(CheckpointableOptimizer):
 
                 - max_iterations (int, optional): Iterations to run in this call.
                   The caller subtracts whatever a previous run already spent, so a
-                  resumed optimisation receives only what is left. Defaults to 5.
+                  resumed optimisation receives only what is left. Must be at
+                  least 1. Defaults to 10.
                 - rng (np.random.Generator): Random number generator.
                 - parameter_space (Callable[[], ParameterSpace], optional):
                   Returns the space whose search widths size the DE box, centred
@@ -298,18 +299,13 @@ class PymooOptimizer(CheckpointableOptimizer):
         Returns:
             OptimizeResult: Optimisation result with final parameters and cost value.
         """
-        max_iterations = kwargs.pop("max_iterations", 5)
+        max_iterations = self._resolve_max_iterations(kwargs)
         parameter_space = kwargs.pop("parameter_space", None)
 
         if self._curr_algorithm_obj is None:
             if initial_params is None:
                 raise ValueError(
                     "initial_params is required for a fresh PymooOptimizer run."
-                )
-            if max_iterations < 1:
-                raise ValueError(
-                    "A fresh PymooOptimizer run needs max_iterations >= 1, got "
-                    f"{max_iterations}."
                 )
             rng = kwargs.pop("rng", np.random.default_rng())
             if self.method == PymooMethod.CMAES:

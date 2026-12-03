@@ -1515,22 +1515,13 @@ class ProgramEnsemble(ABC):
 
         batching_enabled = batch_config.mode is BatchMode.MERGED
 
-        # Validate that all program instances are unique to prevent thread-safety issues
-        program_instances = list(self._programs.values())
-        if len(set(program_instances)) != len(program_instances):
-            raise RuntimeError(
-                "Duplicate program instances detected in ensemble. "
-                "QuantumProgram instances are stateful and NOT thread-safe. "
-                "You must provide a unique instance for each program ID."
-            )
-
-        program_keys = [program._progress_key for program in program_instances]
+        program_keys = [program._progress_key for program in self._programs.values()]
         if len(set(program_keys)) != len(program_keys):
             raise RuntimeError(
-                "Duplicate progress keys detected in ensemble. "
-                "Copied or pickle-restored QuantumProgram instances retain their "
-                "source identity and cannot run alongside it; construct each "
-                "ensemble program independently."
+                "Two ensemble programs share an identity: the same instance, or a "
+                "copied or pickle-restored one, which keeps its source's identity. "
+                "QuantumProgram instances are stateful and not thread-safe; "
+                "construct each ensemble program independently."
             )
 
         n_workers = _resolve_worker_count(batch_config, len(self._programs))

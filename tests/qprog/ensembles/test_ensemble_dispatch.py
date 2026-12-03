@@ -1081,7 +1081,9 @@ class TestProgramEnsemble:
         shared = program_ensemble.programs["prog1"]
         program_ensemble.programs = {"a": shared, "b": shared}
 
-        with pytest.raises(RuntimeError, match="Duplicate program instances"):
+        with pytest.raises(
+            RuntimeError, match="Two ensemble programs share an identity"
+        ):
             program_ensemble.run()
 
     @pytest.mark.parametrize(
@@ -1118,7 +1120,9 @@ class TestProgramEnsemble:
         program_ensemble.programs = {"original": original, "copied": copied}
         queued = mocker.spy(ProgressSession, "queued")
 
-        with pytest.raises(RuntimeError, match="Duplicate progress keys"):
+        with pytest.raises(
+            RuntimeError, match="Two ensemble programs share an identity"
+        ):
             program_ensemble.run_one_round(blocking=True)
 
         queued.assert_not_called()
@@ -1135,7 +1139,9 @@ class TestProgramEnsemble:
         program_ensemble.programs = {"original": original, "restored": restored}
         queued = mocker.spy(ProgressSession, "queued")
 
-        with pytest.raises(RuntimeError, match="Duplicate progress keys"):
+        with pytest.raises(
+            RuntimeError, match="Two ensemble programs share an identity"
+        ):
             program_ensemble.run_one_round(blocking=True)
 
         queued.assert_not_called()

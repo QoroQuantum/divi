@@ -7,7 +7,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
-from warnings import warn
 
 import numpy as np
 from qiskit.circuit import Parameter, QuantumCircuit
@@ -124,24 +123,11 @@ class TrotterizationResult:
         return qc
 
 
-def _warn_truncation_no_op(
+def _keeps_every_term(
     keep_fraction: float | None, keep_top_n: int | None, n_terms: int
 ) -> bool:
-    """Emit the truncation-is-a-no-op warning if applicable. Returns True when warned."""
-    if keep_fraction is not None and keep_fraction == 1.0:
-        warn(
-            "keep_fraction is 1.0 (no truncation); returning the full Hamiltonian.",
-            UserWarning,
-        )
-        return True
-    if keep_top_n is not None and keep_top_n >= n_terms:
-        warn(
-            "keep_top_n is greater than or equal to the number of terms; "
-            "returning the full Hamiltonian.",
-            UserWarning,
-        )
-        return True
-    return False
+    """Whether truncating ``n_terms`` non-identity terms keeps all of them."""
+    return keep_fraction == 1.0 or (keep_top_n is not None and keep_top_n >= n_terms)
 
 
 class TrotterizationStrategy(Protocol):

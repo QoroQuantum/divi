@@ -166,14 +166,9 @@ class Optimizer(ABC):
         return copy.deepcopy(self)
 
     def _resolve_max_iterations(self, kwargs: dict[str, Any]) -> int:
-        """Pop ``max_iterations`` (default 50); reject values < 1.
-
-        For step-based optimisers with no resume: zero steps run the loop never,
-        which would otherwise return a successful result with an infinite loss.
-        """
-        max_iterations = kwargs.pop("max_iterations", None)
-        if max_iterations is None:
-            return 50
+        """Pop ``max_iterations`` (default 10, the programs' default); reject
+        values < 1, since zero steps evaluate nothing."""
+        max_iterations = kwargs.pop("max_iterations", 10)
         if max_iterations < 1:
             raise ValueError(
                 f"max_iterations must be >= 1, got {max_iterations}; "

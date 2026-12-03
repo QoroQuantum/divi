@@ -62,6 +62,7 @@ from divi.qprog.problems import (
 from tests._helpers import exact_match
 from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog.optimizers._helpers import (
+    ZERO_ITERATIONS,
     bowl_jac,
     bowl_metric,
     data_bound_custom_vqa,
@@ -353,11 +354,7 @@ def test_invalid_constructor_args(kwargs, match):
 
 def test_qng_zero_iterations_raises():
     """Zero steps would return success with an infinite loss — reject it."""
-    message = (
-        "max_iterations must be >= 1, got 0; the optimisation loop performs no "
-        "evaluation with zero steps."
-    )
-    with pytest.raises(ValueError, match=exact_match(message)):
+    with pytest.raises(ValueError, match=ZERO_ITERATIONS):
         QNGOptimizer().optimize(
             lambda x: 0.0,
             initial_params=np.zeros(2),
@@ -367,14 +364,14 @@ def test_qng_zero_iterations_raises():
         )
 
 
-def test_qng_runs_fifty_iterations_by_default():
+def test_qng_runs_ten_iterations_by_default():
     result = QNGOptimizer().optimize(
         lambda x: 0.0,
         initial_params=np.zeros(2),
         jac=_zero_jac,
         metric_fn=_identity_metric,
     )
-    assert result.nit == 50
+    assert result.nit == 10
 
 
 def test_qng_returns_float_parameters_for_integer_initial_params():

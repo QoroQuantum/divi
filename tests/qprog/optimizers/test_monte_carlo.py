@@ -20,7 +20,10 @@ from tests.qprog.optimizers._checkpointing_contracts import (
     verify_save_creates_directory_if_needed,
     verify_save_load_round_trip,
 )
-from tests.qprog.optimizers._helpers import sphere_cost_fn_population
+from tests.qprog.optimizers._helpers import (
+    ZERO_ITERATIONS,
+    sphere_cost_fn_population,
+)
 
 #: Four two-parameter sets, row ``i`` holding ``[2i, 2i + 1]``.
 _POPULATION = np.arange(8.0).reshape(4, 2)
@@ -378,18 +381,10 @@ class TestMonteCarloOptimizer:
     def test_fresh_run_zero_iterations_raises_and_leaves_the_optimizer_reusable(
         self,
     ):
-        """Fresh run with max_iterations=0 never evaluates the cost, so no state
-        exists to return; the failure leaves the optimizer usable."""
         optimizer = self._create_optimizer(keep_best_params=False)
         initial_params = self._create_initial_params()
 
-        with pytest.raises(
-            RuntimeError,
-            match=exact_match(
-                "MonteCarloOptimizer.optimize produced no evaluated population; "
-                "nothing to return."
-            ),
-        ):
+        with pytest.raises(ValueError, match=ZERO_ITERATIONS):
             optimizer.optimize(
                 sphere_cost_fn_population,
                 initial_params,
@@ -591,12 +586,12 @@ def test_same_seed_reproduces_the_run():
     np.testing.assert_array_equal(run().x, run().x)
 
 
-def test_runs_five_iterations_by_default():
+def test_runs_ten_iterations_by_default():
     result = _small_optimizer().optimize(
         sphere_cost_fn_population, np.ones((4, 2)), rng=np.random.default_rng(0)
     )
 
-    assert result.nit == 5
+    assert result.nit == 10
 
 
 def test_reset_forgets_the_previous_run():

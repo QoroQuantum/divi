@@ -18,7 +18,6 @@ from divi.circuits._core import _QISKIT_TO_QASM2
 from divi.hamiltonians.trotterization import ExactTrotterization, QDrift, TrotterSpec
 from tests._helpers import equal_up_to_phase, exact_match, unitary
 from tests.hamiltonians.trotterization._helpers import (
-    KEEP_TOP_N_NO_OP,
     SAMPLING_BUDGET_NOT_SET,
     SIMPLE_HAMILTONIAN,
 )
@@ -30,7 +29,7 @@ _NO_TERMS_TO_SAMPLE = exact_match("No terms to sample; returning the kept Hamilt
     "strategy, warning",
     [
         (ExactTrotterization(keep_fraction=0.5), None),
-        (ExactTrotterization(keep_top_n=1), KEEP_TOP_N_NO_OP),
+        (ExactTrotterization(keep_top_n=1), None),
         (QDrift(keep_fraction=0.5, sampling_budget=2, seed=0), _NO_TERMS_TO_SAMPLE),
         (QDrift(sampling_budget=2, seed=0), _NO_TERMS_TO_SAMPLE),
     ],
