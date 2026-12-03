@@ -180,7 +180,6 @@ class DocStubQoroService(AsyncJobBackend):
         payloads,
         ham_ops=None,
         circuit_ham_map=None,
-        job_type=None,
         maestro_config=None,
         device_config=None,
         job_config=None,

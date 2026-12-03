@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from divi.backends import JobConfig, JobType, MaestroConfig, QoroService
+from divi.backends import JobConfig, MaestroConfig, QoroService
 
 if __name__ == "__main__":
     # Initialize the service with the default configuration.
@@ -55,7 +55,7 @@ if __name__ == "__main__":
 
     # The service will use the default tag 'tutorial_default' for this job.
     execution_result_expectation = service_with_config.submit_circuits(
-        single_circuit, ham_ops=ham_ops, job_type=JobType.EXPECTATION
+        single_circuit, ham_ops=ham_ops
     )
 
     print(f"Expectation job submitted with ID: {execution_result_expectation.job_id}")

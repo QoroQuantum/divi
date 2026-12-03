@@ -682,22 +682,6 @@ class QoroService(AsyncJobBackend):
         require_maestro_config(maestro_config, "maestro_config")
         return maestro_config, None
 
-    @staticmethod
-    def _resolve_job_type(job_type: JobType | None, ham_ops: str | None) -> JobType:
-        """Resolve the job type, inferring EXPECTATION from ``ham_ops``."""
-        if ham_ops is None:
-            if job_type is not None and job_type is not JobType.EXECUTE:
-                raise ValueError(
-                    "submit_circuits runs EXECUTE jobs, or EXPECTATION jobs when "
-                    f"ham_ops is given; got job_type {job_type.name} without ham_ops."
-                )
-            return JobType.EXECUTE
-        if job_type is not None and job_type != JobType.EXPECTATION:
-            raise ValueError(
-                "Hamiltonian operators are only supported for EXPECTATION job type."
-            )
-        return JobType.EXPECTATION
-
     def submit_circuits(
         self,
         payloads: Sequence[CircuitPayload] | CircuitBatch,
@@ -705,7 +689,6 @@ class QoroService(AsyncJobBackend):
         ham_ops: str | None = None,
         circuit_ham_map: Sequence[list[int]] | None = None,
         shot_groups: Sequence[list[int]] | None = None,
-        job_type: JobType | None = None,
         maestro_config: MaestroConfig | None = None,
         device_config: DeviceConfig | None = None,
         job_config: JobConfig | None = None,
@@ -761,9 +744,6 @@ class QoroService(AsyncJobBackend):
                 Per-circuit shot allocation as ``[start, end, shots]`` triples
                 covering the circuits. Mutually exclusive with ``shots``;
                 bound payloads only.
-            job_type (JobType | None, optional):
-                Type of job to execute: EXECUTE, or EXPECTATION with
-                ``ham_ops``. If not provided, inferred from ``ham_ops``.
             maestro_config (MaestroConfig | None, optional):
                 Maestro settings for this submission on a simulator target,
                 used in place of the service's ``maestro_config``, e.g.
@@ -786,8 +766,7 @@ class QoroService(AsyncJobBackend):
             **kwargs: Rejected with ``TypeError``.
 
         Raises:
-            ValueError: If any circuit is not valid QASM, ``job_type`` does
-                not match the presence of ``ham_ops``, ``ham_ops`` is given
+            ValueError: If any circuit is not valid QASM, ``ham_ops`` is given
                 for a job whose target or ``force_sampling`` rules out
                 expectation values, ``ham_ops`` and ``shot_groups`` are both
                 given, ``circuit_ham_map`` does not cover every circuit exactly
@@ -810,7 +789,6 @@ class QoroService(AsyncJobBackend):
             raise ValueError("submit_circuits requires at least one payload.")
 
         self._reject_shot_groups_with_ham_ops(ham_ops, shot_groups)
-        job_type = self._resolve_job_type(job_type, ham_ops)
         bound = is_bound(payloads)
         if not bound and circuit_ham_map is not None:
             raise ValueError(
@@ -861,7 +839,7 @@ class QoroService(AsyncJobBackend):
             job_config=job_config,
             maestro_config=maestro_config,
             device_config=device_config,
-            job_type=job_type,
+            job_type=JobType.EXECUTE if ham_ops is None else JobType.EXPECTATION,
             shots=shots,
         )
 

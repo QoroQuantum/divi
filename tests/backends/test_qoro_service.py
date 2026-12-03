@@ -936,11 +936,10 @@ class TestQoroServiceMock:
         assert second_add_payload["finalized"] == "true"
 
     def test_submit_circuits_with_custom_options(self, submit_circuits_mock):
-        """Test submitting circuits with custom tag and job type."""
+        """Circuits without ham_ops run as an EXECUTE job under the given tag."""
         qoro_service_mock, mock_make_request = submit_circuits_mock
         qoro_service_mock.submit_circuits(
             {"c1": "qasm"},
-            job_type=JobType.EXECUTE,
             job_config=qoro_service_mock.job_config.override(tag="my_custom_tag"),
         )
 
@@ -1308,17 +1307,12 @@ class TestQoroServiceMock:
         assert init_payload[sent_key[0]] == sent_key[1]
         assert absent_key not in init_payload
 
-    @pytest.mark.parametrize(
-        "job_type", [JobType.EXPECTATION, None], ids=["explicit", "inferred"]
-    )
     def test_expectation_submission_sends_observables_not_shots(
-        self, submit_circuits_mock, job_type
+        self, submit_circuits_mock
     ):
         """ham_ops makes an EXPECTATION job whose observables ride on add_circuits."""
         service, mock_make_request = submit_circuits_mock
-        service.submit_circuits(
-            {"circuit_1": "mock_qasm"}, ham_ops="XII;ZII", job_type=job_type
-        )
+        service.submit_circuits({"circuit_1": "mock_qasm"}, ham_ops="XII;ZII")
 
         init_body = mock_make_request.call_args_list[0].kwargs["json"]
         assert init_body["job_type"] == JobType.EXPECTATION.value
@@ -1393,34 +1387,7 @@ class TestQoroServiceMock:
         qoro_service_mock = qoro_service_factory()
         mocker.patch(f"{_qoro_service.__name__}.validate_qasm")
         with pytest.raises(ValueError, match=error_msg):
-            qoro_service_mock.submit_circuits(
-                {"c1": "qasm"},
-                ham_ops=ham_ops,
-                job_type=JobType.EXPECTATION,
-            )
-
-    @pytest.mark.parametrize(
-        "circuits",
-        [
-            pytest.param({"c1": QASM_X_ON_FIRST_QUBIT}, id="dict"),
-            pytest.param([make_qasm_payload()], id="payload-list"),
-        ],
-    )
-    def test_ham_ops_with_an_execute_job_type_is_rejected(
-        self, mocker, qoro_service_factory, circuits
-    ):
-        service = qoro_service_factory()
-        mock_make_request = mocker.patch.object(service, "_make_request")
-
-        with pytest.raises(
-            ValueError,
-            match=exact_match(
-                "Hamiltonian operators are only supported for EXPECTATION job type."
-            ),
-        ):
-            service.submit_circuits(circuits, ham_ops="XX", job_type=JobType.EXECUTE)
-
-        mock_make_request.assert_not_called()
+            qoro_service_mock.submit_circuits({"c1": "qasm"}, ham_ops=ham_ops)
 
     def test_submit_circuits_ham_ops_with_shot_groups_raises(
         self, mocker, qoro_service_factory
@@ -2981,22 +2948,6 @@ def test_packing_is_off_unless_asked_for(submit_circuits_mock, job_config):
     }
 
 
-@pytest.mark.parametrize("job_type", [JobType.EXPECTATION, JobType.CHARACTERIZE])
-def test_a_job_type_other_than_execute_needs_ham_ops(submit_circuits_mock, job_type):
-    service, mock_request = submit_circuits_mock
-
-    with pytest.raises(
-        ValueError,
-        match=exact_match(
-            "submit_circuits runs EXECUTE jobs, or EXPECTATION jobs when ham_ops "
-            f"is given; got job_type {job_type.name} without ham_ops."
-        ),
-    ):
-        service.submit_circuits({"c1": "qasm"}, job_type=job_type)
-
-    mock_request.assert_not_called()
-
-
 def test_get_job_results_follows_every_page(mocker, qoro_service_factory):
     service = qoro_service_factory()
     pages = [
@@ -3447,11 +3398,7 @@ class TestQoroServiceWithApiKey:
         # Use only one circuit for a quicker test
         single_circuit = {"circuit_1": circuits["circuit_0"]}
         ham_ops = "ZIII;IZII;IIZI;IIIZ"
-        result = qoro_service.submit_circuits(
-            single_circuit,
-            ham_ops=ham_ops,
-            job_type=JobType.EXPECTATION,
-        )
+        result = qoro_service.submit_circuits(single_circuit, ham_ops=ham_ops)
 
         # Poll for completion
         status = qoro_service.poll_job_status(result, loop_until_complete=True)
