@@ -42,7 +42,8 @@ from divi.qprog.ensembles._checkpoint import (
     ROUND_COMPLETION_FILE,
     ROUND_START_FILE,
     ProgramRoundRecord,
-    RoundCheckpoint,
+    RoundCompletionCheckpoint,
+    RoundStartCheckpoint,
     _encode_program_id,
     _find_ensemble_checkpoint,
     _list_round_candidates,
@@ -126,13 +127,12 @@ class _RoundCheckpointSession:
         ensemble_state: Mapping[str, Any],
         programs: Sequence[QuantumProgram],
         child_recovery_states: list[ProgramRoundRecord],
-        interrupted_checkpoint: RoundCheckpoint | None,
+        interrupted_checkpoint: RoundStartCheckpoint | None,
     ) -> Self:
         round_path.mkdir(parents=True, exist_ok=True)
         restoring_children = interrupted_checkpoint is not None
         if interrupted_checkpoint is None:
-            interrupted_checkpoint = RoundCheckpoint(
-                kind="round_start",
+            interrupted_checkpoint = RoundStartCheckpoint(
                 ensemble_type=ensemble_type,
                 round_index=round_index,
                 ensemble_state=ensemble_state,
@@ -145,8 +145,7 @@ class _RoundCheckpointSession:
         else:
             cls._validate_structure(interrupted_checkpoint, child_recovery_states)
 
-        saved_recovery_states = interrupted_checkpoint.round_start_data()
-        recovery_state_by_program = dict(zip(programs, saved_recovery_states))
+        recovery_state_by_program = dict(zip(programs, interrupted_checkpoint.programs))
         checkpoint_path_by_program = {
             program: _program_checkpoint_path(round_path, slot)
             for slot, program in enumerate(programs)
@@ -171,10 +170,10 @@ class _RoundCheckpointSession:
 
     @staticmethod
     def _validate_structure(
-        persisted_checkpoint: RoundCheckpoint,
+        persisted_checkpoint: RoundStartCheckpoint,
         child_recovery_states: Sequence[ProgramRoundRecord],
     ) -> None:
-        persisted_states = persisted_checkpoint.round_start_data()
+        persisted_states = persisted_checkpoint.programs
         if len(persisted_states) != len(child_recovery_states):
             raise ValueError(
                 f"The round checkpoint holds {len(persisted_states)} programs but "
@@ -565,7 +564,7 @@ class ProgramEnsemble(ABC):
         # run() can stop the workflow instead of starting another round.
         self._round_cancelled = False
         self._resumed_from_checkpoint = False
-        self._interrupted_checkpoint: RoundCheckpoint | None = None
+        self._interrupted_checkpoint: RoundStartCheckpoint | None = None
         self._restored_checkpoint_root: Path | None = None
 
         self._progress_session: ProgressSession | None = None
@@ -1254,7 +1253,7 @@ class ProgramEnsemble(ABC):
         self,
         checkpoint_config: CheckpointConfig,
         round_target: tuple[Path, dict[str, Any]] | None,
-        interrupted_checkpoint: RoundCheckpoint | None = None,
+        interrupted_checkpoint: RoundStartCheckpoint | None = None,
     ) -> _RoundCheckpointSession:
         """``round_target`` is the round's directory and ensemble state; ``None``
         when the run is not checkpointing."""
@@ -1302,8 +1301,7 @@ class ProgramEnsemble(ABC):
         ensemble_state_payload = self._save_workflow_checkpoint_state(
             state, round_path, "output_state"
         )
-        completed = RoundCheckpoint(
-            kind="round_completion",
+        completed = RoundCompletionCheckpoint(
             ensemble_type=type(self).__name__,
             round_index=self._round_index,
             ensemble_state=ensemble_state_payload,
@@ -1365,11 +1363,10 @@ class ProgramEnsemble(ABC):
             raise ValueError(
                 f"Checkpoint contains {checkpoint.ensemble_type}, not {expected_type}."
             )
-        if checkpoint.kind == "round_completion":
-            round_history_data, total_circuit_count, total_run_time = (
-                checkpoint.round_completion_data()
-            )
-            history = self._deserialize_round_history(round_history_data)
+        if isinstance(checkpoint, RoundCompletionCheckpoint):
+            history = self._deserialize_round_history(checkpoint.round_history)
+            total_circuit_count = checkpoint.total_circuit_count
+            total_run_time = checkpoint.total_run_time
             round_index = checkpoint.round_index
             interrupted_checkpoint = None
         else:
@@ -1381,28 +1378,25 @@ class ProgramEnsemble(ABC):
                 completed_checkpoint = _load_round(
                     _round_dir(Path(checkpoint_dir), candidate_index)
                 )
-                if (
-                    completed_checkpoint is not None
-                    and completed_checkpoint.kind == "round_completion"
-                ):
+                if isinstance(completed_checkpoint, RoundCompletionCheckpoint):
                     if completed_checkpoint.ensemble_type != expected_type:
                         raise ValueError(
                             "Checkpoint history contains an earlier completed round "
                             "from a different ensemble type."
                         )
-                    round_history_data, total_circuit_count, total_run_time = (
-                        completed_checkpoint.round_completion_data()
+                    history = self._deserialize_round_history(
+                        completed_checkpoint.round_history
                     )
-                    history = self._deserialize_round_history(round_history_data)
+                    total_circuit_count = completed_checkpoint.total_circuit_count
+                    total_run_time = completed_checkpoint.total_run_time
                     break
             round_index = interrupted_checkpoint.round_index - 1
 
-        stem = (
-            "output_state" if checkpoint.kind == "round_completion" else "input_state"
-        )
+        completed = interrupted_checkpoint is None
+        stem = "output_state" if completed else "input_state"
         # Rebuilding loads the round's input snapshot, so it goes first: the
         # snapshot loaded last is the one whose side effects a loader keeps.
-        if checkpoint.kind == "round_completion":
+        if completed:
             self._rebuild_completed_round(round_path)
         try:
             state = self._load_workflow_checkpoint_state(
@@ -1432,7 +1426,7 @@ class ProgramEnsemble(ABC):
             CheckpointCorruptedError: If a checkpointing program's completion
                 file is missing or cannot be restored; no programs are kept.
         """
-        round_start = RoundCheckpoint.model_validate_json(
+        round_start = RoundStartCheckpoint.model_validate_json(
             (round_path / ROUND_START_FILE).read_text()
         )
         self.create_programs(

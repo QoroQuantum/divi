@@ -31,7 +31,7 @@ from divi.qprog.ensembles import (
 )
 from divi.qprog.ensembles._checkpoint import (
     ProgramRoundRecord,
-    RoundCheckpoint,
+    RoundStartCheckpoint,
     _encode_program_id,
 )
 from divi.qprog.quantum_program import QuantumProgram
@@ -498,7 +498,7 @@ class TestEnsembleCheckpointing:
         round_path = tmp_path / "round_001"
 
         first = _prepare_round(program, tmp_path)
-        active = RoundCheckpoint.model_validate_json(
+        active = RoundStartCheckpoint.model_validate_json(
             (round_path / "round_start.json").read_text()
         )
         second = _prepare_round(program, tmp_path, active)
@@ -506,7 +506,7 @@ class TestEnsembleCheckpointing:
         assert first.checkpoint_path_by_program[program] == round_path / "program_000"
         assert second.checkpoint_path_by_program[program] == round_path / "program_000"
         assert (
-            RoundCheckpoint.model_validate_json(
+            RoundStartCheckpoint.model_validate_json(
                 (round_path / "round_start.json").read_text()
             )
             == active
@@ -519,7 +519,7 @@ class TestEnsembleCheckpointing:
             0, [0], Event(), fail=False, backend=dummy_simulator
         )
         _prepare_round(program, tmp_path)
-        active = RoundCheckpoint.model_validate_json(
+        active = RoundStartCheckpoint.model_validate_json(
             (tmp_path / "round_001" / "round_start.json").read_text()
         )
 

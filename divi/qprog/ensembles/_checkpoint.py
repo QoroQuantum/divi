@@ -7,10 +7,10 @@
 import math
 import re
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from divi.qprog.checkpointing import CheckpointCorruptedError, CheckpointNotFoundError
 from divi.qprog.checkpointing.read import load_checkpoint_model
@@ -32,61 +32,27 @@ class ProgramRoundRecord(BaseModel):
     run_time_at_round_start: float = Field(ge=0, allow_inf_nan=False)
 
 
-class RoundCheckpoint(BaseModel):
-    """State saved at an interrupted or completed ensemble round boundary."""
-
+class _RoundCheckpoint(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", ser_json_inf_nan="constants")
 
     version: Literal["1.0"] = "1.0"
-    kind: Literal["round_start", "round_completion"]
     ensemble_type: str = Field(min_length=1)
     round_index: int = Field(ge=1)
     ensemble_state: dict[str, Any]
-    programs: list[ProgramRoundRecord] | None = None
-    round_history: list[dict[str, Any]] | None = None
-    total_circuit_count: int | None = Field(default=None, ge=0)
-    total_run_time: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
-    @model_validator(mode="after")
-    def _validate_kind(self) -> Self:
-        interrupted_fields = (self.programs,)
-        completed_fields = (
-            self.round_history,
-            self.total_circuit_count,
-            self.total_run_time,
-        )
-        if self.kind == "round_start":
-            valid = all(value is not None for value in interrupted_fields) and all(
-                value is None for value in completed_fields
-            )
-        else:
-            valid = all(value is None for value in interrupted_fields) and all(
-                value is not None for value in completed_fields
-            )
-        if not valid:
-            raise ValueError(f"round checkpoint fields do not match kind {self.kind!r}")
-        return self
 
-    def round_start_data(self) -> list[ProgramRoundRecord]:
-        """Return fields guaranteed by the interrupted kind."""
-        if self.kind != "round_start" or self.programs is None:
-            raise ValueError("round checkpoint is not interrupted")
-        return self.programs
+class RoundStartCheckpoint(_RoundCheckpoint):
+    """State saved when a round starts, to recover its programs if it is interrupted."""
 
-    def round_completion_data(self) -> tuple[list[dict[str, Any]], int, float]:
-        """Return fields guaranteed by the completed kind."""
-        if (
-            self.kind != "round_completion"
-            or self.round_history is None
-            or self.total_circuit_count is None
-            or self.total_run_time is None
-        ):
-            raise ValueError("round checkpoint is not completed")
-        return (
-            self.round_history,
-            self.total_circuit_count,
-            self.total_run_time,
-        )
+    programs: list[ProgramRoundRecord]
+
+
+class RoundCompletionCheckpoint(_RoundCheckpoint):
+    """State saved once a round's reduction succeeds."""
+
+    round_history: list[dict[str, Any]]
+    total_circuit_count: int = Field(ge=0)
+    total_run_time: float = Field(ge=0, allow_inf_nan=False)
 
 
 def _round_dir(root: Path, round_index: int) -> Path:
@@ -149,30 +115,26 @@ def _state_artifacts_exist(payload: Any, round_dir: Path) -> bool:
     return True
 
 
-def _load_round(path: Path) -> RoundCheckpoint | None:
+def _load_round(path: Path) -> RoundStartCheckpoint | RoundCompletionCheckpoint | None:
     round_index = _round_index(path)
     if round_index is None or not path.is_dir():
         return None
 
-    for filename, kind, error_context in (
-        (ROUND_COMPLETION_FILE, "round_completion", "Ensemble state"),
-        (ROUND_START_FILE, "round_start", "Interrupted ensemble round"),
+    for filename, model_class, error_context in (
+        (ROUND_COMPLETION_FILE, RoundCompletionCheckpoint, "Ensemble state"),
+        (ROUND_START_FILE, RoundStartCheckpoint, "Interrupted ensemble round"),
     ):
         checkpoint_path = path / filename
         if not checkpoint_path.is_file():
             continue
         try:
             state = load_checkpoint_model(
-                checkpoint_path,
-                RoundCheckpoint,
-                error_context=error_context,
+                checkpoint_path, model_class, error_context=error_context
             )
         except (CheckpointNotFoundError, CheckpointCorruptedError):
             continue
-        if (
-            state.kind == kind
-            and state.round_index == round_index
-            and _state_artifacts_exist(state.ensemble_state, path)
+        if state.round_index == round_index and _state_artifacts_exist(
+            state.ensemble_state, path
         ):
             return state
 
@@ -198,7 +160,7 @@ def _list_round_candidates(
 
 def _find_ensemble_checkpoint(
     root: Path | str, subdirectory: str | None = None
-) -> RoundCheckpoint | None:
+) -> RoundStartCheckpoint | RoundCompletionCheckpoint | None:
     """Latest valid round, or the one in ``subdirectory``; ``None`` if absent."""
     return next(
         (

@@ -14,7 +14,8 @@ from divi.qprog.ensembles._checkpoint import (
     ROUND_COMPLETION_FILE,
     ROUND_START_FILE,
     ProgramRoundRecord,
-    RoundCheckpoint,
+    RoundCompletionCheckpoint,
+    RoundStartCheckpoint,
     _encode_program_id,
     _find_ensemble_checkpoint,
     _program_checkpoint_path,
@@ -29,7 +30,6 @@ def _write_json(path, payload):
 
 def _interrupted_payload(round_index=1):
     return {
-        "kind": "round_start",
         "ensemble_type": "tests.SampleEnsemble",
         "round_index": round_index,
         "ensemble_state": {},
@@ -39,7 +39,6 @@ def _interrupted_payload(round_index=1):
 
 def _completed_payload(round_index=1):
     return {
-        "kind": "round_completion",
         "ensemble_type": "tests.SampleEnsemble",
         "round_index": round_index,
         "ensemble_state": {},
@@ -118,52 +117,32 @@ class TestStateModels:
     def test_child_recovery_state_has_no_computation_fingerprint(self):
         assert "identity" not in ProgramRoundRecord.model_fields
 
-    def test_round_checkpoint_uses_an_explicit_kind(self):
-        interrupted = RoundCheckpoint(
-            kind="round_start",
-            ensemble_type="tests.SampleEnsemble",
-            round_index=1,
-            ensemble_state={},
-            programs=[],
-        )
-        completed = RoundCheckpoint(
-            kind="round_completion",
-            ensemble_type="tests.SampleEnsemble",
-            round_index=1,
-            ensemble_state={},
-            round_history=[],
-            total_circuit_count=0,
-            total_run_time=0.0,
-        )
-
-        assert interrupted.kind == "round_start"
-        assert completed.kind == "round_completion"
-
     @pytest.mark.parametrize(
-        "kind_fields",
+        "model_class, payload",
         [
-            {"kind": "round_start"},
-            {
-                "kind": "round_completion",
-                "programs": [],
-                "round_history": [],
-                "total_circuit_count": 0,
-                "total_run_time": 0.0,
-            },
+            (RoundStartCheckpoint, {**_completed_payload(), "programs": []}),
+            (RoundStartCheckpoint, {**_interrupted_payload(), "programs": None}),
+            (
+                RoundCompletionCheckpoint,
+                {**_interrupted_payload(), "round_history": []},
+            ),
+            (RoundCompletionCheckpoint, {**_completed_payload(), "programs": []}),
+        ],
+        ids=[
+            "start_with_completion_fields",
+            "start_without_programs",
+            "completion_without_totals",
+            "completion_with_programs",
         ],
     )
-    def test_round_checkpoint_rejects_an_incomplete_or_mixed_kind(self, kind_fields):
-        with pytest.raises(ValidationError, match="fields do not match kind"):
-            RoundCheckpoint(
-                ensemble_type="tests.SampleEnsemble",
-                round_index=1,
-                ensemble_state={},
-                **kind_fields,
-            )
+    def test_round_checkpoint_rejects_the_other_kinds_fields(
+        self, model_class, payload
+    ):
+        with pytest.raises(ValidationError):
+            model_class.model_validate(payload)
 
     def test_interrupted_round_round_trips(self):
-        state = RoundCheckpoint(
-            kind="round_start",
+        state = RoundStartCheckpoint(
             ensemble_type="tests.SampleEnsemble",
             round_index=2,
             ensemble_state={"value": 3},
@@ -177,7 +156,9 @@ class TestStateModels:
             ],
         )
 
-        assert RoundCheckpoint.model_validate_json(state.model_dump_json()) == state
+        assert (
+            RoundStartCheckpoint.model_validate_json(state.model_dump_json()) == state
+        )
         assert state.model_dump(mode="json")["programs"] == [
             {
                 "program_id": _encode_program_id(("a", 1)),
@@ -203,7 +184,7 @@ class TestRoundResolution:
         checkpoint = _find_ensemble_checkpoint(tmp_path)
 
         assert checkpoint.round_index == 2
-        assert checkpoint.kind == "round_completion"
+        assert isinstance(checkpoint, RoundCompletionCheckpoint)
 
     def test_latest_interrupted_round_wins_over_earlier_completed_round(self, tmp_path):
         _write_json(
@@ -218,7 +199,7 @@ class TestRoundResolution:
         checkpoint = _find_ensemble_checkpoint(tmp_path)
 
         assert checkpoint.round_index == 2
-        assert checkpoint.kind == "round_start"
+        assert isinstance(checkpoint, RoundStartCheckpoint)
 
     def test_skips_higher_round_with_invalid_json(self, tmp_path):
         _write_json(
@@ -232,7 +213,7 @@ class TestRoundResolution:
         resolved = _find_ensemble_checkpoint(tmp_path)
 
         assert resolved.round_index == 1
-        assert resolved.kind == "round_completion"
+        assert isinstance(resolved, RoundCompletionCheckpoint)
 
     def test_resolves_explicit_subdirectory(self, tmp_path):
         _write_json(
@@ -252,7 +233,7 @@ class TestRoundResolution:
 
         resolved = _find_ensemble_checkpoint(tmp_path)
 
-        assert resolved.kind == "round_completion"
+        assert isinstance(resolved, RoundCompletionCheckpoint)
 
     def test_skips_marker_whose_state_artifact_is_missing(self, tmp_path):
         payload = _completed_payload(2)
@@ -298,14 +279,22 @@ class TestRoundResolution:
         (tmp_path / "other").mkdir()
         assert _find_ensemble_checkpoint(tmp_path, "other") is None
 
-    def test_corrupt_completion_falls_back_to_round_start(self, tmp_path):
+    @pytest.mark.parametrize(
+        "completion_text",
+        ["not-json", json.dumps(_interrupted_payload(2))],
+        ids=["invalid_json", "round_start_payload"],
+    )
+    def test_unreadable_completion_falls_back_to_round_start(
+        self, tmp_path, completion_text
+    ):
         round_dir = _round_dir(tmp_path, 2)
         _write_json(round_dir / ROUND_START_FILE, _interrupted_payload(2))
-        (round_dir / ROUND_COMPLETION_FILE).write_text("not-json")
+        (round_dir / ROUND_COMPLETION_FILE).write_text(completion_text)
 
         resolved = _find_ensemble_checkpoint(tmp_path)
 
-        assert (resolved.round_index, resolved.kind) == (2, "round_start")
+        assert resolved.round_index == 2
+        assert isinstance(resolved, RoundStartCheckpoint)
 
 
 def _resolved_round_for_state(tmp_path, ensemble_state):
