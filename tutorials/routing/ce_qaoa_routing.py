@@ -259,7 +259,11 @@ def run_tsp_walkthrough(backend) -> None:
     print(f"Best loss: {ce_grid.best_loss:.4f}")
     print(f"Best (γ, β): ({ce_grid.best_params[0]:.3f}, {ce_grid.best_params[1]:.3f})")
 
-    _plot_loss_landscape(grid_opt._all_losses, grid_opt._param_grid)
+    grid_losses = ce_grid.losses_history[0]
+    _plot_loss_landscape(
+        [grid_losses[str(i)] for i in range(grid_opt.n_param_sets)],
+        ce_grid.param_history()[0],
+    )
 
     # ── 3) Parameter transfer: grid → variational ─────────────────────
     _section("TSP — Parameter Transfer → Monte Carlo Refinement")

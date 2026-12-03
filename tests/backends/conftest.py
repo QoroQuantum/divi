@@ -91,6 +91,24 @@ def circuits():
 
 
 @pytest.fixture
+def long_running_circuits():
+    """Circuits the cloud takes several seconds to run, so a job can be cancelled
+    before it completes."""
+    n_qubits, n_layers = 24, 10
+    layer = "".join(
+        f"h q[{i}];\nrz({0.1 * (k + 1)}) q[{i}];\ncx q[{i}],q[{(i + 1) % n_qubits}];\n"
+        for k in range(n_layers)
+        for i in range(n_qubits)
+    )
+    measures = "".join(f"measure q[{i}] -> c[{i}];\n" for i in range(n_qubits))
+    qasm = (
+        f'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[{n_qubits}];\n'
+        f"creg c[{n_qubits}];\n{layer}{measures}"
+    )
+    return {f"circuit_{i}": qasm for i in range(10)}
+
+
+@pytest.fixture
 def make_qrmi_backend():
     """Build a ``QRMIBackend`` on a QRMI resource, closed at teardown if a test
     still holds it."""

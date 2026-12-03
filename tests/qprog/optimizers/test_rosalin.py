@@ -467,6 +467,32 @@ def test_rosalin_returns_last_evaluated_iterate_instead_of_noisy_minimum():
     assert callbacks[-1].track_best is False
 
 
+def test_rosalin_measures_its_final_iterate_with_the_declared_shots():
+    calls = []
+
+    def cost_fn(params, *, estimator_samples, return_variance):
+        calls.append((np.atleast_2d(params).copy(), tuple(estimator_samples)))
+        return _parameter_shift_cost(
+            params, estimator_samples=estimator_samples, return_variance=True
+        )
+
+    setattr(cost_fn, "supports_variance", True)
+    setattr(cost_fn, "default_shots", 500)
+    callbacks = []
+
+    result = _rosalin(total_shots=1000).optimize(
+        cost_fn, np.array([0.4, 0.8]), callback_fn=callbacks.append, max_iterations=2
+    )
+
+    final_params, final_samples = calls[-1]
+    assert final_samples == (500,)
+    expected_x = callbacks[-1].x[0] + 0.1 * np.sin(callbacks[-1].x[0])
+    np.testing.assert_allclose(final_params[0], expected_x)
+    np.testing.assert_allclose(result.x, expected_x)
+    assert result.fun == pytest.approx([np.sum(np.cos(expected_x))])
+    assert result.shots_used == callbacks[-1].shots_used
+
+
 def test_rosalin_propagates_type_error_from_variance_aware_cost_function():
     def cost_fn(*args, **kwargs):
         raise TypeError("pipeline implementation failure")
@@ -629,10 +655,12 @@ def test_rosalin_runs_through_vqe(
     assert vqe.best_loss == pytest.approx(vqe.optimize_result.fun[0])
     assert vqe.optimize_result.shots_used <= optimizer.total_shots
     result = vqe.optimize_result
+    # The final measurement draws the backend's shot count outside the budget.
+    final_samples = sampling_test_simulator.shots
     if submits_every_sample:
-        assert result.device_shots_used == result.shots_used
+        assert result.device_shots_used == result.shots_used + final_samples
     else:
-        assert 0 < result.device_shots_used <= result.shots_used
+        assert 0 < result.device_shots_used <= result.shots_used + final_samples
     assert vqe.optimize_result.circuits_used > 0
     assert vqe.optimize_result.backend_jobs_used > 0
 

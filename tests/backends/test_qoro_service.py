@@ -3271,9 +3271,9 @@ class TestQoroServiceWithApiKey:
         response = qoro_service.test_connection()
         assert response.status_code == 200, "Connection should be successful"
 
-    def test_submit_and_cancel_circuits(self, qoro_service, circuits):
+    def test_submit_and_cancel_circuits(self, qoro_service, long_running_circuits):
         """Tests submitting and then cancelling circuits."""
-        result = qoro_service.submit_circuits(circuits)
+        result = qoro_service.submit_circuits(long_running_circuits)
 
         assert isinstance(result, ExecutionResult), "Should return ExecutionResult"
         assert result.job_id is not None, "Job ID should be present"

@@ -183,7 +183,12 @@ class RosalinOptimizer(CheckpointableOptimizer):
     independent adaptive sample counts; generalised rules may use more than two
     evaluations per coordinate. The current loss uses ``min_shots`` as
     iteration telemetry; noisy current-point estimates are never compared to
-    select a best iterate. All samples count toward ``total_shots``.
+    select a best iterate. All samples count toward ``total_shots``. When the
+    cost function declares ``default_shots``, as a variational program's does
+    (the backend's shot count), the run ends by measuring its final iterate
+    with that many samples, outside ``total_shots``; that point and loss are the
+    result. A run ended by :class:`~divi.qprog.EarlyStopping` keeps the last
+    telemetry loss instead.
 
     ``allocation="icans"`` is the individual CANS rule (Kübler et al., *Quantum*
     4, 263, 2020) used by ROSALIN (Arrasmith et al., arXiv:2004.06252);
@@ -196,8 +201,9 @@ class RosalinOptimizer(CheckpointableOptimizer):
         learning_rate: Constant gradient-descent step size :math:`\alpha`.
         total_shots: Maximum estimator-sample budget for the whole run. This is
             distinct from the backend's per-circuit ``shots`` setting. It is a
-            hard ceiling, not a target: ``max_iterations`` may terminate the
-            run with budget remaining.
+            hard ceiling for the optimisation, not a target: ``max_iterations``
+            may terminate the run with budget remaining. The final measurement
+            is not counted against it.
         lipschitz: Gradient Lipschitz bound :math:`L`. The ROSALIN paper
             recommends the Hamiltonian coefficient L1 norm.
         min_shots: Persistent minimum samples allocated to every expectation
@@ -472,6 +478,18 @@ class RosalinOptimizer(CheckpointableOptimizer):
                         message="Optimisation in progress.",
                     )
                 )
+
+        final_samples = getattr(cost_fn, "default_shots", None)
+        if nit and final_samples is not None:
+            # Iteration losses are min_shots telemetry; measure the final iterate
+            # with the backend's shot count, outside total_shots.
+            values, _ = cost_fn(
+                np.atleast_2d(theta),
+                estimator_samples=(int(final_samples),),
+                return_variance=True,
+            )
+            last_x = theta
+            last_fun = float(np.asarray(values, dtype=np.float64).reshape(-1)[0])
 
         if self.total_shots - shots_used < minimum_iteration_cost and np.isfinite(
             last_fun
