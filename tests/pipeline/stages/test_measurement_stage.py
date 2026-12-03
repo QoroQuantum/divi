@@ -1647,6 +1647,44 @@ class TestMeasurementStageEstimatorSamples:
             (("spec", "circ"), ("param_set", 1)): pytest.approx(0.0),
         }
 
+    def test_a_plain_run_after_estimator_sampling_measures_afresh(self):
+        """The sampled plan is cached too; a plain run on the same pipeline must
+        not reuse it and spend the sampled budget instead of the backend's shots."""
+        param_sets = np.array([[0.0], [np.pi]])
+
+        def build_pipeline():
+            return CircuitPipeline(
+                stages=[
+                    DummySpecStage(meta=_parametric_identity_offset_meta()),
+                    MeasurementStage(),
+                    ParameterBindingStage(),
+                ]
+            )
+
+        def plain_env():
+            return PipelineEnv(
+                backend=RecordingBackend(shots=100), param_sets=param_sets
+            )
+
+        fresh = plain_env()
+        build_pipeline().run(initial_spec="ignored", env=fresh)
+
+        pipeline = build_pipeline()
+        pipeline.run(
+            initial_spec="ignored",
+            env=PipelineEnv(
+                backend=RecordingBackend(shots=100),
+                param_sets=param_sets,
+                estimator_samples=_EstimatorSamplePlan((2, 8)),
+                rng=np.random.default_rng(4),
+            ),
+        )
+        after = plain_env()
+        pipeline.run(initial_spec="ignored", env=after)
+
+        assert after.artifacts["device_shots"] == fresh.artifacts["device_shots"]
+        assert "estimator_samples_requested" not in after.artifacts
+
     def test_an_identity_only_observable_draws_no_sample(self):
         backend = RecordingBackend(shots=100)
         env = PipelineEnv(

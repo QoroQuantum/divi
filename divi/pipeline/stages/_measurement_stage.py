@@ -474,9 +474,10 @@ class MeasurementStage(BundleStage):
     def cache_key_extras(self, env) -> tuple[Hashable, ...]:
         """Extra forward-pass cache key parts.
 
-        Includes whether the backend computes expectation values itself, and
-        the effective shot budget when classical shadows, a shot distribution
-        or ``shots_override`` is active.
+        Includes whether the backend computes expectation values itself, the
+        effective shot budget when classical shadows, a shot distribution or
+        ``shots_override`` is active, and a marker when estimator sampling is,
+        so a later plain run never reuses a sampled measurement plan.
         """
         extras: tuple[Hashable, ...] = (env.backend.supports_expval,)
         if (
@@ -485,6 +486,8 @@ class MeasurementStage(BundleStage):
             or env.shots_override is not None
         ):
             extras += (env.effective_shots,)
+        if env.estimator_samples is not None:
+            extras += ("estimator_samples",)
         return extras
 
     def __init__(
