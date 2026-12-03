@@ -70,6 +70,7 @@ from tests.qprog._helpers import (
     restore_iteration_checkpoint,
 )
 from tests.qprog.algorithms._helpers import seed_best_probs
+from tests.qprog.optimizers._helpers import NO_FINITE_COST
 
 
 @pytest.fixture
@@ -155,6 +156,10 @@ class BaseVariationalQuantumAlgorithmTest:
         mock_optimizer = mocker.MagicMock(spec=CheckpointableOptimizer)
         mock_optimizer.n_param_sets = n_param_sets
         mock_optimizer.has_resume_state = False
+        # No finite cost, so the program keeps the iterate its callback tracked.
+        mock_optimizer.optimize.return_value = OptimizeResult(
+            x=np.zeros(4), fun=np.array([np.nan])
+        )
         return mock_optimizer
 
     def _create_program_with_mock_optimizer(self, mocker, **kwargs):
@@ -749,23 +754,29 @@ class TestOptimizerBehavior(BaseVariationalQuantumAlgorithmTest):
 
 
 @pytest.mark.parametrize(
-    "optimizer, loss, success, message",
+    "optimizer, loss, stop_reason, message",
     [
         (
             SPSAOptimizer(learning_rate=0.1),
             np.nan,
-            False,
-            "Optimisation failed: no finite cost value was observed in 2 iterations.",
+            StopReason.NON_FINITE,
+            NO_FINITE_COST.format(nit=2),
         ),
-        (MonteCarloOptimizer(), -0.5, True, "Optimisation converged."),
+        (
+            MonteCarloOptimizer(),
+            -0.5,
+            None,
+            "Optimisation terminated: reached max_iterations.",
+        ),
     ],
-    ids=["optimizer-verdict-kept", "default-verdict"],
+    ids=["no-finite-cost", "budget-spent"],
 )
 @pytest.mark.filterwarnings("ignore:SPSAOptimizer appears to be diverging:UserWarning")
-def test_run_reports_the_optimizer_verdict(
-    mock_backend, mocker, optimizer, loss, success, message
+def test_run_reports_how_a_spent_budget_ended(
+    mock_backend, mocker, optimizer, loss, stop_reason, message
 ):
-    """``run()`` fills in success and message only where the optimizer left them."""
+    """A run that spends its iterations is unconverged; the program takes over the
+    optimizer's reason when no cost was finite."""
     program = SampleVQAProgram(
         circ_count=1, run_time=0.1, backend=mock_backend, optimizer=optimizer, seed=7
     )
@@ -779,8 +790,10 @@ def test_run_reports_the_optimizer_verdict(
 
     program.run(max_iterations=2, perform_final_computation=False)
 
-    assert program.optimize_result.success is success
+    assert program.optimize_result.success is False
+    assert program.stop_reason is stop_reason
     assert program.optimize_result.message == message
+    assert "nit" not in program.optimize_result
 
 
 class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
@@ -1015,7 +1028,9 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
 
         program.run(max_iterations=1)
 
-        assert program.optimize_result.success
+        assert program.optimize_result.message == (
+            "Optimisation terminated: reached max_iterations."
+        )
 
     def test_run_method_keyboard_interrupt_propagates_as_hard_abort(self, mocker):
         """A KeyboardInterrupt escaping the optimizer (e.g. the documented
@@ -3058,7 +3073,7 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
         program.run(perform_final_computation=False)
         iterations = program.current_iteration
 
-        with pytest.warns(UserWarning, match="stopped early"):
+        with pytest.warns(UserWarning, match="training ended"):
             program.run(perform_final_computation=False)
 
         assert program.current_iteration == iterations
@@ -3550,7 +3565,7 @@ def test_track_best_flag_decides_which_iterate_is_kept(
 
 
 @pytest.mark.parametrize(
-    "case, message, nit",
+    "case, message, iterations",
     [
         ("stop-iteration", "Early stopping: Stopped", 1),
         ("patience", "Early stopping: patience_exceeded", 2),
@@ -3558,11 +3573,11 @@ def test_track_best_flag_decides_which_iterate_is_kept(
     ],
 )
 def test_interrupted_run_records_the_best_so_far(
-    mocker, mock_backend, case, message, nit
+    mocker, mock_backend, case, message, iterations
 ):
     """However the optimizer is interrupted, ``optimize_result`` reports the best
-    iterate seen and the iterations spent, leaving the row's terminal status to
-    the run scope's owner."""
+    iterate seen and the program counts the iterations spent, leaving the row's
+    terminal status to the run scope's owner."""
     steps = [(_X0, [0.3], {}), (_X1, [0.3], {})]
     kwargs = {}
     if case == "stop-iteration":
@@ -3586,10 +3601,68 @@ def test_interrupted_run_records_the_best_so_far(
     result = program.optimize_result
     np.testing.assert_array_equal(result.x, _X0)
     np.testing.assert_array_equal(result.fun, [0.3])
-    assert result.nit == nit
+    assert program.current_iteration == iterations
+    assert "nit" not in result
     assert result.success is False
     assert result.message == message
     assert not any(isinstance(event, FinishEvent) for event in events)
+
+
+@pytest.mark.parametrize(
+    "early_stopping, extra, reason, success",
+    [
+        (EarlyStopping(patience=1), {}, StopReason.PATIENCE_EXCEEDED, False),
+        (
+            EarlyStopping(patience=100, grad_norm_threshold=1e-3),
+            {"jac": np.zeros((1, 4))},
+            StopReason.GRADIENT_BELOW_THRESHOLD,
+            True,
+        ),
+        (
+            EarlyStopping(patience=100, variance_window=2, variance_threshold=1.0),
+            {},
+            StopReason.COST_VARIANCE_SETTLED,
+            False,
+        ),
+    ],
+    ids=["patience", "gradient", "variance"],
+)
+def test_an_early_stop_succeeds_only_on_the_gradient_criterion(
+    mocker, mock_backend, early_stopping, extra, reason, success
+):
+    """Patience and a settled variance show only that the loss stopped moving;
+    a small gradient is a convergence test."""
+    script = _iterations((_X0, [0.3], extra), (_X1, [0.3], extra))
+    program = _scripted_program(
+        mocker, mock_backend, script, early_stopping=early_stopping
+    )
+
+    program.run(perform_final_computation=False)
+
+    assert program.stop_reason is reason
+    assert program.optimize_result.success is success
+    assert program.optimize_result.message == f"Early stopping: {reason.value}"
+
+
+def test_an_optimizer_reason_ends_training(mocker, mock_backend):
+    script = _iterations(
+        (_X0, [0.3], {}),
+        final=OptimizeResult(
+            x=_X0[0],
+            fun=np.array([0.3]),
+            success=False,
+            stop_reason=StopReason.SHOT_BUDGET_EXHAUSTED,
+            message="Optimisation terminated: total_shots budget exhausted.",
+        ),
+    )
+    program = _scripted_program(mocker, mock_backend, script)
+
+    program.run(perform_final_computation=False)
+
+    assert program.stop_reason is StopReason.SHOT_BUDGET_EXHAUSTED
+    with pytest.warns(UserWarning, match="training ended \\(shot_budget_exhausted\\)"):
+        program.run(max_iterations=10, perform_final_computation=False)
+    assert program.current_iteration == 1
 
 
 def test_all_nan_iterate_still_leaves_one_parameter_vector(mocker, mock_backend):
@@ -3616,7 +3689,7 @@ def test_checkpointed_run_without_any_iteration_succeeds(
         perform_final_computation=False,
     )
 
-    assert program.optimize_result.success is True
+    assert program.optimize_result.fun == 0.5
     assert list_checkpoints(tmp_path) == []
 
 

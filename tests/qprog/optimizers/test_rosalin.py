@@ -12,7 +12,7 @@ from qiskit.circuit.library import RYGate, RZGate
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.pipeline import ContractViolation
-from divi.qprog import ParameterSpace
+from divi.qprog import ParameterSpace, StopReason
 from divi.qprog.algorithms import QNN, VQE, AngleEmbedding, GenericLayerAnsatz
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import RosalinOptimizer
@@ -786,7 +786,6 @@ def test_rosalin_vqe_checkpoint_loads_and_resumes(
 
     assert isinstance(resumed.optimizer, RosalinOptimizer)
     assert resumed.current_iteration == 3
-    assert resumed.optimize_result.nit == 3
     assert resumed.optimize_result.shots_used <= resumed.optimizer.total_shots
 
 
@@ -913,12 +912,14 @@ def test_rosalin_steps_against_the_gradient_and_reports_progress():
         max_iterations=2,
     )
 
-    assert [(r.nit, r.shots_used, r.success, r.message) for r in callbacks] == [
-        (1, 10, True, "Optimisation in progress."),
-        (2, 20, True, "Optimisation in progress."),
+    assert [(r.nit, r.shots_used, r.message) for r in callbacks] == [
+        (1, 10, "Optimisation in progress."),
+        (2, 20, "Optimisation in progress."),
     ]
+    assert all("success" not in r for r in callbacks)
     np.testing.assert_allclose(callbacks[1].x[0], initial + 0.1 * np.sin(initial))
-    assert result.success is np.True_
+    assert result.success is False
+    assert "stop_reason" not in result
     assert result.message == "Optimisation terminated: reached max_iterations."
 
 
@@ -1121,8 +1122,20 @@ def test_rosalin_resumed_with_its_budget_spent_returns_the_last_iterate(
     assert resumed.nit == 1
     np.testing.assert_array_equal(resumed.x, [0.4, 0.8])
     np.testing.assert_array_equal(resumed.fun, first.fun)
-    assert resumed.success
+    assert resumed.success is False
+    assert resumed.stop_reason is StopReason.SHOT_BUDGET_EXHAUSTED
     assert resumed.message == "Optimisation terminated: total_shots budget exhausted."
+
+
+def test_rosalin_ends_when_its_budget_runs_out_before_max_iterations():
+    result = _rosalin(total_shots=10).optimize(
+        _parameter_shift_cost, np.array([0.4, 0.8]), max_iterations=5
+    )
+
+    assert result.nit == 1
+    assert result.success is False
+    assert result.stop_reason is StopReason.SHOT_BUDGET_EXHAUSTED
+    assert result.message == "Optimisation terminated: total_shots budget exhausted."
 
 
 def test_rosalin_save_state_creates_missing_directories(tmp_path):

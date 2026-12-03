@@ -252,7 +252,8 @@ integrals, starting from the previous call's parameters, and measures the
 RDMs PySCF needs with :meth:`~divi.qprog.algorithms.VQE.measure_rdms`. The
 trained VQE takes the place of PySCF's CI vector, so ``casscf.ci`` is that
 program. A CASCI's ``converged`` reports whether the VQE's optimizer
-converged.
+converged, so it is ``False`` for a VQE that spent its iterations without
+passing a convergence test.
 
 Natural orbitals (``natorb = True``) are supported: PySCF reruns the solver in
 the rotated orbitals. The solver finds one state (``nroots = 1``), needs

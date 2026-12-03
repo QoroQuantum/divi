@@ -25,7 +25,7 @@ from scipy.optimize import OptimizeResult
 
 from divi.qprog._parameter_space import ParameterSpace
 
-from ._base import CheckpointableOptimizer, OptimizerState
+from ._base import CheckpointableOptimizer, OptimizerState, build_unconverged_result
 
 if TYPE_CHECKING:
     from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
@@ -229,11 +229,7 @@ class PymooOptimizer(CheckpointableOptimizer):
             if callback_fn:
                 callback_fn(OptimizeResult(x=evaluated_X, fun=curr_losses))
 
-        return OptimizeResult(
-            x=es.result.xbest,
-            fun=es.result.fbest,
-            nit=es.countiter,
-        )
+        return build_unconverged_result(es.result.xbest, es.result.fbest, es.countiter)
 
     @staticmethod
     def _optimize_pymoo(
@@ -261,11 +257,7 @@ class PymooOptimizer(CheckpointableOptimizer):
         result = algo.result()
 
         # nit should represent total iterations completed (n_gen is 1-indexed)
-        return OptimizeResult(
-            x=result.X,
-            fun=result.F,
-            nit=algo.n_gen - 1,
-        )
+        return build_unconverged_result(result.X, result.F, algo.n_gen - 1)
 
     def optimize(
         self,

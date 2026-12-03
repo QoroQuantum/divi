@@ -17,6 +17,11 @@ from divi.qprog.algorithms import VQE, CustomVQA, GenericLayerAnsatz
 from divi.qprog.problems import HamiltonianProblem
 from tests._helpers import exact_match
 
+#: The message of a run that saw no finite cost in ``nit`` iterations.
+NO_FINITE_COST = (
+    "Optimisation failed: no finite cost value was observed in {nit} iterations."
+)
+
 ZERO_ITERATIONS = exact_match(
     "max_iterations must be >= 1, got 0; the optimisation loop performs no "
     "evaluation with zero steps."

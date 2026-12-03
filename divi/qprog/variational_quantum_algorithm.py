@@ -32,7 +32,7 @@ from divi.pipeline import (
     extract_param_set_idx,
 )
 from divi.pipeline import cost_preprocessor as _default_cost_preprocessor
-from divi.qprog._early_stopping import EarlyStopping, StopReason
+from divi.qprog._early_stopping import CONVERGENCE_REASONS, EarlyStopping, StopReason
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog._program_checkpoint import (
     SubclassState,
@@ -51,8 +51,6 @@ from divi.qprog.mixins import ObservableMeasuringMixin, SolutionSamplingMixin
 from divi.qprog.optimizers import (
     CheckpointableOptimizer,
     Optimizer,
-    ScipyMethod,
-    ScipyOptimizer,
     argmin_finite,
 )
 from divi.qprog.optimizers._base import _CHECKPOINTABLE_OPTIMIZERS
@@ -286,10 +284,12 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         """Raw result object returned by the underlying optimizer, or ``None``
         before :meth:`run` is called.
 
-        Always populated after :meth:`run` completes.  When optimization
-        converges normally, ``success`` is ``True``.  When early stopping
-        or cancellation terminates the run, ``success`` is ``False`` and the
-        ``message`` field describes the reason.
+        Always populated after :meth:`run` completes. ``success`` is ``True``
+        only when a convergence test passed: the optimizer's own, or early
+        stopping on the gradient criterion. Spending the iterations, any other
+        early stop and cancellation give ``False``; the ``message`` field says
+        how the run ended. It carries no ``nit``: ``current_iteration`` counts
+        the program's iterations.
 
         See :class:`scipy.optimize.OptimizeResult` for the full specification.
         """
@@ -331,14 +331,17 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
     @property
     def stop_reason(self) -> StopReason | None:
-        """Reason the run stopped, or ``None``.
+        """Reason training ended, or ``None``.
 
         Returns:
-            StopReason | None: The :class:`~divi.qprog.StopReason` that
-                triggered early stopping or, for a program that grows its
-                ansatz such as :class:`~divi.qprog.algorithms.AdaptVQE`, ended
-                the growth; ``None`` when an optimisation ran to its iteration
-                limit or has not been run yet.
+            StopReason | None: The :class:`~divi.qprog.StopReason` from early
+                stopping or from the optimizer (an exhausted shot budget, no
+                finite cost) or, for a program that grows its ansatz such as
+                :class:`~divi.qprog.algorithms.AdaptVQE`, the rule that ended the
+                growth. A set reason means training is finished. ``None`` when
+                the optimizer reported no reason (it spent its iterations, or a
+                SciPy method met its own tolerance, which ``optimize_result``
+                records), or when nothing has run yet.
         """
         return self._stop_reason
 
@@ -1392,8 +1395,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             VariationalQuantumAlgorithm: Returns ``self`` for method chaining.
 
         Note:
-            A program whose training has finished (no iterations left, or
-            stopped early) warns and returns without training or finalising.
+            A program whose training has finished (no iterations left, or a
+            :attr:`stop_reason` set) warns and returns without training or
+            finalising.
             ``optimize_result.device_shots_used``,
             ``circuits_used`` and ``backend_jobs_used`` count the optimisation
             only; the final computation is included in ``total_device_shots``,
@@ -1417,8 +1421,8 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 )
             else:
                 message = (
-                    f"This program stopped early ({self._stop_reason.value}), so "
-                    "run() neither trains nor finalises."
+                    f"This program's training ended ({self._stop_reason.value}), "
+                    "so run() neither trains nor finalises."
                 )
             if isinstance(self, SolutionSamplingMixin):
                 message += " To sample the trained parameters, call sample_solution()."
@@ -1434,7 +1438,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     @property
     def _training_finished(self) -> bool:
         """Whether ``run()`` has no optimisation left to do: the iteration limit
-        is reached or early stopping ended training."""
+        is reached or a stop reason ended training."""
         return (
             self.current_iteration >= self.max_iterations
             or self._stop_reason is not None
@@ -1663,20 +1667,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                     )
                     raise StopIteration
 
-            # The scipy implementation of COBYLA interprets the `maxiter` option
-            # as the maximum number of function evaluations, not iterations.
-            # To provide a consistent user experience, we disable `scipy`'s
-            # `maxiter` and manually stop the optimisation from the callback
-            # when the desired number of iterations is reached.
-            # Counted against the program's own total rather than scipy's per-call
-            # ``nit``, so a resumed run stops at the limit instead of restarting it.
-            if (
-                isinstance(self.optimizer, ScipyOptimizer)
-                and self.optimizer.method == ScipyMethod.COBYLA
-                and self.current_iteration >= self.max_iterations
-            ):
-                raise StopIteration
-
         self._progress_emitter(ShowEvent(self._progress_key, "Finished Setup"))
 
         resolved_initial_params = self._resolve_initial_param_sets(initial_params)
@@ -1713,8 +1703,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 self.optimize_result = OptimizeResult(
                     x=np.atleast_2d(self._best_params),
                     fun=np.atleast_1d(self._best_loss),
-                    nit=self.current_iteration,
-                    success=False,
+                    success=self._stop_reason in CONVERGENCE_REASONS,
                     message=f"Early stopping: {reason}",
                 )
             except ExecutionCancelledError as exc:
@@ -1726,15 +1715,18 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 self.optimize_result = OptimizeResult(
                     x=np.atleast_2d(self._best_params),
                     fun=np.atleast_1d(self._best_loss),
-                    nit=self.current_iteration,
                     success=False,
                     message=message,
                 )
                 raise ExecutionCancelledError(message) from exc
             else:
-                # Keep an optimizer's own verdict; default only where it reports none.
-                self.optimize_result.setdefault("success", True)
-                self.optimize_result.setdefault("message", "Optimisation converged.")
+                # A run counts as a success only if the optimizer says it converged.
+                self.optimize_result.setdefault("success", False)
+                self.optimize_result.setdefault("message", "Optimisation terminated.")
+                # ``current_iteration`` counts the program's iterations.
+                self.optimize_result.pop("nit", None)
+                if (reason := self.optimize_result.get("stop_reason")) is not None:
+                    self._stop_reason = reason
 
                 # Set _best_params from final result (source of truth); a
                 # non-finite loss never wins (falls back to the

@@ -11,7 +11,12 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
-from ._base import CheckpointableOptimizer, FloatArray, OptimizerState
+from ._base import (
+    CheckpointableOptimizer,
+    FloatArray,
+    OptimizerState,
+    build_unconverged_result,
+)
 
 #: Relative improvement below which a step is rounding noise on a flat direction.
 _FLAT_TOLERANCE = 1e-12
@@ -107,7 +112,7 @@ class RotosolveOptimizer(CheckpointableOptimizer):
         callback_fn: Callable[[OptimizeResult], Any] | None = None,
         **kwargs,
     ) -> OptimizeResult:
-        """Run ``max_iterations`` sweeps (default 50).
+        """Run ``max_iterations`` sweeps (default 10).
 
         A parameter whose batch holds a non-finite cost keeps its value for that
         sweep.
@@ -184,13 +189,7 @@ class RotosolveOptimizer(CheckpointableOptimizer):
                     )
                 )
 
-        return OptimizeResult(
-            x=best_x.copy(),
-            fun=np.atleast_1d(best_fun),
-            nit=nit,
-            success=np.isfinite(best_fun),
-            message="Optimisation terminated: reached max_iterations.",
-        )
+        return build_unconverged_result(best_x.copy(), best_fun, nit)
 
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""

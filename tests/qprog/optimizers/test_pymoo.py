@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.optimize import OptimizeResult
 
-from divi.qprog import ParameterSpace
+from divi.qprog import ParameterSpace, StopReason
 from divi.qprog.optimizers import (
     PymooMethod,
     PymooOptimizer,
@@ -22,6 +22,7 @@ from tests.qprog.optimizers._checkpointing_contracts import (
     verify_save_load_round_trip,
 )
 from tests.qprog.optimizers._helpers import (
+    NO_FINITE_COST,
     ZERO_ITERATIONS,
     sphere_cost_fn_population,
 )
@@ -551,6 +552,22 @@ def test_cmaes_survives_a_non_finite_loss():
     )
 
     assert np.isfinite(result.fun)
+    assert result.success is False
+    assert "stop_reason" not in result
+
+
+@pytest.mark.parametrize("method", list(PymooMethod), ids=lambda m: m.value)
+@pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
+def test_a_run_without_a_finite_loss_reports_non_finite(method):
+    result, _ = _run(
+        PymooOptimizer(method=method, population_size=4),
+        cost_fn=lambda X: np.full(len(X), np.nan),
+        max_iterations=2,
+    )
+
+    assert result.success is False
+    assert result.stop_reason is StopReason.NON_FINITE
+    assert result.message == NO_FINITE_COST.format(nit=result.nit)
 
 
 def test_cmaes_popsize_override_sets_the_evaluated_population():

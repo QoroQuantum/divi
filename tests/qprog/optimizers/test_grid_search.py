@@ -7,6 +7,7 @@ import warnings
 import numpy as np
 import pytest
 
+from divi.qprog import StopReason
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.optimizers import (
     GridSearchOptimizer,
@@ -98,24 +99,12 @@ class TestGridSearchOptimizer:
         )
         assert len(callbacks) == 1
 
-    @pytest.mark.parametrize("max_iterations", [2, 10])
-    def test_max_iterations_warning(self, max_iterations):
-        grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=5)
-        message = (
-            "GridSearchOptimizer evaluates all grid points in a single pass. "
-            f"max_iterations={max_iterations} will be ignored."
-        )
-        with pytest.warns(UserWarning, match=exact_match(message)):
-            grid.optimize(
-                sphere_cost_fn_population,
-                initial_params=np.zeros((5, 1)),
-                max_iterations=max_iterations,
-            )
-
     @pytest.mark.parametrize(
-        "kwargs", [{}, {"max_iterations": 1}], ids=["default", "one"]
+        "kwargs",
+        [{}, {"max_iterations": 1}, {"max_iterations": 10}],
+        ids=["default", "one", "program-default"],
     )
-    def test_max_iterations_1_no_warning(self, kwargs):
+    def test_max_iterations_is_ignored_without_a_warning(self, kwargs):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=5)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
@@ -141,6 +130,10 @@ class TestGridSearchOptimizer:
 
         np.testing.assert_array_equal(result.x, [expected_x])
         assert np.isfinite(result.fun)
+        assert result.success is True
+        assert result.message == (
+            "Optimisation terminated: every grid point was evaluated."
+        )
 
     @pytest.mark.parametrize(
         "losses",
@@ -158,6 +151,7 @@ class TestGridSearchOptimizer:
         np.testing.assert_array_equal(result.x, [0.0])
         assert result.fun == np.inf
         assert result.success is False
+        assert result.stop_reason is StopReason.NON_FINITE
         assert result.message == "No grid point produced a finite loss."
         assert len(callbacks) == 1
         np.testing.assert_array_equal(callbacks[0].fun, losses)

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from scipy.optimize import OptimizeResult
 
+from divi.qprog import StopReason
 from divi.qprog.optimizers import (
     MonteCarloOptimizer,
     Optimizer,
@@ -21,6 +22,7 @@ from tests.qprog.optimizers._checkpointing_contracts import (
     verify_save_load_round_trip,
 )
 from tests.qprog.optimizers._helpers import (
+    NO_FINITE_COST,
     ZERO_ITERATIONS,
     sphere_cost_fn_population,
 )
@@ -531,6 +533,20 @@ def test_non_finite_loss_is_never_selected_as_best():
 
     assert result.fun == 1.0
     np.testing.assert_array_equal(result.x, [4.0, 5.0])
+
+
+def test_a_run_without_a_finite_loss_reports_non_finite():
+    result = _small_optimizer().optimize(
+        _constant_losses(*[np.nan] * 4),
+        _POPULATION,
+        max_iterations=2,
+        rng=np.random.default_rng(0),
+    )
+
+    assert result.success is False
+    assert result.stop_reason is StopReason.NON_FINITE
+    assert result.message == NO_FINITE_COST.format(nit=2)
+    assert result.x.shape == (2,)
 
 
 @pytest.mark.parametrize(

@@ -393,7 +393,7 @@ def test_vqe_checkpoint_loads_and_resumes(default_test_simulator, tmp_path):
     resumed.run(perform_final_computation=False)
 
     assert isinstance(resumed.optimizer, RotosolveOptimizer)
-    assert resumed.current_iteration == resumed.optimize_result.nit == 3
+    assert resumed.current_iteration == 3
     assert resumed.best_loss <= vqe.best_loss
 
 

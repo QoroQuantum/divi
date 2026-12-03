@@ -10,7 +10,9 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
-from ._base import Optimizer
+from divi.qprog._early_stopping import StopReason
+
+from ._base import Optimizer, build_unconverged_result
 from ._linalg import _solve_regularized
 from .metrics import (
     MetricEstimator,
@@ -86,7 +88,9 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
         preconditioned step can grow large along weakly-curved directions when
         ``regularization`` is small relative to the metric scale. A step larger
         than :math:`\\pi/4` in any parameter is reported once per run. A
-        non-finite update raises ``FloatingPointError``.
+        non-finite gradient, metric or update, or a damped metric that is not
+        positive-definite, ends the run with a warning at the best iterate so far,
+        with ``stop_reason=StopReason.NON_FINITE``.
     """
 
     def __init__(
@@ -210,7 +214,7 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
             callback_fn: Called after each step with an ``OptimizeResult`` whose
                 ``x`` is 2D and ``fun`` is 1D, matching the variational-algorithm
                 callback contract. May raise ``StopIteration`` for early stopping.
-            **kwargs: ``max_iterations`` (default 50), ``jac`` (required gradient
+            **kwargs: ``max_iterations`` (default 10), ``jac`` (required gradient
                 function), ``metric_fn`` (required metric function). ``rng`` is
                 accepted and ignored — QNG is deterministic.
 
@@ -254,30 +258,29 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
                         x=np.atleast_2d(theta.copy()),
                         fun=np.atleast_1d(fun),
                         nit=it + 1,
-                        success=True,
                         message="Optimisation in progress.",
                     )
                 )
 
-            update = self.step_size * self._compute_natural_gradient(grad, metric)
+            try:
+                update = self.step_size * self._compute_natural_gradient(grad, metric)
+            except (FloatingPointError, np.linalg.LinAlgError) as exc:
+                warnings.warn(
+                    f"QNGOptimizer stopped at iteration {it + 1} and returned its "
+                    f"best iterate: {exc}",
+                    stacklevel=2,
+                )
+                return build_unconverged_result(
+                    best_x,
+                    best_fun,
+                    it + 1,
+                    stop_reason=StopReason.NON_FINITE,
+                    message=f"Optimisation stopped: {exc}",
+                )
             overshoot_warned = self._warn_if_overshooting(update, overshoot_warned)
             theta = theta - update
 
-        finite = bool(np.isfinite(best_fun))
-        return OptimizeResult(
-            # 1-D best iterate, consistent with every other optimizer (the callback
-            # x is 2-D as the iteration contract requires; the final result is not).
-            x=best_x,
-            fun=np.atleast_1d(best_fun),
-            nit=max_iterations,
-            success=finite,
-            message=(
-                "Optimisation terminated: reached max_iterations."
-                if finite
-                else "Optimisation failed: no finite cost value was observed in "
-                f"{max_iterations} iterations."
-            ),
-        )
+        return build_unconverged_result(best_x, best_fun, max_iterations)
 
     def reset(self) -> None:
         """No-op: QNGOptimizer maintains no internal state between runs."""

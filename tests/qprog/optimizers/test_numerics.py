@@ -20,6 +20,7 @@ from qiskit.converters import circuit_to_dag
 from scipy.linalg import hilbert
 
 from divi.circuits import MetaCircuit
+from divi.qprog import StopReason
 from divi.qprog.algorithms import CustomVQA
 from divi.qprog.optimizers import QNGOptimizer, QNSPSAOptimizer
 from divi.qprog.optimizers._linalg import _matrix_abs_psd, _solve_regularized
@@ -29,7 +30,6 @@ from divi.qprog.optimizers.metrics import (
     PullbackMetricEstimator,
     _fs_blocks,
 )
-from tests._helpers import exact_match
 from tests.qprog.optimizers._helpers import inject_term_expectations
 
 
@@ -220,10 +220,9 @@ def test_qng_step_on_singular_metric_is_unbounded_without_max_step_norm():
 
 
 @pytest.mark.filterwarnings("ignore:.*more than pi/4:UserWarning")
-def test_qng_reports_a_non_finite_gradient_actionably():
-    """Divergence must surface as the documented :class:`FloatingPointError`,
-    naming the optimizer and the remedies, not as a bare error from scipy's solve
-    about an array containing infs or NaNs."""
+def test_qng_stops_at_its_best_iterate_on_a_non_finite_gradient():
+    """Divergence ends the run at the best iterate seen, with the reason and the
+    remedies, not as a bare error from scipy's solve about infs or NaNs."""
     optimizer = QNGOptimizer(step_size=0.1, regularization=1e-2)
 
     # Rosenbrock at step_size 0.1 diverges to overflow within a few steps.
@@ -245,19 +244,27 @@ def test_qng_reports_a_non_finite_gradient_actionably():
             grad[1:] += 200.0 * diff
         return grad
 
-    message = (
-        "QNGOptimizer received a non-finite gradient or metric. The iterate has "
-        "diverged, or the cost function returned a non-finite value. Lower "
-        "`step_size`, raise `regularization`, or set `max_step_norm`."
-    )
-    with pytest.raises(FloatingPointError, match=exact_match(message)):
-        optimizer.optimize(
+    start = np.full(4, 0.5)
+    with pytest.warns(UserWarning, match="QNGOptimizer stopped at iteration"):
+        result = optimizer.optimize(
             rosenbrock,
-            np.full(4, 0.5),
+            start,
             max_iterations=40,
             jac=gradient,
             metric_fn=lambda _theta: np.eye(4),
         )
+
+    assert result.success is False
+    assert result.stop_reason is StopReason.NON_FINITE
+    assert result.message == (
+        "Optimisation stopped: QNGOptimizer received a non-finite gradient or "
+        "metric. The iterate has diverged, or the cost function returned a "
+        "non-finite value. Lower `step_size`, raise `regularization`, or set "
+        "`max_step_norm`."
+    )
+    assert result.nit < 40
+    assert result.fun[0] <= rosenbrock(start)
+    assert np.all(np.isfinite(result.x))
 
 
 @pytest.mark.parametrize(
@@ -543,7 +550,7 @@ def test_qnspsa_fidelity_path_survives_a_failed_overlap_evaluation():
         rng=rng,
     )
 
-    assert result.success
+    assert "stop_reason" not in result
     assert np.all(np.isfinite(np.ravel(result.x)))
     assert float(np.sum(np.ravel(result.x) ** 2)) < 0.5 * float(np.sum(start**2))
 

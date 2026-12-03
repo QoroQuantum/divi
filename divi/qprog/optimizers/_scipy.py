@@ -99,11 +99,12 @@ class ScipyOptimizer(Optimizer):
             initial_params: Initial parameter values as a 1D or 2D array.
                 If 2D with shape (1, n_params), it will be squeezed to 1D.
             callback_fn: Function called after each iteration
-                with an `OptimizeResult` object. Defaults to None.
+                with an `OptimizeResult` object. Defaults to None. A
+                ``StopIteration`` it raises ends the run and propagates.
             **kwargs: Additional keyword arguments:
 
-                - max_iterations: Total desired number of iterations.
-                  Defaults to None (no limit for some methods).
+                - max_iterations: Iterations to run. Defaults to None, which
+                  leaves each method to its own stopping rules.
                 - jac: Gradient function (used by BFGS, L-BFGS-B and
                   SLSQP).
                 - initial_inverse_hessian: BFGS's starting
@@ -111,8 +112,9 @@ class ScipyOptimizer(Optimizer):
                   identity.
 
         Returns:
-            OptimizeResult: Optimisation result with final parameters and cost
-            value; BFGS also returns its final inverse Hessian as ``hess_inv``.
+            OptimizeResult: scipy's result, with ``success`` ``True`` only when the
+            method's own convergence test passed; BFGS also returns its final
+            inverse Hessian as ``hess_inv``.
 
         Raises:
             ValueError: If ``initial_inverse_hessian`` is given to a method other
@@ -124,33 +126,40 @@ class ScipyOptimizer(Optimizer):
             raise ValueError(
                 f"initial_inverse_hessian applies only to BFGS; got {self.method.value}."
             )
+        if initial_params is None:
+            raise ValueError("ScipyOptimizer requires initial_params.")
 
-        # Normalize x/fun to 2D/1D for the callback contract, keeping every other key.
-        if callback_fn:
+        # COBYLA reads ``maxiter`` as a cost-evaluation limit, so its iterations
+        # are counted here instead.
+        cap = max_iterations if self.method == ScipyMethod.COBYLA else None
+        iterations = 0
+        caller_stop: StopIteration | None = None
 
-            def callback_wrapper(intermediate_result: OptimizeResult):
-                result_dict = dict(intermediate_result)
-                result_dict["x"] = np.atleast_2d(intermediate_result.x)
-                result_dict["fun"] = np.atleast_1d(intermediate_result.fun)
-                return callback_fn(OptimizeResult(**result_dict))
-
-        else:
-            callback_wrapper = None
+        def callback_wrapper(intermediate_result: OptimizeResult):
+            nonlocal iterations, caller_stop
+            iterations += 1
+            if callback_fn is not None:
+                # Normalize x/fun to 2D/1D for the callback contract.
+                result = dict(intermediate_result)
+                result["x"] = np.atleast_2d(intermediate_result.x)
+                result["fun"] = np.atleast_1d(intermediate_result.fun)
+                try:
+                    callback_fn(OptimizeResult(**result))
+                except StopIteration as stop:
+                    caller_stop = stop
+                    raise
+            if cap is not None and iterations >= cap:
+                raise StopIteration
 
         if max_iterations is None or self.method == ScipyMethod.COBYLA:
-            # COBYLA perceive maxiter as maxfev so we need
-            # to use the callback fn for counting instead.
             maxiter = None
         else:
-            # Need to add one more iteration for Nelder-Mead's simplex initialisation step
+            # Nelder-Mead's simplex initialisation takes one iteration with no callback.
             maxiter = (
                 max_iterations + 1
                 if self.method == ScipyMethod.NELDER_MEAD
                 else max_iterations
             )
-
-        if initial_params is None:
-            raise ValueError("ScipyOptimizer requires initial_params.")
 
         options: dict[str, Any] = {"maxiter": maxiter}
         if initial_inverse_hessian is not None:
@@ -159,7 +168,7 @@ class ScipyOptimizer(Optimizer):
         # The optimisers' BLAS calls are tiny; a thread per core in every process
         # would spin and starve concurrent simulations.
         with _SINGLE_THREADED_BLAS.hold():
-            return minimize(
+            result = minimize(
                 cost_fn,
                 initial_params.reshape(-1),
                 method=self.method.value,
@@ -171,6 +180,12 @@ class ScipyOptimizer(Optimizer):
                 callback=callback_wrapper,
                 options=options,
             )
+
+        if caller_stop is not None:
+            raise caller_stop
+        if cap is not None and iterations >= cap:
+            result.message = "Optimisation terminated: reached max_iterations."
+        return result
 
     def reset(self) -> None:
         """Reset the optimizer's internal state.

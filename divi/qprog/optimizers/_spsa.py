@@ -10,7 +10,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
-from ._base import Optimizer
+from ._base import Optimizer, build_unconverged_result
 from ._linalg import (
     _matrix_abs_psd,
     _solve_regularized,
@@ -252,33 +252,6 @@ class _SPSAConfigMixin:
             return theta, current_loss
         return proposed, f_proposed
 
-    def _final_result(
-        self,
-        best_x: npt.NDArray[np.float64],
-        best_fun: float,
-        max_iterations: int,
-    ) -> OptimizeResult:
-        """The run's result, reporting ``success=False`` when no finite cost was
-        ever observed and ``best_fun`` is therefore still its ``inf`` seed."""
-        if not np.isfinite(best_fun):
-            return OptimizeResult(
-                x=best_x,
-                fun=np.atleast_1d(best_fun),
-                nit=max_iterations,
-                success=False,
-                message=(
-                    "Optimisation failed: no finite cost value was observed in "
-                    f"{max_iterations} iterations."
-                ),
-            )
-        return OptimizeResult(
-            x=best_x,
-            fun=np.atleast_1d(best_fun),
-            nit=max_iterations,
-            success=True,
-            message="Optimisation terminated: reached max_iterations.",
-        )
-
     def _fold_final_iterate(
         self,
         cost_fn: Callable[[npt.NDArray[np.float64]], float | npt.NDArray[np.float64]],
@@ -433,7 +406,7 @@ class SPSAOptimizer(_SPSAConfigMixin, Optimizer):
             callback_fn: Called after each step with an ``OptimizeResult`` whose
                 ``x`` is 2D and ``fun`` is 1D; it carries no ``jac``. May raise
                 ``StopIteration``.
-            **kwargs: ``max_iterations`` (default 50, must be >= 1) and ``rng``
+            **kwargs: ``max_iterations`` (default 10, must be >= 1) and ``rng``
                 (the perturbation directions — pass it for reproducible runs).
                 ``jac`` and ``metric_fn`` are accepted and ignored (SPSA is
                 gradient-free).
@@ -496,7 +469,6 @@ class SPSAOptimizer(_SPSAConfigMixin, Optimizer):
                         x=np.atleast_2d(theta.copy()),
                         fun=np.atleast_1d(fun),
                         nit=k + 1,
-                        success=True,
                         message="Optimisation in progress.",
                     )
                 )
@@ -515,7 +487,7 @@ class SPSAOptimizer(_SPSAConfigMixin, Optimizer):
             cost_fn, theta, current_loss, best_x, best_fun
         )
 
-        return self._final_result(best_x, best_fun, max_iterations)
+        return build_unconverged_result(best_x, best_fun, max_iterations)
 
 
 class QNSPSAOptimizer(_SPSAConfigMixin, _MetricOptimizerMixin, Optimizer):
@@ -641,7 +613,7 @@ class QNSPSAOptimizer(_SPSAConfigMixin, _MetricOptimizerMixin, Optimizer):
             initial_params: Starting parameters (1D, or 2D with a single row).
             callback_fn: Called after each step with an ``OptimizeResult`` whose
                 ``x`` is 2D and ``fun`` is 1D. May raise ``StopIteration``.
-            **kwargs: ``max_iterations`` (default 50, must be >= 1), ``rng`` (the
+            **kwargs: ``max_iterations`` (default 10, must be >= 1), ``rng`` (the
                 perturbation directions — pass it for reproducible runs), and
                 exactly one metric evaluator — ``fidelity_fn`` (stochastic, the
                 default) or ``metric_fn`` (an exact estimator). ``jac`` is accepted
@@ -737,7 +709,6 @@ class QNSPSAOptimizer(_SPSAConfigMixin, _MetricOptimizerMixin, Optimizer):
                         x=np.atleast_2d(theta.copy()),
                         fun=np.atleast_1d(fun),
                         nit=k + 1,
-                        success=True,
                         message="Optimisation in progress.",
                     )
                 )
@@ -773,7 +744,7 @@ class QNSPSAOptimizer(_SPSAConfigMixin, _MetricOptimizerMixin, Optimizer):
             cost_fn, theta, current_loss, best_x, best_fun
         )
 
-        return self._final_result(best_x, best_fun, max_iterations)
+        return build_unconverged_result(best_x, best_fun, max_iterations)
 
 
 def _cost_fn_supports_variance(cost_fn: Callable) -> bool:
@@ -1069,7 +1040,7 @@ class QUIVEROptimizer(_SPSAConfigMixin, Optimizer):
             initial_params: Starting parameters (1D, or 2D with a single row).
             callback_fn: Called after each step with an ``OptimizeResult`` whose
                 ``x`` is 2D and ``fun`` is 1D. May raise ``StopIteration``.
-            **kwargs: ``max_iterations`` (default 50, must be >= 1) and ``rng``.
+            **kwargs: ``max_iterations`` (default 10, must be >= 1) and ``rng``.
                 ``jac`` and ``metric_fn`` are accepted and ignored (QUIVER is
                 gradient-free).
         """
@@ -1240,7 +1211,6 @@ class QUIVEROptimizer(_SPSAConfigMixin, Optimizer):
                         fun=np.atleast_1d(fun),
                         jac=np.atleast_2d(ghat.copy()),
                         nit=k + 1,
-                        success=True,
                         message="Optimisation in progress.",
                     )
                 )
@@ -1289,4 +1259,4 @@ class QUIVEROptimizer(_SPSAConfigMixin, Optimizer):
             cost_only, theta, current_loss, best_x, best_fun
         )
 
-        return self._final_result(best_x, best_fun, max_iterations)
+        return build_unconverged_result(best_x, best_fun, max_iterations)

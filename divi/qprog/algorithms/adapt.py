@@ -37,7 +37,7 @@ from scipy.stats import norm
 from divi.pipeline import CircuitPreprocessor, ResultFormat
 from divi.pipeline._grouping import _compute_measurement_groups
 from divi.pipeline._shot_distribution import _weighted_distribution
-from divi.qprog._early_stopping import EarlyStopping, StopReason
+from divi.qprog._early_stopping import CONVERGENCE_REASONS, EarlyStopping, StopReason
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.reporting._events import ShowEvent
@@ -1212,6 +1212,11 @@ class AdaptVQE(VQE):
         self._final_params = params.copy()
         self._best_loss = self._measure_energy(params)
         self._stop_reason = reason
+        if self.optimize_result is not None:
+            self.optimize_result.update(
+                success=reason in CONVERGENCE_REASONS,
+                message=f"Growth stopped: {reason.value}",
+            )
 
     def _measure_energy(self, params: npt.NDArray[np.float64]) -> float:
         """The cost at ``params``, at ``max_shot_scale`` on a sampling backend."""

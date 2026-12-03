@@ -17,6 +17,7 @@ from divi.circuits import MetaCircuit, build_overlap_meta
 from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import ResultFormat
 from divi.pipeline.abc import ContractViolation
+from divi.qprog import StopReason
 from divi.qprog.algorithms import QAOA, CustomVQA
 from divi.qprog.optimizers import QNSPSAOptimizer, QUIVEROptimizer, SPSAOptimizer
 from divi.qprog.optimizers._linalg import _matrix_abs_psd
@@ -36,6 +37,7 @@ from divi.qprog.problems import MaxCutProblem
 from tests._helpers import exact_match
 from tests.qprog.optimizers._helpers import (
     FIXED_SINGLE_DIRECTION,
+    NO_FINITE_COST,
     ZERO_ITERATIONS,
     bowl_jac,
     bowl_metric,
@@ -279,7 +281,7 @@ def test_spsa_converges_on_sphere(recwarn):
     )
     assert result.fun[0] < 0.05
     assert result.x.shape == (3,)
-    assert result.success
+    assert "stop_reason" not in result
     assert count_divergence_warnings(recwarn) == 0
 
 
@@ -518,7 +520,7 @@ def test_callback_reports_the_proxy_loss_and_iteration_count(
     )
     np.testing.assert_allclose(trace[0].fun, [1.25])
     assert [step.nit for step in trace] == [1, 2, 3]
-    assert all(step.success is True for step in trace)
+    assert all("success" not in step for step in trace)
     assert all(step.message == "Optimisation in progress." for step in trace)
     assert result.nit == 3
     assert result.message == "Optimisation terminated: reached max_iterations."
@@ -738,9 +740,8 @@ def test_an_all_nan_cost_reports_failure_rather_than_an_infinite_loss(
     )
 
     assert result.success is False
-    assert result.message == (
-        "Optimisation failed: no finite cost value was observed in 10 iterations."
-    )
+    assert result.stop_reason is StopReason.NON_FINITE
+    assert result.message == NO_FINITE_COST.format(nit=10)
     assert result.nit == 10
     np.testing.assert_array_equal(result.fun, [np.inf])
     np.testing.assert_array_equal(result.x, start)

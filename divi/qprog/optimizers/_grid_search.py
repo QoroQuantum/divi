@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -10,7 +9,15 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
-from ._base import CheckpointableOptimizer, FloatArray, OptimizerState, argmin_finite
+from divi.qprog._early_stopping import StopReason
+
+from ._base import (
+    CheckpointableOptimizer,
+    FloatArray,
+    OptimizerState,
+    argmin_finite,
+    build_unconverged_result,
+)
 
 
 class GridSearchState(OptimizerState):
@@ -27,9 +34,8 @@ class GridSearchOptimizer(CheckpointableOptimizer):
     Evaluates all parameter combinations on a user-supplied grid in a
     single iteration and returns the best-performing parameters. Designed
     for low-dimensional parameter spaces like CE-QAOA (gamma, beta). The grid is
-    evaluated in one pass regardless of ``max_iterations``, which warns if
-    greater than 1. Supports checkpointing, restoring the grid and the losses
-    already evaluated.
+    evaluated in one pass regardless of ``max_iterations``. Supports
+    checkpointing, restoring the grid and the losses already evaluated.
     """
 
     _state_model = GridSearchState
@@ -107,18 +113,12 @@ class GridSearchOptimizer(CheckpointableOptimizer):
             **kwargs: Accepts but ignores ``max_iterations`` and ``rng``.
 
         Returns:
-            OptimizeResult with the parameters of the smallest finite loss. If no
-            grid point has a finite loss, the result holds the first grid point,
-            ``fun=inf`` and ``success=False``.
+            OptimizeResult with the parameters of the smallest finite loss and
+            ``success=True``, since the search is complete. If no grid point has a
+            finite loss, the result holds the first grid point, ``fun=inf``,
+            ``success=False`` and ``stop_reason=StopReason.NON_FINITE``.
         """
-        max_iterations = kwargs.pop("max_iterations", 1)
-        if max_iterations > 1:
-            warnings.warn(
-                f"GridSearchOptimizer evaluates all grid points in a single pass. "
-                f"max_iterations={max_iterations} will be ignored.",
-                UserWarning,
-                stacklevel=2,
-            )
+        kwargs.pop("max_iterations", None)
         kwargs.pop("rng", None)
 
         all_losses = np.atleast_1d(cost_fn(self._param_grid)).astype(np.float64)
@@ -126,17 +126,23 @@ class GridSearchOptimizer(CheckpointableOptimizer):
         best_idx = argmin_finite(all_losses)
         if best_idx is None:
             best_params, best_loss = None, None
-            result = OptimizeResult(
-                x=self._param_grid[0].copy(),
-                fun=np.inf,
-                nit=1,
-                success=False,
+            result = build_unconverged_result(
+                self._param_grid[0].copy(),
+                np.inf,
+                1,
+                stop_reason=StopReason.NON_FINITE,
                 message="No grid point produced a finite loss.",
             )
         else:
             best_params = self._param_grid[best_idx].copy()
             best_loss = float(all_losses[best_idx])
-            result = OptimizeResult(x=best_params, fun=best_loss, nit=1)
+            result = OptimizeResult(
+                x=best_params,
+                fun=best_loss,
+                nit=1,
+                success=True,
+                message="Optimisation terminated: every grid point was evaluated.",
+            )
         self._state = GridSearchState.model_construct(
             config=self.get_config(),
             all_losses=all_losses,

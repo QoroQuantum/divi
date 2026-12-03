@@ -279,7 +279,7 @@ def _median_descent_ratio(
             **optimize_kwargs,
         )
 
-        assert result.success
+        assert "stop_reason" not in result
         assert np.all(np.isfinite(np.atleast_1d(result.x)))
         ratios.append(float(true_cost(np.ravel(result.x))) / float(true_cost(start)))
     return float(np.median(ratios))

@@ -193,6 +193,39 @@ class TestScipyOptimizer:
 
         assert captured_shapes == [((1, self.n_params), (1,))]
 
+    def test_a_callback_stop_propagates(self, scipy_contract_optimizer):
+        """scipy swallows a callback's StopIteration; it must reach the caller,
+        as from every other optimizer."""
+        calls = []
+
+        def stop_at_second_call(result: OptimizeResult):
+            calls.append(result)
+            if len(calls) == 2:
+                raise StopIteration
+
+        with pytest.raises(StopIteration):
+            scipy_contract_optimizer.optimize(
+                sphere_cost_fn_single,
+                np.array([0.5, -0.5, 0.25]),
+                callback_fn=stop_at_second_call,
+                max_iterations=10,
+            )
+        assert len(calls) == 2
+
+    @pytest.mark.parametrize("with_callback", [True, False], ids=["callback", "none"])
+    def test_cobyla_stops_unconverged_at_max_iterations(self, with_callback):
+        calls = []
+        result = ScipyOptimizer(ScipyMethod.COBYLA).optimize(
+            sphere_cost_fn_single,
+            np.array([0.5, -0.5, 0.25]),
+            callback_fn=calls.append if with_callback else None,
+            max_iterations=3,
+        )
+
+        assert result.success is False
+        assert result.message == "Optimisation terminated: reached max_iterations."
+        assert len(calls) == (3 if with_callback else 0)
+
     @pytest.mark.parametrize(
         "run",
         [_plainly, _nested_in_another, _after_a_failed_run],

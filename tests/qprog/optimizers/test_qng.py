@@ -21,7 +21,7 @@ from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import CircuitPreprocessor
 from divi.pipeline._result_keys_operations import average_by_param_set
 from divi.pipeline.abc import ContractViolation
-from divi.qprog import VariationalQuantumAlgorithm
+from divi.qprog import StopReason, VariationalQuantumAlgorithm
 from divi.qprog.algorithms import (
     PCE,
     QAOA,
@@ -62,6 +62,7 @@ from divi.qprog.problems import (
 from tests._helpers import exact_match
 from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog.optimizers._helpers import (
+    NO_FINITE_COST,
     ZERO_ITERATIONS,
     bowl_jac,
     bowl_metric,
@@ -188,14 +189,14 @@ def test_optimize_reports_iteration_progress_and_termination():
     )
 
     assert [r.nit for r in records] == [1, 2, 3]
-    assert all(r.success is True for r in records)
+    assert all("success" not in r for r in records)
     assert [r.message for r in records] == ["Optimisation in progress."] * 3
     np.testing.assert_allclose(
         np.vstack([r.x for r in records]),
         [[1.0, -2.0], [0.8, -1.6], [0.64, -1.28]],
     )
     assert result.nit == 3
-    assert result.success is True
+    assert result.success is False
     assert result.message == "Optimisation terminated: reached max_iterations."
 
 
@@ -335,7 +336,27 @@ def test_optimize_converges_on_quadratic():
 
     np.testing.assert_allclose(result.x.squeeze(), [0.0, 0.0], atol=1e-8)
     assert result.fun[0] == pytest.approx(0.0, abs=1e-12)
-    assert result.success
+
+
+def test_an_indefinite_metric_stops_the_run_at_its_best_iterate():
+    """Without damping, a metric that is not positive-definite fails the solve;
+    the run ends there instead of raising."""
+    with pytest.warns(UserWarning, match="QNGOptimizer stopped at iteration 1"):
+        result = QNGOptimizer(regularization=0.0, scale_regularization=False).optimize(
+            cost_fn=lambda x: float(x @ x),
+            initial_params=np.array([1.0, -2.0]),
+            max_iterations=5,
+            jac=lambda x: 2 * x,
+            metric_fn=lambda _x: -np.eye(2),
+        )
+
+    assert result.success is False
+    assert result.stop_reason is StopReason.NON_FINITE
+    assert result.nit == 1
+    np.testing.assert_array_equal(result.x, [1.0, -2.0])
+    assert result.message.startswith(
+        "Optimisation stopped: Regularised natural-gradient solve failed"
+    )
 
 
 @pytest.mark.parametrize(
@@ -397,9 +418,8 @@ def test_qng_run_without_a_finite_cost_reports_failure():
 
     np.testing.assert_array_equal(result.x, initial)
     assert not result.success
-    assert result.message == (
-        "Optimisation failed: no finite cost value was observed in 2 iterations."
-    )
+    assert result.stop_reason is StopReason.NON_FINITE
+    assert result.message == NO_FINITE_COST.format(nit=2)
 
 
 # --------------------------------------------------------------------------- #

@@ -13,11 +13,12 @@ __all__ = ["EarlyStopping", "StopReason"]
 
 
 class StopReason(str, Enum):
-    """Why an optimisation stopped early, or why a growing ansatz stopped.
+    """Why training ended early or failed, or why a growing ansatz stopped.
 
-    The first three members come from :class:`EarlyStopping`. ``CONVERGED``,
-    ``RESOLUTION_LIMITED``, ``CYCLE`` and ``MAX_STEPS`` end the growth of
-    :class:`~divi.qprog.algorithms.AdaptVQE`, which can also stop on an
+    The first three members come from :class:`EarlyStopping`.
+    ``SHOT_BUDGET_EXHAUSTED`` and ``NON_FINITE`` come from the optimizer.
+    ``CONVERGED``, ``RESOLUTION_LIMITED``, ``CYCLE`` and ``MAX_STEPS`` end the
+    growth of :class:`~divi.qprog.algorithms.AdaptVQE`, which can also stop on an
     :class:`EarlyStopping` reason across its steps.
 
     Inherits from ``str`` so that values serialise naturally to JSON
@@ -33,6 +34,12 @@ class StopReason(str, Enum):
     COST_VARIANCE_SETTLED = "cost_variance_settled"
     """Variance of recent cost values dropped below ``variance_threshold``."""
 
+    SHOT_BUDGET_EXHAUSTED = "shot_budget_exhausted"
+    """The optimizer spent its shot budget, e.g. ROSALIN's ``total_shots``."""
+
+    NON_FINITE = "non_finite"
+    """The optimizer saw no finite cost, or could not take a finite step."""
+
     CONVERGED = "converged"
     """A growing ansatz found no candidate gradient that reaches its threshold."""
 
@@ -44,6 +51,13 @@ class StopReason(str, Enum):
 
     MAX_STEPS = "max_steps"
     """The growth used up ``max_steps``."""
+
+
+#: Reasons that mean a convergence test passed, so the run counts as a success.
+#: A stalled or settled loss is not one: it also stops on plateaus and noise.
+CONVERGENCE_REASONS = frozenset(
+    {StopReason.GRADIENT_BELOW_THRESHOLD, StopReason.CONVERGED}
+)
 
 
 class EarlyStopping:

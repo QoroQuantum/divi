@@ -13,6 +13,7 @@ import numpy.typing as npt
 from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer
 from scipy.optimize import OptimizeResult
 
+from divi.qprog._early_stopping import StopReason
 from divi.qprog.checkpointing.names import OPTIMIZER_STATE_FILE
 from divi.qprog.checkpointing.read import load_checkpoint_model
 from divi.qprog.checkpointing.write import atomic_write
@@ -32,6 +33,34 @@ def argmin_finite(values: npt.ArrayLike) -> int | None:
     if not finite.any():
         return None
     return int(np.argmin(np.where(finite, arr, np.inf)))
+
+
+def build_unconverged_result(
+    x: Any,
+    fun: npt.ArrayLike | None,
+    nit: int,
+    *,
+    stop_reason: StopReason | None = None,
+    message: str = "Optimisation terminated: reached max_iterations.",
+    **fields: Any,
+) -> OptimizeResult:
+    """The result of a run that ended without a convergence test passing.
+
+    Without a ``stop_reason``, a ``fun`` holding no finite cost, or ``None`` for
+    none recorded, gets :attr:`StopReason.NON_FINITE`.
+    """
+    fun = np.atleast_1d(np.asarray(fun, dtype=np.float64))
+    if stop_reason is None and not np.isfinite(fun).any():
+        stop_reason = StopReason.NON_FINITE
+        message = (
+            f"Optimisation failed: no finite cost value was observed in {nit} "
+            "iterations."
+        )
+    if stop_reason is not None:
+        fields["stop_reason"] = stop_reason
+    return OptimizeResult(
+        x=x, fun=fun, nit=nit, success=False, message=message, **fields
+    )
 
 
 class Optimizer(ABC):
@@ -80,9 +109,9 @@ class Optimizer(ABC):
 
                 - max_iterations (int, optional): Iterations to run in this call.
                   The caller subtracts whatever a previous run already spent, so a
-                  resumed optimisation receives only what is left.
-                  Defaults vary by optimizer (e.g., 5 for population-based optimizers,
-                  None for some scipy methods).
+                  resumed optimisation receives only what is left. Defaults to
+                  10; :class:`~divi.qprog.optimizers.ScipyOptimizer` runs
+                  without a limit.
                 - rng (np.random.Generator, optional): Passed to every optimizer;
                   stochastic optimizers draw from it. Defaults to a new
                   generator if not provided.
@@ -95,7 +124,10 @@ class Optimizer(ABC):
             OptimizeResult whose ``x`` is the single best parameter set as a 1-D
             array of shape ``(n_params,)``. (The per-iteration ``callback_fn``
             receives a 2-D ``x`` of shape ``(n_param_sets, n_params)``; only the
-            final result is 1-D.)
+            final result is 1-D.) ``success`` is ``True`` only when a convergence
+            test passed, and ``stop_reason`` carries a
+            :class:`~divi.qprog.StopReason` when the run ended early or failed.
+            A ``StopIteration`` raised by ``callback_fn`` propagates.
         """
         raise NotImplementedError("This method should be implemented by subclasses.")
 

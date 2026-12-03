@@ -134,7 +134,7 @@ Pass an ``EarlyStopping`` instance to any variational algorithm:
    vqe.run()
    print(f"Stopped at iteration {vqe.current_iteration}")
    print(f"Reason: {vqe.stop_reason}")        # e.g. "patience_exceeded"
-   print(f"Converged: {vqe.optimize_result.success}")  # False for early stop
+   print(f"Converged: {vqe.optimize_result.success}")
 
 :class:`~divi.qprog.EarlyStopping` documents the three criteria (patience, gradient
 norm and cost variance) and their priority order. All three can be enabled
@@ -152,11 +152,22 @@ After the Run
 
 After ``run()`` completes,
 :attr:`~divi.qprog.VariationalQuantumAlgorithm.stop_reason` holds the
-:class:`~divi.qprog.StopReason` that ended the loop, or ``None`` when it ran to
-``max_iterations``. A program that grows its ansatz,
+:class:`~divi.qprog.StopReason` that ended training: an early-stopping
+criterion, an exhausted shot budget (``SHOT_BUDGET_EXHAUSTED``) or no finite
+cost (``NON_FINITE``). It is ``None`` when the optimizer spent its iterations
+with nothing to report. A program that grows its ansatz,
 :class:`~divi.qprog.algorithms.AdaptVQE`, always sets it, to the rule that
-ended the growth. The ``optimize_result`` attribute
-is always populated and its ``message`` field includes the stop reason.
+ended the growth. The ``optimize_result`` attribute is always populated and its
+``message`` field says how the run ended.
+
+``optimize_result.success`` is ``True`` only when a convergence test passed:
+the optimizer's own (such as a SciPy method's tolerances), an early stop on
+``GRADIENT_BELOW_THRESHOLD``, the end of AdaptVQE's growth on ``CONVERGED``, or
+a grid search that evaluated every point. Spending the iterations or the shot
+budget is not convergence, so most fixed-budget runs report ``False``. Neither
+is an early stop on patience or ``COST_VARIANCE_SETTLED``: both only show the
+loss stopped moving, which also happens on a plateau or while early steps are
+still small.
 
 Inspecting Optimizer Results
 ----------------------------
@@ -175,9 +186,11 @@ This exposes optimizer-specific diagnostics such as:
 
 - ``nfev`` – number of cost-function evaluations
 - ``njev`` – number of Jacobian (gradient) evaluations (gradient-based optimizers)
-- ``nit`` – number of iterations completed
-- ``success`` – whether the optimizer converged
+- ``success`` – whether a convergence test passed (see above)
 - ``message`` – convergence or termination message
+
+The program's ``current_iteration`` counts its iterations across every
+``run()``; ``optimize_result`` carries no ``nit``.
 
 .. skip: next
 

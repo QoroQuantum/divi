@@ -13,10 +13,17 @@ import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
 from divi.pipeline import ContractViolation
+from divi.qprog._early_stopping import StopReason
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog.mixins import DataBindingMixin
 
-from ._base import CheckpointableOptimizer, FloatArray, IntArray, OptimizerState
+from ._base import (
+    CheckpointableOptimizer,
+    FloatArray,
+    IntArray,
+    OptimizerState,
+    build_unconverged_result,
+)
 
 
 def _compute_icans_shots_and_gains(
@@ -462,25 +469,22 @@ class RosalinOptimizer(CheckpointableOptimizer):
                         shots_used=shots_used,
                         nit=nit,
                         track_best=False,
-                        success=True,
                         message="Optimisation in progress.",
                     )
                 )
 
-        budget_exhausted = self.total_shots - shots_used < minimum_iteration_cost
-        message = (
-            "Optimisation terminated: total_shots budget exhausted."
-            if budget_exhausted
-            else "Optimisation terminated: reached max_iterations."
-        )
-        return OptimizeResult(
-            x=last_x,
-            fun=np.atleast_1d(last_fun),
-            nit=nit,
-            shots_used=shots_used,
-            success=np.isfinite(last_fun),
-            message=message,
-        )
+        if self.total_shots - shots_used < minimum_iteration_cost and np.isfinite(
+            last_fun
+        ):
+            return build_unconverged_result(
+                last_x,
+                last_fun,
+                nit,
+                stop_reason=StopReason.SHOT_BUDGET_EXHAUSTED,
+                message="Optimisation terminated: total_shots budget exhausted.",
+                shots_used=shots_used,
+            )
+        return build_unconverged_result(last_x, last_fun, nit, shots_used=shots_used)
 
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""

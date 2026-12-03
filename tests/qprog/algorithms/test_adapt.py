@@ -567,6 +567,8 @@ class TestAdaptVQE:
 
         assert len(adapt.step_history) == 1
         assert adapt.stop_reason is StopReason.CONVERGED
+        assert adapt.optimize_result.success is True
+        assert adapt.optimize_result.message == "Growth stopped: converged"
 
     @pytest.mark.e2e
     def test_samples_the_final_state(self, h2, default_test_simulator):
@@ -678,6 +680,8 @@ class TestAdaptVQE:
 
         assert len(adapt.step_history) == 1
         assert adapt.stop_reason is StopReason.MAX_STEPS
+        assert adapt.optimize_result.success is False
+        assert adapt.optimize_result.message == "Growth stopped: max_steps"
 
     @pytest.mark.e2e
     @pytest.mark.parametrize(

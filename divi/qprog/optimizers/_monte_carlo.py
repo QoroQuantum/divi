@@ -10,7 +10,12 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
-from ._base import CheckpointableOptimizer, FloatArray, OptimizerState
+from ._base import (
+    CheckpointableOptimizer,
+    FloatArray,
+    OptimizerState,
+    build_unconverged_result,
+)
 
 
 class MonteCarloState(OptimizerState):
@@ -243,6 +248,7 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
             start_iter = 0
             end_iter = max_iterations
 
+        evaluated_population = population
         for curr_iter in range(start_iter, end_iter):
             # Evaluate the entire population once
             losses = np.atleast_1d(cost_fn(population)).astype(np.float64)
@@ -276,4 +282,9 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
 
         # Return the best result seen across ALL generations, not just the last
         # population, which under shot noise can regress below an earlier best.
-        return OptimizeResult(x=best_params, fun=best_loss, nit=end_iter)
+        # With no finite loss there is no best, so report an evaluated point.
+        return build_unconverged_result(
+            evaluated_population[0] if best_params is None else best_params,
+            best_loss,
+            end_iter,
+        )
