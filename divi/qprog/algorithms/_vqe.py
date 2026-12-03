@@ -179,7 +179,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             ShowEvent(self._progress_key, "🏁 Computing Final Eigenstate 🏁")
         )
 
-        super().sample_solution(self._resolve_sample_params(params), **kwargs)
+        super().sample_solution(params, **kwargs)
 
         best_measurement_probs = next(iter(self._results["best_probs"].values()))
         eigenstate_bitstring = max(

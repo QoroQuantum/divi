@@ -48,7 +48,6 @@ from divi.qprog.optimizers import (
 )
 from divi.qprog.optimizers._monte_carlo import MonteCarloState
 from divi.qprog.problems import MaxCutProblem
-from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 from divi.reporting._events import (
     AdvanceEvent,
@@ -142,119 +141,6 @@ class SampleVQAProgram(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         """Load SampleVQAProgram-specific state."""
         super()._load_subclass_state(state)
         self.checkpointed_value = state.get("checkpointed_value")
-
-
-class _BaseSampler(QuantumProgram):
-    """Minimal non-VQA host."""
-
-    def run(self):
-        return self
-
-
-class _NonVQASampler(SolutionSamplingMixin, _BaseSampler):
-    """A solution sampler that is NOT a VariationalQuantumAlgorithm.
-
-    Guards the host-agnostic contract: the mixin must not reach for any
-    variational-only attribute (``n_layers``, ``_best_params``, ...).
-    """
-
-    def __init__(self, backend, **kwargs):
-        super().__init__(backend=backend, **kwargs)
-        qc = QuantumCircuit(2)
-        qc.h(0)
-        qc.cx(0, 1)
-        self._meta = meta_from_circuit(
-            qc, measured_wires=(0, 1), precision=self._precision
-        )
-
-    @property
-    def meta_circuit_factories(self):
-        return {"cost_circuit": self._meta}
-
-    def _initial_spec(self):
-        return self._meta
-
-
-def test_solution_sampling_mixin_works_on_non_vqa_host(dummy_simulator):
-    """The mixin samples successfully on a plain QuantumProgram host.
-
-    Guards the host-agnostic contract: the mixin must not reach for any
-    variational-only attribute (``n_layers``, ``_best_params``, ...).
-    """
-    host = _NonVQASampler(backend=dummy_simulator)
-
-    # State owned by the mixin's __init__, not inherited from any VQA.
-    assert host._results == {}
-    assert host._decode_solution_fn("0101") == "0101"
-    assert "sample" in [protocol.name for protocol in host._preprocessors()]
-
-    # No trainable parameters: one empty parameter set.
-    host.sample_solution(params=np.empty((1, 0), dtype=np.float64))
-
-    assert host._results["best_probs"]  # populated by the real PROBS sample pipeline
-    top = host.get_top_solutions(n=2)
-    assert top and isinstance(top[0], SolutionEntry)
-
-
-def test_sample_solution_without_params_needs_a_resolver(dummy_simulator):
-    host = _NonVQASampler(backend=dummy_simulator)
-
-    with pytest.raises(TypeError, match="does not define _resolve_sample_params"):
-        host.sample_solution()
-
-
-def test_sample_solution_samples_what_the_resolver_returns(dummy_simulator, mocker):
-    host = _NonVQASampler(backend=dummy_simulator)
-    host._resolve_sample_params = mocker.Mock(return_value=np.array([0.25, 0.5]))
-    evaluate = mocker.patch.object(host, "evaluate", return_value={0: {"00": 1.0}})
-
-    host.sample_solution()
-
-    host._resolve_sample_params.assert_called_once_with(None)
-    np.testing.assert_array_equal(evaluate.call_args.args[0], [[0.25, 0.5]])
-    assert host._results["best_probs"] == {0: {"00": 1.0}}
-
-
-def test_solution_sampling_mixin_routes_sampling_to_configured_backend(
-    dummy_simulator, make_dummy_simulator, mocker
-):
-    """A configured sampling backend handles PROBS instead of the host backend."""
-    sampling_backend = make_dummy_simulator(100, seed=7)
-    primary_submit = mocker.spy(dummy_simulator, "submit_circuits")
-    sampling_submit = mocker.spy(sampling_backend, "submit_circuits")
-    host = _NonVQASampler(
-        backend=dummy_simulator,
-        sampling_backend=sampling_backend,
-    )
-
-    assert host.sampling_backend is sampling_backend
-    host.sample_solution(params=np.empty((1, 0), dtype=np.float64))
-
-    primary_submit.assert_not_called()
-    sampling_submit.assert_called_once()
-
-
-def test_sample_solution_backend_override_wins_over_configured_backend(
-    dummy_simulator, make_dummy_simulator, mocker
-):
-    """A one-call override wins without replacing the configured backend."""
-    sampling_backend = make_dummy_simulator(100, seed=7)
-    override_backend = make_dummy_simulator(100, seed=11)
-    configured_submit = mocker.spy(sampling_backend, "submit_circuits")
-    override_submit = mocker.spy(override_backend, "submit_circuits")
-    host = _NonVQASampler(
-        backend=dummy_simulator,
-        sampling_backend=sampling_backend,
-    )
-
-    host.sample_solution(
-        params=np.empty((1, 0), dtype=np.float64),
-        backend=override_backend,
-    )
-
-    configured_submit.assert_not_called()
-    override_submit.assert_called_once()
-    assert host.sampling_backend is sampling_backend
 
 
 class BaseVariationalQuantumAlgorithmTest:

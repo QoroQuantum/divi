@@ -1333,12 +1333,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     def _resolve_sample_params(
         self, params: npt.NDArray[np.float64] | None
     ) -> npt.NDArray[np.float64]:
-        """Resolve and validate the parameters a final measurement runs at.
-
-        Supplies the variational parameter-model knowledge that
-        :class:`~divi.qprog._solution_sampling_mixin.SolutionSamplingMixin` is
-        agnostic to: ``None`` falls back to ``_best_params`` (raising if
-        optimisation has not run), and explicit params are validated against
+        """Resolve and validate the parameters a final measurement runs at:
+        ``None`` falls back to ``_best_params`` (raising if optimisation has not
+        run), and explicit params are validated against
         ``n_layers * n_params_per_layer``.
         """
         if params is None:

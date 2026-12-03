@@ -2,30 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mixin adding the discrete-solution-sampling capability to a quantum program.
+"""Mixin adding the discrete-solution-sampling capability to a variational program.
 
-Sampling a solution — running a circuit, measuring it as a probability
-distribution over bitstrings, then ranking/decoding those bitstrings — is not
-tied to the variational parameter model. This mixin owns that capability's own
-state (the measured ``"best_probs"`` result and the ``_decode_solution_fn``
-decode hook) and leans only on the shared :meth:`~divi.qprog.QuantumProgram.evaluate`
-entry point, to which it hands a :func:`~divi.pipeline.sample_preprocessor`.
-
-The host program must provide two things:
-
-* a ``_initial_spec`` method returning the cost
-  :class:`~divi.circuits.MetaCircuit` (the program's seed circuit);
-* a ``_resolve_sample_params`` method that maps caller-supplied parameters
-  (including ``None``) to the numeric array fed to
-  :meth:`~divi.qprog.QuantumProgram.evaluate`. The base
-  :meth:`SolutionSamplingMixin.sample_solution` calls it for the ``None``
-  fallback; a host without it must pass explicit ``params``.
-
-That hook is where any model-specific parameter handling lives — e.g.
-:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
-implements it with a shape check against ``n_layers * n_params_per_layer`` and a
-fallback to the trained ``_best_params``. VQE/QAOA/PCE additionally call it in
-their ``sample_solution`` overrides to validate explicit params before decoding.
+The mixin owns that capability's state (the measured ``"best_probs"`` result and
+the ``_decode_solution_fn`` decode hook) and samples through
+:meth:`~divi.qprog.QuantumProgram.evaluate` with a
+:func:`~divi.pipeline.sample_preprocessor`. Its host is a
+:class:`~divi.qprog.VariationalQuantumAlgorithm`, whose
+``_resolve_sample_params`` maps ``params`` (``None`` for the trained best) to the
+parameters sampled.
 """
 
 from collections.abc import Callable, Mapping
@@ -42,9 +27,7 @@ from divi.qprog.checkpointing.write import write_program_completion
 from divi.reporting._session import run_in_scope
 
 if TYPE_CHECKING:
-    # Type-check the mixin as if mixed into its host, so ``super()`` calls and the
-    # inherited seams it relies on resolve. At runtime the base is ``object`` — it
-    # is a genuine mixin. The host today is always a VariationalQuantumAlgorithm.
+    # Type-checked as mixed into its host; at runtime the base is ``object``.
     from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 
     _SamplingMixinBase = VariationalQuantumAlgorithm
@@ -72,18 +55,17 @@ class SolutionEntry(NamedTuple):
 
 
 class SolutionSamplingMixin(_SamplingMixinBase):
-    """Adds the discrete-solution-sampling capability to a quantum program.
+    """Adds the discrete-solution-sampling capability to a variational program.
 
-    Mix in before the host program (e.g. VQE/QAOA/PCE) for programs that extract a
-    bitstring solution. It registers the ``"sample"`` pipeline and exposes the
+    Mix in before a :class:`~divi.qprog.VariationalQuantumAlgorithm` host (e.g.
+    VQE/QAOA/PCE) for programs that extract a bitstring solution. It registers the ``"sample"`` pipeline and exposes the
     solution API (:meth:`sample_solution`, :meth:`get_top_solutions`,
     :attr:`best_probs`). Programs without it (e.g. data-bound QNN/CustomVQA) simply
     do not have these members — calling them raises ``AttributeError`` rather than
     silently returning nothing.
 
     The mixin owns its ``"best_probs"`` result and decode hook
-    (``_decode_solution_fn``); the host supplies ``_initial_spec`` and
-    ``_resolve_sample_params`` (see the module docstring for the full contract).
+    (``_decode_solution_fn``).
     """
 
     _SAMPLE_HINT = (
@@ -430,16 +412,18 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         ``_total_circuit_count`` and ``_total_run_time``.
 
         Args:
-            params: Parameter set to evaluate. Must be a numeric array; pass
-                ``None`` only when the host has an override that resolves the
-                fallback (e.g. :class:`~divi.qprog.VariationalQuantumAlgorithm`
-                falls back to ``_best_params``).
+            params: Parameter set to evaluate. ``None`` samples the best
+                parameters ``run()`` found.
             backend: One-call sampling backend override. ``None`` uses the
                 configured sampling backend, falling back to the host backend.
             **kwargs: Subclass-specific keyword arguments.
 
         Returns:
             The program itself, for method chaining.
+
+        Raises:
+            ValueError: If ``params`` does not hold ``n_params`` values per set.
+            RuntimeError: If ``params`` is ``None`` before ``run()``.
 
         Note:
             Subclasses override this method to add their algorithm-specific
@@ -448,21 +432,7 @@ class SolutionSamplingMixin(_SamplingMixinBase):
             ``self._results["best_probs"]`` to extract algorithm-specific
             solution state.
         """
-        if params is None:
-            # Defer the fallback to the host's resolution hook (VQA maps None to
-            # the trained _best_params). A host with no resolver and no explicit
-            # params is a contract violation — fail loud rather than sampling at
-            # ``np.asarray(None)`` == NaN.
-            resolver = getattr(self, "_resolve_sample_params", None)
-            if resolver is None:
-                raise TypeError(
-                    "sample_solution() received params=None on a host that does "
-                    "not define _resolve_sample_params. Pass explicit params or "
-                    "mix in a host (e.g. VariationalQuantumAlgorithm) that resolves "
-                    "the trained-parameter fallback."
-                )
-            params = resolver(None)
-        params_arr = np.asarray(params, dtype=np.float64)
+        params_arr = self._resolve_sample_params(params)
         selected_backend = backend if backend is not None else self._sampling_backend
         self._run_solution_measurement_for(
             np.atleast_2d(params_arr), backend=selected_backend

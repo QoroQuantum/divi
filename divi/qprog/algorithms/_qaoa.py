@@ -408,7 +408,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             ShowEvent(self._progress_key, "🏁 Computing Final Solution 🏁")
         )
 
-        super().sample_solution(self._resolve_sample_params(params), **kwargs)
+        super().sample_solution(params, **kwargs)
 
         best_probs = next(iter(self._results["best_probs"].values()))
         best_bitstring = max(best_probs, key=best_probs.__getitem__)

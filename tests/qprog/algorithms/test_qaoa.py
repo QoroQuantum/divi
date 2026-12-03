@@ -1005,14 +1005,47 @@ class TestCharacterize:
 class TestSampleSolution:
     """Tests for ``sample_solution(params)`` — sampling without training."""
 
-    def _make_qaoa(self, backend, optimizer, n_layers=1):
+    def _make_qaoa(self, backend, optimizer, n_layers=1, **kwargs):
         return QAOA(
             BinaryOptimizationProblem(QUBO_MATRIX),
             n_layers=n_layers,
             backend=backend,
             max_iterations=1,
             optimizer=optimizer,
+            **kwargs,
         )
+
+    def test_a_configured_sampling_backend_runs_the_sampling(
+        self, mocker, default_test_simulator, default_optimizer, make_maestro_simulator
+    ):
+        sampling_backend = make_maestro_simulator()
+        primary_submit = mocker.spy(default_test_simulator, "submit_circuits")
+        sampling_submit = mocker.spy(sampling_backend, "submit_circuits")
+        qaoa = self._make_qaoa(
+            default_test_simulator, default_optimizer, sampling_backend=sampling_backend
+        )
+
+        qaoa.sample_solution(np.array([0.1, 0.2]))
+
+        primary_submit.assert_not_called()
+        sampling_submit.assert_called_once()
+
+    def test_a_backend_override_wins_over_the_configured_sampling_backend(
+        self, mocker, default_test_simulator, default_optimizer, make_maestro_simulator
+    ):
+        sampling_backend = make_maestro_simulator()
+        override_backend = make_maestro_simulator()
+        configured_submit = mocker.spy(sampling_backend, "submit_circuits")
+        override_submit = mocker.spy(override_backend, "submit_circuits")
+        qaoa = self._make_qaoa(
+            default_test_simulator, default_optimizer, sampling_backend=sampling_backend
+        )
+
+        qaoa.sample_solution(np.array([0.1, 0.2]), backend=override_backend)
+
+        configured_submit.assert_not_called()
+        override_submit.assert_called_once()
+        assert qaoa.sampling_backend is sampling_backend
 
     def test_populates_solution_and_bitstring(
         self, default_test_simulator, default_optimizer

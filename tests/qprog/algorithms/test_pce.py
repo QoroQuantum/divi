@@ -1682,6 +1682,30 @@ def test_cvar_cost_scores_the_assignment_the_solution_reports(
     assert cost == pytest.approx(float(x @ qubo @ x))
 
 
+def test_sample_solution_rejects_params_of_the_wrong_width(
+    dummy_simulator, default_optimizer, mocker
+):
+    pce = PCE(
+        problem=BinaryOptimizationProblem(np.eye(6)),
+        ansatz=GenericLayerAnsatz([RYGate]),
+        n_layers=1,
+        optimizer=default_optimizer,
+        backend=dummy_simulator,
+    )
+    submit = mocker.spy(dummy_simulator, "submit_circuits")
+
+    with pytest.raises(
+        ValueError,
+        match=exact_match(
+            f"params last-axis size ({pce.n_params + 1}) does not match "
+            f"n_layers * n_params_per_layer ({pce.n_params})."
+        ),
+    ):
+        pce.sample_solution(np.zeros(pce.n_params + 1))
+
+    submit.assert_not_called()
+
+
 def test_multi_basis_cost_on_a_sampling_backend_matches_the_exact_cost(
     make_maestro_simulator, default_optimizer
 ):
