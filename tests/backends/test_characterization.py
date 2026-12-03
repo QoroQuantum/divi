@@ -116,6 +116,7 @@ REPORT = {
         "curve": _CURVE,
         "recommended_layers": 3,
         "recommended_layers_for_sampling": 3,
+        "uniform_p_ground": 0.25,
         "recommended_reason": "the deeper layer counts computed gain little over it",
         "at_requested": _CURVE[1],
     },
@@ -658,6 +659,7 @@ class TestCharacterizationResult:
         assert result.penalty == {}
         assert result.recommended_layers is None
         assert result.recommended_layers_for_sampling is None
+        assert result.uniform_p_ground is None
         assert result.gap_closed is None
         assert result.recommended_lambda is None
         assert result.fixed_values == {}
@@ -667,6 +669,7 @@ class TestCharacterizationResult:
 
         assert result.recommended_layers == 3
         assert result.recommended_layers_for_sampling == 3
+        assert result.uniform_p_ground == 0.25
         assert result.gap_closed == 0.88
         assert result.recommended_lambda == 1.519
         assert result.fixed_values == {0: 0}
@@ -757,6 +760,7 @@ class TestCharacterizationResult:
             "3 ★ ◆ │ 94.0% │ 0.94 │ 4 │ exact statevector simulation",
             f"★ recommended: {REPORT['qaoa']['recommended_reason']}",
             "◆ recommended to take the best of sampled bitstrings",
+            "P(optimum) of a uniform pick over reachable assignments: 0.25",
             "γ = [0.3000, 0.5000]",
             "optimised at this layer count",
             limit,

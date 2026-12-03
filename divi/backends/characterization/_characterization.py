@@ -437,6 +437,15 @@ class CharacterizationResult:
         return self.qaoa.get("recommended_layers_for_sampling")
 
     @property
+    def uniform_p_ground(self) -> float | None:
+        """Probability that a uniform pick over the assignments the circuit reaches is optimal.
+
+        The baseline for each layer count's ``p_ground``. ``None`` without
+        the full statevector, or when the report predates the field.
+        """
+        return self.qaoa.get("uniform_p_ground")
+
+    @property
     def gap_closed(self) -> float | None:
         """Share of the gap from random guessing to the optimum that QAOA closes at the requested layers.
 
@@ -591,6 +600,11 @@ class CharacterizationResult:
                 parts.append(f"★ recommended: {escape(reason)}")
             if sampling is not None and any(e.get("layers") == sampling for e in curve):
                 parts.append("◆ recommended to take the best of sampled bitstrings")
+            if (uniform := self.uniform_p_ground) is not None:
+                parts.append(
+                    "P(optimum) of a uniform pick over reachable assignments: "
+                    + _number(uniform, ".3g")
+                )
             if any(e.get("optimized") is False for e in curve):
                 parts.append(
                     "† grown from shallower optima, not optimised at this layer count"

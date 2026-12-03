@@ -77,6 +77,9 @@ Shortcuts read individual values:
      - The layer count to run when taking the best of QAOA's sampled
        bitstrings: ``recommended_layers`` unless another layer count draws an
        optimal assignment markedly more often.
+   * - ``uniform_p_ground``
+     - The probability that a uniform pick over the assignments the circuit
+       reaches is optimal: the baseline for each layer count's ``p_ground``.
    * - ``gap_closed``
      - Share of the gap from random guessing to the optimum that QAOA's mean
        energy closes at the requested layers: 0 is no better than guessing,
