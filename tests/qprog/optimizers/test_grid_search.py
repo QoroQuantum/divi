@@ -161,20 +161,18 @@ class TestGridSearchOptimizer:
         assert result.message == "No grid point produced a finite loss."
         assert len(callbacks) == 1
         np.testing.assert_array_equal(callbacks[0].fun, losses)
-        assert grid._best_params is None
-        assert grid._best_loss is None
+        assert grid._state.best_params is None
+        assert grid._state.best_loss is None
 
     # -- State management --
 
     def test_reset_clears_state(self):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=5)
         grid.optimize(sphere_cost_fn_population, np.zeros((5, 1)))
-        assert grid._best_params is not None
+        assert grid._state is not None
 
         grid.reset()
-        assert grid._best_params is None
-        assert grid._best_loss is None
-        assert grid._all_losses is None
+        assert grid._state is None
 
     def test_get_config_rebuilds_the_grid(self):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=10)
@@ -193,9 +191,10 @@ class TestGridSearchOptimizer:
         loaded = GridSearchOptimizer.load_state(tmp_path)
 
         assert loaded.n_param_sets == 20
-        np.testing.assert_array_almost_equal(loaded._best_params, grid._best_params)
-        assert loaded._best_loss == pytest.approx(grid._best_loss)
-        np.testing.assert_array_equal(loaded._all_losses, grid._all_losses)
+        assert (
+            loaded._export_state().model_dump_json()
+            == grid._export_state().model_dump_json()
+        )
 
     def test_checkpoint_after_a_failed_sweep_reloads(self, tmp_path):
         grid = GridSearchOptimizer(param_grid=[[0.0], [1.0]])
@@ -204,17 +203,21 @@ class TestGridSearchOptimizer:
         grid.save_state(tmp_path)
         loaded = GridSearchOptimizer.load_state(tmp_path)
 
-        np.testing.assert_array_equal(loaded._all_losses, [np.nan, np.inf])
-        assert loaded._best_params is None
-        assert loaded._best_loss is None
+        np.testing.assert_array_equal(loaded._state.all_losses, [np.nan, np.inf])
+        assert loaded._state.best_params is None
+        assert loaded._state.best_loss is None
 
-    def test_save_before_optimize_stores_none(self, tmp_path):
+    def test_save_before_optimize_raises(self, tmp_path):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=5)
-        grid.save_state(tmp_path)
-        loaded = GridSearchOptimizer.load_state(tmp_path)
-        assert loaded._best_params is None
-        assert loaded._best_loss is None
-        assert loaded._all_losses is None
+
+        with pytest.raises(
+            RuntimeError,
+            match=exact_match(
+                "Cannot save checkpoint: GridSearchOptimizer has not completed "
+                "an iteration."
+            ),
+        ):
+            grid.save_state(tmp_path)
 
     def test_load_state_rejects_a_corrupted_checkpoint(self, tmp_path):
         verify_load_state_rejects_corrupted_state(
@@ -226,6 +229,7 @@ class TestGridSearchOptimizer:
 
     def test_save_state_creates_missing_directories(self, tmp_path):
         grid = GridSearchOptimizer(param_ranges=[(0, 1)], grid_points=3)
+        grid.optimize(sphere_cost_fn_population)
         grid.save_state(tmp_path / "nested" / "checkpoint")
         assert (tmp_path / "nested" / "checkpoint" / OPTIMIZER_STATE_FILE).exists()
 
@@ -256,4 +260,4 @@ class TestGridSearchOptimizer:
         copied = optimizer.copy()
         assert isinstance(copied, GridSearchOptimizer)
         assert copied.n_param_sets == 25
-        assert copied._best_params is None  # fresh state
+        assert copied._state is None

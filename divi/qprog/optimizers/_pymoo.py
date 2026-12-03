@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from enum import Enum
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, cast
 from warnings import warn
 
 import cma
@@ -356,11 +356,3 @@ class PymooOptimizer(CheckpointableOptimizer):
         to be reused for fresh optimisation runs.
         """
         self._curr_algorithm_obj = None
-
-    def copy(self) -> Self:
-        """Fresh copy, rebuilt from configuration (drops the pymoo algorithm state)."""
-        return type(self)(
-            method=self.method,
-            population_size=self.population_size,
-            **self.algorithm_kwargs,
-        )

@@ -4,7 +4,7 @@
 
 from collections.abc import Callable
 from numbers import Integral
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -14,7 +14,7 @@ from ._base import CheckpointableOptimizer, FloatArray, OptimizerState
 
 
 class MonteCarloState(OptimizerState):
-    """Monte Carlo optimizer state as saved in a checkpoint."""
+    """Monte Carlo run state, kept between runs and saved in checkpoints."""
 
     curr_iteration: int
     #: ``(population_size, n_params)``: the next population to evaluate.
@@ -42,6 +42,7 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
     """
 
     _state_model = MonteCarloState
+    _state: MonteCarloState | None = None
 
     def __init__(
         self,
@@ -89,20 +90,6 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
         self._population_size = population_size
         self._n_best_sets = n_best_sets
         self._keep_best_params = keep_best_params
-
-        # Optimisation state (updated during optimize(), used for checkpointing)
-        self._curr_population: npt.NDArray[np.float64] | None = None
-        self._curr_evaluated_population: npt.NDArray[np.float64] | None = None
-        self._curr_losses: npt.NDArray[np.float64] | None = None
-        self._curr_iteration: int | None = None
-        self._curr_rng_state: dict | None = None
-        self._curr_best_params: npt.NDArray[np.float64] | None = None
-        self._curr_best_loss: float | None = None
-
-    @property
-    def has_resume_state(self) -> bool:
-        """Whether a population from an earlier run is waiting to be evaluated."""
-        return self._curr_population is not None and self._curr_iteration is not None
 
     @property
     def population_size(self) -> int:
@@ -194,20 +181,22 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
         else:
             return new_params
 
+    @staticmethod
     def _update_best_ever(
-        self,
         losses: npt.NDArray[np.float64],
         population: npt.NDArray[np.float64],
-    ) -> None:
-        """Track the best finite loss (and its params) seen across all generations."""
+        best_params: npt.NDArray[np.float64] | None,
+        best_loss: float | None,
+    ) -> tuple[npt.NDArray[np.float64] | None, float | None]:
+        """The best finite loss (and its params) across all generations so far."""
         safe = np.where(np.isfinite(losses), losses, np.inf)
         idx = int(np.argmin(safe))
         if not np.isfinite(safe[idx]):
-            return
+            return best_params, best_loss
         loss = float(losses[idx])
-        if self._curr_best_loss is None or loss < self._curr_best_loss:
-            self._curr_best_loss = loss
-            self._curr_best_params = population[idx].copy()
+        if best_loss is None or loss < best_loss:
+            return population[idx].copy(), loss
+        return best_params, best_loss
 
     def optimize(
         self,
@@ -237,119 +226,62 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
         max_iterations = kwargs.pop("max_iterations", 5)
 
         # Resume from checkpoint or initialise fresh
-        if self._curr_population is not None and self._curr_iteration is not None:
-            start_iter = self._curr_iteration + 1
-            rng.bit_generator.state = self._curr_rng_state
+        if self._state is not None:
+            start_iter = self._state.curr_iteration + 1
+            rng.bit_generator.state = self._state.rng_state
+            population = self._state.population
+            best_params, best_loss = self._state.best_params, self._state.best_loss
             end_iter = start_iter + max_iterations
         else:
             if initial_params is None:
                 raise ValueError(
                     "initial_params is required for a fresh MonteCarloOptimizer run."
                 )
-            self._curr_population = np.copy(initial_params)
+            population = np.copy(initial_params)
+            best_params, best_loss = None, None
             start_iter = 0
             end_iter = max_iterations
 
         for curr_iter in range(start_iter, end_iter):
             # Evaluate the entire population once
-            self._curr_losses = np.atleast_1d(cost_fn(self._curr_population)).astype(
-                np.float64
+            losses = np.atleast_1d(cost_fn(population)).astype(np.float64)
+            evaluated_population = np.copy(population)
+            best_params, best_loss = self._update_best_ever(
+                losses, evaluated_population, best_params, best_loss
             )
-            self._curr_evaluated_population = np.copy(self._curr_population)
-            self._update_best_ever(self._curr_losses, self._curr_evaluated_population)
 
             # Non-finite losses sort as worst so a NaN candidate is never selected.
-            safe_losses = np.where(
-                np.isfinite(self._curr_losses), self._curr_losses, np.inf
-            )
+            safe_losses = np.where(np.isfinite(losses), losses, np.inf)
             # Best first, so the remainder samples go to the best sets.
             best_indices = np.argsort(safe_losses, kind="stable")[: self.n_best_sets]
 
             # Generate the next generation of parameters (uses RNG, so capture state after)
-            self._curr_population = self._compute_new_parameters(
-                self._curr_evaluated_population, curr_iter, best_indices, rng
+            population = self._compute_new_parameters(
+                evaluated_population, curr_iter, best_indices, rng
             )
-            self._curr_iteration = curr_iter
-            self._curr_rng_state = rng.bit_generator.state
+            self._state = MonteCarloState.model_construct(
+                config=self.get_config(),
+                curr_iteration=curr_iter,
+                population=population,
+                evaluated_population=evaluated_population,
+                losses=losses,
+                rng_state=rng.bit_generator.state,
+                best_params=best_params,
+                best_loss=best_loss,
+            )
 
             if callback_fn:
-                callback_fn(
-                    OptimizeResult(
-                        x=self._curr_evaluated_population, fun=self._curr_losses
-                    )
-                )
+                callback_fn(OptimizeResult(x=evaluated_population, fun=losses))
 
-        # Note: 'losses' here are from the last successfully evaluated population
-        # (either from the loop above, or from checkpoint state if loop didn't run)
-        if self._curr_losses is None or self._curr_evaluated_population is None:
+        if self._state is None:
             raise RuntimeError(
                 "MonteCarloOptimizer.optimize produced no evaluated population; "
                 "nothing to return."
             )
         # Return the best result seen across ALL generations, not just the last
         # population, which under shot noise can regress below an earlier best.
-        # nit should be the total number of iterations completed
-        total_iterations_completed = (
-            self._curr_iteration + 1 if self._curr_iteration is not None else 0
-        )
         return OptimizeResult(
-            x=self._curr_best_params,
-            fun=self._curr_best_loss,
-            nit=total_iterations_completed,
-        )
-
-    def _export_state(self) -> MonteCarloState:
-        """The next population, the last evaluated one, the RNG state and the
-        best set seen."""
-        if (
-            self._curr_population is None
-            or self._curr_evaluated_population is None
-            or self._curr_losses is None
-            or self._curr_iteration is None
-            or self._curr_rng_state is None
-        ):
-            raise RuntimeError(
-                "Cannot save checkpoint: optimisation has not been run. "
-                "At least one iteration must complete before saving optimizer state."
-            )
-        return MonteCarloState(
-            config=self.get_config(),
-            curr_iteration=self._curr_iteration,
-            population=self._curr_population,
-            evaluated_population=self._curr_evaluated_population,
-            losses=self._curr_losses,
-            rng_state=self._curr_rng_state,
-            best_params=self._curr_best_params,
-            best_loss=self._curr_best_loss,
-        )
-
-    def _import_state(self, state: MonteCarloState) -> None:
-        self._curr_population = state.population
-        self._curr_evaluated_population = state.evaluated_population
-        self._curr_losses = state.losses
-        self._curr_iteration = state.curr_iteration
-        self._curr_rng_state = state.rng_state
-        self._curr_best_params = state.best_params
-        self._curr_best_loss = state.best_loss
-
-    def reset(self) -> None:
-        """Reset the optimizer's internal state.
-
-        Clears all current optimisation state (population, losses, iteration, RNG state),
-        allowing the optimizer to be reused for fresh optimisation runs.
-        """
-        self._curr_population = None
-        self._curr_evaluated_population = None
-        self._curr_losses = None
-        self._curr_iteration = None
-        self._curr_rng_state = None
-        self._curr_best_params = None
-        self._curr_best_loss = None
-
-    def copy(self) -> Self:
-        """Fresh copy, rebuilt from configuration (drops population/RNG state)."""
-        return type(self)(
-            population_size=self._population_size,
-            n_best_sets=self._n_best_sets,
-            keep_best_params=self._keep_best_params,
+            x=self._state.best_params,
+            fun=self._state.best_loss,
+            nit=self._state.curr_iteration + 1,
         )

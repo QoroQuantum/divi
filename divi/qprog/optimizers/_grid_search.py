@@ -4,7 +4,7 @@
 
 import warnings
 from collections.abc import Callable
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -14,7 +14,7 @@ from ._base import CheckpointableOptimizer, FloatArray, OptimizerState, argmin_f
 
 
 class GridSearchState(OptimizerState):
-    """Grid search optimizer state as saved in a checkpoint."""
+    """Grid search results, kept after a run and saved in checkpoints."""
 
     all_losses: FloatArray | None
     best_params: FloatArray | None
@@ -33,6 +33,7 @@ class GridSearchOptimizer(CheckpointableOptimizer):
     """
 
     _state_model = GridSearchState
+    _state: GridSearchState | None = None
 
     def __init__(
         self,
@@ -75,14 +76,15 @@ class GridSearchOptimizer(CheckpointableOptimizer):
         else:
             raise ValueError("Provide either param_grid or param_ranges.")
 
-        self._best_params: npt.NDArray[np.float64] | None = None
-        self._best_loss: float | None = None
-        self._all_losses: npt.NDArray[np.float64] | None = None
-
     @property
     def n_param_sets(self) -> int:
         """Number of parameter sets (grid size)."""
         return len(self._param_grid)
+
+    @property
+    def has_resume_state(self) -> bool:
+        """Always ``False``: every run evaluates the whole grid again."""
+        return False
 
     def optimize(
         self,
@@ -119,12 +121,11 @@ class GridSearchOptimizer(CheckpointableOptimizer):
             )
         kwargs.pop("rng", None)
 
-        self._all_losses = np.atleast_1d(cost_fn(self._param_grid)).astype(np.float64)
+        all_losses = np.atleast_1d(cost_fn(self._param_grid)).astype(np.float64)
 
-        best_idx = argmin_finite(self._all_losses)
+        best_idx = argmin_finite(all_losses)
         if best_idx is None:
-            self._best_params = None
-            self._best_loss = None
+            best_params, best_loss = None, None
             result = OptimizeResult(
                 x=self._param_grid[0].copy(),
                 fun=np.inf,
@@ -133,39 +134,21 @@ class GridSearchOptimizer(CheckpointableOptimizer):
                 message="No grid point produced a finite loss.",
             )
         else:
-            self._best_params = self._param_grid[best_idx].copy()
-            self._best_loss = float(self._all_losses[best_idx])
-            result = OptimizeResult(x=self._best_params, fun=self._best_loss, nit=1)
+            best_params = self._param_grid[best_idx].copy()
+            best_loss = float(all_losses[best_idx])
+            result = OptimizeResult(x=best_params, fun=best_loss, nit=1)
+        self._state = GridSearchState.model_construct(
+            config=self.get_config(),
+            all_losses=all_losses,
+            best_params=best_params,
+            best_loss=best_loss,
+        )
 
         if callback_fn:
-            callback_fn(OptimizeResult(x=self._param_grid, fun=self._all_losses))
+            callback_fn(OptimizeResult(x=self._param_grid, fun=all_losses))
 
         return result
 
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""
         return {"param_grid": self._param_grid.tolist()}
-
-    def _export_state(self) -> GridSearchState:
-        """The evaluated losses and the best grid point, if any."""
-        return GridSearchState(
-            config=self.get_config(),
-            all_losses=self._all_losses,
-            best_params=self._best_params,
-            best_loss=self._best_loss,
-        )
-
-    def _import_state(self, state: GridSearchState) -> None:
-        self._all_losses = state.all_losses
-        self._best_params = state.best_params
-        self._best_loss = state.best_loss
-
-    def reset(self) -> None:
-        """Reset optimizer state."""
-        self._best_params = None
-        self._best_loss = None
-        self._all_losses = None
-
-    def copy(self) -> Self:
-        """Fresh copy, rebuilt from the parameter grid (drops evaluated losses)."""
-        return type(self)(param_grid=self._param_grid.copy())

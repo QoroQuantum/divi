@@ -349,7 +349,7 @@ def test_rejects_checkpoint_before_first_iteration(tmp_path):
     with pytest.raises(
         RuntimeError,
         match=exact_match(
-            "Cannot save checkpoint: Rotosolve optimisation has not been run."
+            "Cannot save checkpoint: RotosolveOptimizer has not completed an iteration."
         ),
     ):
         RotosolveOptimizer().save_state(tmp_path)
@@ -393,7 +393,7 @@ def test_vqe_checkpoint_loads_and_resumes(default_test_simulator, tmp_path):
     resumed.run(perform_final_computation=False)
 
     assert isinstance(resumed.optimizer, RotosolveOptimizer)
-    assert resumed.current_iteration == resumed.optimizer._nit == 3
+    assert resumed.current_iteration == resumed.optimize_result.nit == 3
     assert resumed.best_loss <= vqe.best_loss
 
 

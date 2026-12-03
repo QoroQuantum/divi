@@ -6,7 +6,7 @@
 
 from collections.abc import Callable
 from numbers import Integral
-from typing import Any, Literal, Self
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -156,7 +156,7 @@ def _resolve_shift_rule_layout(
 
 
 class RosalinState(OptimizerState):
-    """ROSALIN optimizer state as saved in a checkpoint."""
+    """ROSALIN run state, kept between runs and saved in checkpoints."""
 
     theta: FloatArray
     shots: IntArray
@@ -205,6 +205,7 @@ class RosalinOptimizer(CheckpointableOptimizer):
 
     requires_variance = True
     _state_model = RosalinState
+    _state: RosalinState | None = None
 
     def __init__(
         self,
@@ -250,14 +251,6 @@ class RosalinOptimizer(CheckpointableOptimizer):
         self.ema_decay = float(ema_decay)
         self.bias = float(bias)
         self.allocation = allocation
-        self._theta: npt.NDArray[np.float64] | None = None
-        self._shots: npt.NDArray[np.int64] | None = None
-        self._gradient_ema: npt.NDArray[np.float64] | None = None
-        self._variance_ema: npt.NDArray[np.float64] | None = None
-        self._last_x: npt.NDArray[np.float64] | None = None
-        self._last_fun = np.inf
-        self._shots_used = 0
-        self._nit = 0
 
     @property
     def n_param_sets(self) -> int:
@@ -307,7 +300,7 @@ class RosalinOptimizer(CheckpointableOptimizer):
                 "declares supports_variance=True."
             )
 
-        if self._theta is None:
+        if self._state is None:
             if initial_params is None:
                 raise ValueError("RosalinOptimizer requires initial_params.")
             theta = np.atleast_1d(
@@ -318,7 +311,7 @@ class RosalinOptimizer(CheckpointableOptimizer):
                     "initial_params must contain exactly one parameter set."
                 )
         else:
-            theta = self._theta.copy()
+            theta = self._state.theta.copy()
         n_params = theta.size
         if n_params == 0:
             raise ValueError("initial_params must contain at least one parameter.")
@@ -340,7 +333,7 @@ class RosalinOptimizer(CheckpointableOptimizer):
                 f"need at least {minimum_iteration_cost}, got {self.total_shots}."
             )
 
-        if self._shots is None:
+        if self._state is None:
             shots = np.full(n_params, self.min_shots, dtype=np.int64)
             gradient_ema = np.zeros(n_params, dtype=np.float64)
             variance_ema = np.zeros(n_params, dtype=np.float64)
@@ -349,23 +342,17 @@ class RosalinOptimizer(CheckpointableOptimizer):
             shots_used = 0
             nit = 0
         else:
-            if (
-                self._gradient_ema is None
-                or self._variance_ema is None
-                or self._last_x is None
-            ):
-                raise RuntimeError("ROSALIN checkpoint state is incomplete.")
-            if self._shots.shape != (n_params,):
+            if self._state.shots.shape != (n_params,):
                 raise ValueError(
                     "The resumed ROSALIN state does not match the parameter count."
                 )
-            shots = self._shots.copy()
-            gradient_ema = self._gradient_ema.copy()
-            variance_ema = self._variance_ema.copy()
-            last_x = self._last_x.copy()
-            last_fun = self._last_fun
-            shots_used = self._shots_used
-            nit = self._nit
+            shots = self._state.shots.copy()
+            gradient_ema = self._state.gradient_ema.copy()
+            variance_ema = self._state.variance_ema.copy()
+            last_x = self._state.last_x.copy()
+            last_fun = self._state.last_fun
+            shots_used = self._state.shots_used
+            nit = self._state.nit
 
         end_iteration = nit + max_iterations
         while nit < end_iteration:
@@ -452,14 +439,17 @@ class RosalinOptimizer(CheckpointableOptimizer):
                     **allocation_kwargs,
                 )
 
-            self._theta = theta.copy()
-            self._shots = shots.copy()
-            self._gradient_ema = gradient_ema.copy()
-            self._variance_ema = variance_ema.copy()
-            self._last_x = last_x.copy()
-            self._last_fun = last_fun
-            self._shots_used = shots_used
-            self._nit = nit
+            self._state = RosalinState.model_construct(
+                config=self.get_config(),
+                theta=theta.copy(),
+                shots=shots.copy(),
+                gradient_ema=gradient_ema.copy(),
+                variance_ema=variance_ema.copy(),
+                last_x=last_x.copy(),
+                last_fun=last_fun,
+                shots_used=shots_used,
+                nit=nit,
+            )
 
             if callback_fn is not None:
                 callback_fn(
@@ -492,11 +482,6 @@ class RosalinOptimizer(CheckpointableOptimizer):
             message=message,
         )
 
-    @property
-    def has_resume_state(self) -> bool:
-        """Whether an iterate from an earlier run is held."""
-        return self._theta is not None
-
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""
         return {
@@ -508,52 +493,3 @@ class RosalinOptimizer(CheckpointableOptimizer):
             "bias": self.bias,
             "allocation": self.allocation,
         }
-
-    def _export_state(self) -> RosalinState:
-        """The iterate and adaptive allocation state after a completed iteration."""
-        if (
-            self._theta is None
-            or self._shots is None
-            or self._gradient_ema is None
-            or self._variance_ema is None
-            or self._last_x is None
-        ):
-            raise RuntimeError(
-                "Cannot save checkpoint: ROSALIN optimisation has not been run."
-            )
-        return RosalinState(
-            config=self.get_config(),
-            theta=self._theta,
-            shots=self._shots,
-            gradient_ema=self._gradient_ema,
-            variance_ema=self._variance_ema,
-            last_x=self._last_x,
-            last_fun=self._last_fun,
-            shots_used=self._shots_used,
-            nit=self._nit,
-        )
-
-    def _import_state(self, state: RosalinState) -> None:
-        self._theta = state.theta
-        self._shots = state.shots
-        self._gradient_ema = state.gradient_ema
-        self._variance_ema = state.variance_ema
-        self._last_x = state.last_x
-        self._last_fun = state.last_fun
-        self._shots_used = state.shots_used
-        self._nit = state.nit
-
-    def reset(self) -> None:
-        """Clear the iterate, budget usage, and adaptive allocation state."""
-        self._theta = None
-        self._shots = None
-        self._gradient_ema = None
-        self._variance_ema = None
-        self._last_x = None
-        self._last_fun = np.inf
-        self._shots_used = 0
-        self._nit = 0
-
-    def copy(self) -> Self:
-        """Return a fresh optimizer with the same constructor configuration."""
-        return type(self)(**self.get_config())

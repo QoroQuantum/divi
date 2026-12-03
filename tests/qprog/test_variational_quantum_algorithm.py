@@ -46,6 +46,7 @@ from divi.qprog.optimizers import (
     ScipyOptimizer,
     SPSAOptimizer,
 )
+from divi.qprog.optimizers._monte_carlo import MonteCarloState
 from divi.qprog.problems import MaxCutProblem
 from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
@@ -1451,12 +1452,18 @@ class TestCheckpointing:
         Sets up internal state so that save_state() can be called without errors.
         Note: This assumes MonteCarloOptimizer since SampleVQAProgram defaults to it.
         """
-        program.optimizer._curr_population = np.zeros((10, 4))
-        program.optimizer._curr_evaluated_population = np.zeros((10, 4))
-        program.optimizer._curr_losses = np.zeros(10)
-        program.optimizer._curr_iteration = iteration
-        # Set RNG state to avoid None check failure
-        program.optimizer._curr_rng_state = np.random.default_rng().bit_generator.state
+        program.optimizer._import_state(
+            MonteCarloState(
+                config=program.optimizer.get_config(),
+                curr_iteration=iteration,
+                population=np.zeros((10, 4)),
+                evaluated_population=np.zeros((10, 4)),
+                losses=np.zeros(10),
+                rng_state=np.random.default_rng().bit_generator.state,
+                best_params=None,
+                best_loss=None,
+            )
+        )
 
     def _create_mock_optimize(
         self, program, n_iterations: int = 1, result_x=None, result_fun=None

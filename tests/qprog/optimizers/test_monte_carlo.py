@@ -238,31 +238,14 @@ class TestMonteCarloOptimizer:
             sphere_cost_fn_population, initial_params, max_iterations=3, rng=self.rng
         )
 
-        # Capture state before saving
-        original_population = optimizer._curr_population.copy()
-        original_evaluated = optimizer._curr_evaluated_population.copy()
-        original_losses = optimizer._curr_losses.copy()
-        original_iteration = optimizer._curr_iteration
-
         checkpoint_dir = str(tmp_path / "checkpoint")
         optimizer.save_state(checkpoint_dir)
 
-        # Load state
         loaded_optimizer = MonteCarloOptimizer.load_state(checkpoint_dir)
 
-        # Verify all state is restored
-        np.testing.assert_array_equal(
-            loaded_optimizer._curr_population, original_population
-        )
-        np.testing.assert_array_equal(
-            loaded_optimizer._curr_evaluated_population, original_evaluated
-        )
-        np.testing.assert_array_equal(loaded_optimizer._curr_losses, original_losses)
-        assert loaded_optimizer._curr_iteration == original_iteration
-        assert loaded_optimizer._curr_rng_state == optimizer._curr_rng_state
-        assert loaded_optimizer._curr_best_loss == optimizer._curr_best_loss
-        np.testing.assert_array_equal(
-            loaded_optimizer._curr_best_params, optimizer._curr_best_params
+        assert (
+            loaded_optimizer._export_state().model_dump_json()
+            == optimizer._export_state().model_dump_json()
         )
 
     def test_checkpoint_with_a_failed_evaluation_reloads_and_resumes(self, tmp_path):
@@ -282,7 +265,7 @@ class TestMonteCarloOptimizer:
         optimizer.save_state(checkpoint_dir)
 
         loaded = MonteCarloOptimizer.load_state(checkpoint_dir)
-        np.testing.assert_array_equal(loaded._curr_losses, optimizer._curr_losses)
+        np.testing.assert_array_equal(loaded._state.losses, optimizer._state.losses)
         result = loaded.optimize(cost_with_one_failure, None, max_iterations=1)
         assert np.isfinite(result.fun)
 
@@ -374,8 +357,8 @@ class TestMonteCarloOptimizer:
         with pytest.raises(
             RuntimeError,
             match=exact_match(
-                "Cannot save checkpoint: optimisation has not been run. At least "
-                "one iteration must complete before saving optimizer state."
+                "Cannot save checkpoint: MonteCarloOptimizer has not completed "
+                "an iteration."
             ),
         ):
             optimizer.save_state(str(checkpoint_dir))
@@ -429,7 +412,7 @@ class TestMonteCarloOptimizer:
         optimizer.optimize(
             sphere_cost_fn_population, initial_params, max_iterations=1, rng=self.rng
         )
-        assert optimizer._curr_population is not None
+        assert optimizer.has_resume_state
 
         copied = optimizer.copy()
 
@@ -437,7 +420,7 @@ class TestMonteCarloOptimizer:
         assert copied.population_size == optimizer.population_size
         assert copied.keep_best_params == optimizer.keep_best_params
         assert copied.n_best_sets == optimizer.n_best_sets
-        assert copied._curr_population is None
+        assert not copied.has_resume_state
 
 
 class TestPopulationOptimizerCheckpointing:

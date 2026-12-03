@@ -707,7 +707,7 @@ def test_rosalin_rejects_checkpoint_before_first_iteration(tmp_path):
     with pytest.raises(
         RuntimeError,
         match=exact_match(
-            "Cannot save checkpoint: ROSALIN optimisation has not been run."
+            "Cannot save checkpoint: RosalinOptimizer has not completed an iteration."
         ),
     ):
         optimizer.save_state(tmp_path)
@@ -786,7 +786,7 @@ def test_rosalin_vqe_checkpoint_loads_and_resumes(
 
     assert isinstance(resumed.optimizer, RosalinOptimizer)
     assert resumed.current_iteration == 3
-    assert resumed.optimizer._nit == 3
+    assert resumed.optimize_result.nit == 3
     assert resumed.optimize_result.shots_used <= resumed.optimizer.total_shots
 
 

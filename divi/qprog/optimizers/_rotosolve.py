@@ -5,7 +5,7 @@
 """Sequential minimisation along one parameter at a time."""
 
 from collections.abc import Callable
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -42,7 +42,7 @@ def _find_trigonometric_minimum(samples: npt.NDArray[np.float64]) -> float:
 
 
 class RotosolveState(OptimizerState):
-    """Rotosolve optimizer state as saved in a checkpoint."""
+    """Rotosolve run state, kept between runs and saved in checkpoints."""
 
     x: FloatArray
     fun: float
@@ -80,14 +80,10 @@ class RotosolveOptimizer(CheckpointableOptimizer):
     """
 
     _state_model = RotosolveState
+    _state: RotosolveState | None = None
 
     def __init__(self, *, shuffle: bool = False):
         self.shuffle = shuffle
-        self._x: npt.NDArray[np.float64] | None = None
-        self._fun = np.inf
-        self._best_x: npt.NDArray[np.float64] | None = None
-        self._best_fun = np.inf
-        self._nit = 0
 
     @property
     def n_param_sets(self) -> int:
@@ -124,7 +120,7 @@ class RotosolveOptimizer(CheckpointableOptimizer):
         elif rng is None:
             rng = np.random.default_rng()
 
-        if self._x is None or self._best_x is None:
+        if self._state is None:
             if initial_params is None:
                 raise ValueError("RotosolveOptimizer requires initial_params.")
             x = np.array(initial_params, dtype=np.float64)
@@ -138,8 +134,8 @@ class RotosolveOptimizer(CheckpointableOptimizer):
                 raise ValueError("initial_params must contain at least one parameter.")
             fun, best_x, best_fun, nit = np.inf, x.copy(), np.inf, 0
         else:
-            x, best_x = self._x.copy(), self._best_x.copy()
-            fun, best_fun, nit = self._fun, self._best_fun, self._nit
+            x, best_x = self._state.x.copy(), self._state.best_x.copy()
+            fun, best_fun, nit = self._state.fun, self._state.best_fun, self._state.nit
         frequencies = (
             ((1.0, 1),) * x.size if frequencies_fn is None else frequencies_fn()
         )
@@ -172,8 +168,14 @@ class RotosolveOptimizer(CheckpointableOptimizer):
             nit += 1
             if fun < best_fun:
                 best_x, best_fun = x.copy(), fun
-            self._x, self._fun, self._nit = x.copy(), fun, nit
-            self._best_x, self._best_fun = best_x.copy(), best_fun
+            self._state = RotosolveState.model_construct(
+                config=self.get_config(),
+                x=x.copy(),
+                fun=fun,
+                best_x=best_x.copy(),
+                best_fun=best_fun,
+                nit=nit,
+            )
 
             if callback_fn is not None:
                 callback_fn(
@@ -190,45 +192,6 @@ class RotosolveOptimizer(CheckpointableOptimizer):
             message="Optimisation terminated: reached max_iterations.",
         )
 
-    @property
-    def has_resume_state(self) -> bool:
-        """Whether an iterate from an earlier run is held."""
-        return self._x is not None
-
     def get_config(self) -> dict[str, Any]:
         """Return constructor configuration for checkpoint reconstruction."""
         return {"shuffle": self.shuffle}
-
-    def _export_state(self) -> RotosolveState:
-        """The current and best iterates and the iteration count."""
-        if self._x is None or self._best_x is None:
-            raise RuntimeError(
-                "Cannot save checkpoint: Rotosolve optimisation has not been run."
-            )
-        return RotosolveState(
-            config=self.get_config(),
-            x=self._x,
-            fun=self._fun,
-            best_x=self._best_x,
-            best_fun=self._best_fun,
-            nit=self._nit,
-        )
-
-    def _import_state(self, state: RotosolveState) -> None:
-        self._x = state.x
-        self._fun = state.fun
-        self._best_x = state.best_x
-        self._best_fun = state.best_fun
-        self._nit = state.nit
-
-    def reset(self) -> None:
-        """Clear the iterates and iteration count."""
-        self._x = None
-        self._fun = np.inf
-        self._best_x = None
-        self._best_fun = np.inf
-        self._nit = 0
-
-    def copy(self) -> Self:
-        """Return a fresh optimizer with the same configuration."""
-        return type(self)(shuffle=self.shuffle)

@@ -226,11 +226,13 @@ class CheckpointableOptimizer(Optimizer):
 
     Only a program driven by one of these accepts a ``checkpoint_dir``. Each
     subclass is registered under its class name, which checkpoints record.
-    A subclass names its :class:`OptimizerState` model in ``_state_model``
-    and converts its run state to and from it.
+    A subclass names its :class:`OptimizerState` model in ``_state_model`` and
+    keeps its run state in ``_state``, an instance of it set by each completed
+    iteration.
     """
 
     _state_model: ClassVar[type[OptimizerState]]
+    _state: Any = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -240,17 +242,35 @@ class CheckpointableOptimizer(Optimizer):
     def get_config(self) -> dict[str, Any]:
         """Constructor keyword arguments that rebuild this optimizer."""
 
-    @abstractmethod
+    @property
+    def has_resume_state(self) -> bool:
+        """Whether a run left state that the next ``optimize`` continues from."""
+        return self._state is not None
+
+    def reset(self) -> None:
+        """Clear the run state, so the next ``optimize`` starts fresh."""
+        self._state = None
+
+    def copy(self) -> Self:
+        """A fresh optimizer rebuilt from its configuration, without run state."""
+        return type(self)(**self.get_config())
+
     def _export_state(self) -> OptimizerState:
         """This optimizer's checkpoint state.
 
         Raises:
             RuntimeError: If no optimisation has run yet.
         """
+        if self._state is None:
+            raise RuntimeError(
+                f"Cannot save checkpoint: {type(self).__name__} has not completed "
+                "an iteration."
+            )
+        return self._state.model_copy(update={"config": self.get_config()})
 
-    @abstractmethod
     def _import_state(self, state: Any) -> None:
         """Restore the run state held in ``state``, a ``_state_model``."""
+        self._state = state
 
     def save_state(self, checkpoint_dir: Path | str) -> None:
         """Save the optimizer's configuration and run state to ``checkpoint_dir``.
