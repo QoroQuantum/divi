@@ -24,7 +24,7 @@ from divi.qprog import VariationalQuantumAlgorithm
 from divi.qprog.initial_states import InitialState, ZerosState
 from divi.qprog.mixins import LayeredAnsatzMixin, SolutionSamplingMixin
 from divi.qprog.problems import HamiltonianProblem, MolecularProblem
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ShowEvent
 from divi.reporting._session import run_in_scope
 
 from ._ansatze import (
@@ -176,7 +176,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
     ) -> Self:
         """Extract the eigenstate corresponding to the lowest energy found."""
         self._progress_emitter(
-            ProgressEvent.show(self._progress_key, "🏁 Computing Final Eigenstate 🏁")
+            ShowEvent(self._progress_key, "🏁 Computing Final Eigenstate 🏁")
         )
 
         super().sample_solution(self._resolve_sample_params(params), **kwargs)
@@ -188,7 +188,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self._results["eigenstate"] = np.fromiter(eigenstate_bitstring, dtype=np.int32)
 
         self._progress_emitter(
-            ProgressEvent.show(self._progress_key, "🏁 Computed Final Eigenstate! 🏁")
+            ShowEvent(self._progress_key, "🏁 Computed Final Eigenstate! 🏁")
         )
         return self
 

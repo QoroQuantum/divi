@@ -36,7 +36,7 @@ from divi.qprog import QuantumProgram
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.checkpointing.write import fsync_directory
 from divi.qprog.problems import MolecularProblem
-from divi.reporting._events import ProgressEvent, discard_progress_event
+from divi.reporting._events import AdvanceEvent, ShowEvent, discard_progress_event
 from divi.reporting._session import run_in_scope
 
 from ._state import FragmentSpec, require_orthonormal
@@ -144,7 +144,7 @@ class LUCJFragmentProgram(QuantumProgram):
             self.spec,
             report=self._show_progress,
             on_iteration=lambda energy: self._progress_emitter(
-                ProgressEvent.advance(self._progress_key, loss=energy)
+                AdvanceEvent(self._progress_key, loss=energy)
             ),
             run_linear_method=self._run_linear_method,
         )
@@ -165,7 +165,7 @@ class LUCJFragmentProgram(QuantumProgram):
         return self
 
     def _show_progress(self, message: str) -> None:
-        self._progress_emitter(ProgressEvent.show(self._progress_key, message))
+        self._progress_emitter(ShowEvent(self._progress_key, message))
 
     @property
     def best_params(self) -> np.ndarray:

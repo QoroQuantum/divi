@@ -49,7 +49,13 @@ from divi.qprog.optimizers import (
 from divi.qprog.problems import MaxCutProblem
 from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
-from divi.reporting._events import EventKind, ProgressEvent, TerminalStatus
+from divi.reporting._events import (
+    AdvanceEvent,
+    FinishEvent,
+    ProgressEvent,
+    ShowEvent,
+    TerminalStatus,
+)
 from divi.reporting._session import open_run_scope
 from tests._helpers import (
     bind_cancelled_run_scope,
@@ -929,21 +935,21 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
         (session,) = recording_direct_sessions
         emitted = session.emitted
         assert (
-            ProgressEvent.show(
+            ShowEvent(
                 progress_key=program._progress_key,
                 message="Iteration #1: Optimising",
             )
             in emitted
         )
         assert (
-            ProgressEvent.advance(
+            AdvanceEvent(
                 progress_key=program._progress_key,
                 loss=-0.5,
             )
             in emitted
         )
         assert (
-            ProgressEvent.finish(
+            FinishEvent(
                 progress_key=program._progress_key,
                 status=TerminalStatus.SUCCESS,
                 detail="Finished successfully!",
@@ -3690,7 +3696,7 @@ def test_interrupted_run_records_the_best_so_far(
     assert result.nit == nit
     assert result.success is False
     assert result.message == message
-    assert not any(event.kind is EventKind.FINISH for event in events)
+    assert not any(isinstance(event, FinishEvent) for event in events)
 
 
 def test_all_nan_iterate_still_leaves_one_parameter_vector(mocker, mock_backend):

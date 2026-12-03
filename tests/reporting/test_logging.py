@@ -17,7 +17,16 @@ import divi.reporting as reporting
 from divi.backends._job_status import JobStatus
 from divi.reporting import _logging as logging_module
 from divi.reporting import disable_logging, enable_logging
-from divi.reporting._events import ProgressEvent, ProgressScope, TerminalStatus
+from divi.reporting._events import (
+    AdvanceEvent,
+    FinishEvent,
+    ProgressEvent,
+    ProgressScope,
+    RegisterEvent,
+    ShowEvent,
+    TerminalStatus,
+    build_polling_event,
+)
 from divi.reporting._state import ProgressState
 
 LIBRARY_LOGGER_NAME = "divi"
@@ -45,7 +54,7 @@ def test_progress_state_renderer_logs_affected_targets(
     caplog, scope, label, total, expected
 ):
     state = ProgressState()
-    affected = state.apply(ProgressEvent.register("p", scope, label, total))
+    affected = state.apply(RegisterEvent("p", scope, label, total))
     with caplog.at_level(logging.INFO, logger=LIBRARY_LOGGER_NAME):
         logging_module.log_progress_state(state, affected)
 
@@ -54,7 +63,7 @@ def test_progress_state_renderer_logs_affected_targets(
 
 def polling_event(limit: int | None) -> ProgressEvent:
     """Create a running-job polling event at attempt three."""
-    return ProgressEvent.polling(
+    return build_polling_event(
         "p", job_id="abc-def", status=JobStatus.RUNNING, attempt=3, limit=limit
     )
 
@@ -62,19 +71,19 @@ def polling_event(limit: int | None) -> ProgressEvent:
 @pytest.mark.parametrize(
     ("event", "expected"),
     [
-        (ProgressEvent.register("p", ProgressScope.PROGRAM, "Program", 3), ["Program"]),
-        (ProgressEvent.advance("p", amount=2), ["Progress advanced by 2"]),
+        (RegisterEvent("p", ProgressScope.PROGRAM, "Program", 3), ["Program"]),
+        (AdvanceEvent("p", amount=2), ["Progress advanced by 2"]),
         (
-            ProgressEvent.advance("p", loss=-0.5),
+            AdvanceEvent("p", loss=-0.5),
             ["Progress advanced by 1 (loss=-0.500000)"],
         ),
-        (ProgressEvent.show("p", "Preparing"), ["Preparing"]),
-        (ProgressEvent.show("p", ""), []),
+        (ShowEvent("p", "Preparing"), ["Preparing"]),
+        (ShowEvent("p", ""), []),
         (polling_event(None), ["Job abc-def is RUNNING. Polling attempt 3 / ∞"]),
         (polling_event(5), ["Job abc-def is RUNNING. Polling attempt 3 / 5"]),
-        (ProgressEvent.finish("p", TerminalStatus.SUCCESS), ["Success"]),
+        (FinishEvent("p", TerminalStatus.SUCCESS), ["Success"]),
         (
-            ProgressEvent.finish("p", TerminalStatus.FAILED, detail="boom"),
+            FinishEvent("p", TerminalStatus.FAILED, detail="boom"),
             ["Failed (boom)"],
         ),
     ],

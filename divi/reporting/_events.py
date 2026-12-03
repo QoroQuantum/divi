@@ -4,21 +4,11 @@
 
 """Immutable progress events exchanged between producers and renderers."""
 
-from collections.abc import Callable, Hashable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable
+from dataclasses import KW_ONLY, dataclass
 from enum import StrEnum
 
 from divi.backends import JobStatus
-
-
-class EventKind(StrEnum):
-    """The operation represented by a progress event."""
-
-    REGISTER = "register"
-    ADVANCE = "advance"
-    SHOW = "show"
-    POLLING = "polling"
-    FINISH = "finish"
 
 
 class ProgressScope(StrEnum):
@@ -39,131 +29,106 @@ class TerminalStatus(StrEnum):
     ABORTED = "Aborted"
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ProgressEvent:
-    """A single immutable request produced through the named factories."""
+@dataclass(frozen=True, slots=True)
+class RegisterEvent:
+    """Registers a progress row."""
 
-    kind: EventKind
     progress_key: Hashable
-    scope: ProgressScope | None = None
-    label: str | None = None
-    total: int | None = None
+    scope: ProgressScope
+    label: str
+    total: int | None
+    _: KW_ONLY
     visible: bool = True
-    amount: int | None = None
-    loss: float | None = None
-    message: str | None = None
-    service_job_id: str | None = None
-    job_status: JobStatus | None = None
-    poll_attempt: int | None = None
-    max_retries: int | None = None
-    terminal_status: TerminalStatus | None = None
-    detail: str | None = None
     batch_color: str = ""
     program_keys: tuple[Hashable, ...] = ()
 
-    @classmethod
-    def register(
-        cls,
-        progress_key: Hashable,
-        scope: ProgressScope,
-        label: str,
-        total: int | None,
-        *,
-        visible: bool = True,
-        batch_color: str = "",
-        program_keys: Iterable[Hashable] = (),
-    ) -> "ProgressEvent":
-        """Create an event that registers a progress row."""
-        if total is not None and total < 0:
+    def __post_init__(self) -> None:
+        if self.total is not None and self.total < 0:
             raise ValueError("total must be non-negative or None")
-        members = tuple(program_keys)
-        if scope is not ProgressScope.BATCH and (batch_color or members):
+        if self.scope is not ProgressScope.BATCH and (
+            self.batch_color or self.program_keys
+        ):
             raise ValueError("batch metadata requires batch scope")
-        return cls(
-            kind=EventKind.REGISTER,
-            progress_key=progress_key,
-            scope=scope,
-            label=label,
-            total=total,
-            visible=visible,
-            batch_color=batch_color,
-            program_keys=members,
-        )
 
-    @classmethod
-    def advance(
-        cls,
-        progress_key: Hashable,
-        *,
-        amount: int = 1,
-        loss: float | None = None,
-    ) -> "ProgressEvent":
-        """Create an event that advances a progress row."""
-        if amount <= 0:
+
+@dataclass(frozen=True, slots=True)
+class AdvanceEvent:
+    """Advances a progress row."""
+
+    progress_key: Hashable
+    _: KW_ONLY
+    amount: int = 1
+    loss: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.amount <= 0:
             raise ValueError("amount must be positive")
-        return cls(
-            kind=EventKind.ADVANCE,
-            progress_key=progress_key,
-            amount=amount,
-            loss=loss,
-        )
 
-    @classmethod
-    def show(cls, progress_key: Hashable, message: str) -> "ProgressEvent":
-        """Create an event that displays a row message."""
-        return cls(kind=EventKind.SHOW, progress_key=progress_key, message=message)
 
-    @classmethod
-    def polling(
-        cls,
-        progress_key: Hashable,
-        *,
-        job_id: str,
-        status: JobStatus | str,
-        attempt: int,
-        limit: int | None,
-    ) -> "ProgressEvent":
-        """Create a polling event, preserving unknown backend status text."""
-        if not job_id:
-            raise ValueError("job_id must not be empty")
-        if attempt < 0:
-            raise ValueError("attempt must be non-negative")
-        if limit is not None and limit < 0:
-            raise ValueError("limit must be non-negative or None")
-        if limit is not None and attempt > limit:
-            raise ValueError("attempt must not exceed limit")
-        known_status = JobStatus.coerce(status)
-        if known_status is None:
-            return cls.show(
-                progress_key,
-                f"Backend status {status} for job {job_id} (attempt {attempt})",
-            )
-        return cls(
-            kind=EventKind.POLLING,
-            progress_key=progress_key,
-            service_job_id=job_id,
-            job_status=known_status,
-            poll_attempt=attempt,
-            max_retries=limit,
-        )
+@dataclass(frozen=True, slots=True)
+class ShowEvent:
+    """Displays a row message."""
 
-    @classmethod
-    def finish(
-        cls,
-        progress_key: Hashable,
-        status: TerminalStatus,
-        *,
-        job_status: JobStatus | None = None,
-        detail: str | None = None,
-    ) -> "ProgressEvent":
-        """Create an event that marks a progress row as terminal."""
-        return cls(
-            kind=EventKind.FINISH,
-            progress_key=progress_key,
-            job_status=job_status,
-            terminal_status=status,
-            detail=detail,
+    progress_key: Hashable
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class PollingEvent:
+    """Reports a backend job's status while it is polled."""
+
+    progress_key: Hashable
+    _: KW_ONLY
+    service_job_id: str
+    job_status: JobStatus
+    poll_attempt: int
+    max_retries: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class FinishEvent:
+    """Marks a progress row as terminal."""
+
+    progress_key: Hashable
+    status: TerminalStatus
+    _: KW_ONLY
+    job_status: JobStatus | None = None
+    detail: str | None = None
+
+
+ProgressEvent = RegisterEvent | AdvanceEvent | ShowEvent | PollingEvent | FinishEvent
+
+
+def build_polling_event(
+    progress_key: Hashable,
+    *,
+    job_id: str,
+    status: JobStatus | str,
+    attempt: int,
+    limit: int | None,
+) -> PollingEvent | ShowEvent:
+    """Report a polled job, or show the text of a status Divi does not know."""
+    if not job_id:
+        raise ValueError("job_id must not be empty")
+    if attempt < 0:
+        raise ValueError("attempt must be non-negative")
+    if limit is not None and limit < 0:
+        raise ValueError("limit must be non-negative or None")
+    if limit is not None and attempt > limit:
+        raise ValueError("attempt must not exceed limit")
+    known_status = JobStatus.coerce(status)
+    if known_status is None:
+        return ShowEvent(
+            progress_key,
+            f"Backend status {status} for job {job_id} (attempt {attempt})",
         )
+    return PollingEvent(
+        progress_key,
+        service_job_id=job_id,
+        job_status=known_status,
+        poll_attempt=attempt,
+        max_retries=limit,
+    )
 
 
 ProgressEmitter = Callable[[ProgressEvent], None]
@@ -175,10 +140,15 @@ def discard_progress_event(event: object) -> None:
 
 
 __all__ = [
+    "AdvanceEvent",
+    "FinishEvent",
+    "PollingEvent",
     "ProgressEmitter",
-    "EventKind",
     "ProgressEvent",
     "ProgressScope",
+    "RegisterEvent",
+    "ShowEvent",
     "TerminalStatus",
+    "build_polling_event",
     "discard_progress_event",
 ]

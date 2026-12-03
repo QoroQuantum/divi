@@ -8,13 +8,15 @@ import pytest
 
 from divi.backends._job_status import JobStatus
 from divi.reporting._events import (
-    EventKind,
-    ProgressEvent,
+    AdvanceEvent,
+    FinishEvent,
     ProgressScope,
+    RegisterEvent,
+    ShowEvent,
     TerminalStatus,
+    build_polling_event,
 )
 from divi.reporting._state import ProgressState
-from tests._helpers import exact_match
 
 
 def registered_program_state(
@@ -22,11 +24,11 @@ def registered_program_state(
 ) -> ProgressState:
     """Create state containing one visible program target."""
     state = ProgressState(hide_successful_programs=hide_successful_programs)
-    state.apply(ProgressEvent.register("p", ProgressScope.PROGRAM, "Program", 3))
+    state.apply(RegisterEvent("p", ProgressScope.PROGRAM, "Program", 3))
     return state
 
 
-BATCH_REGISTRATION = ProgressEvent.register(
+BATCH_REGISTRATION = RegisterEvent(
     "batch",
     ProgressScope.BATCH,
     "Batch",
@@ -40,7 +42,7 @@ def registered_programs() -> ProgressState:
     """Create state with two active programs and no batch."""
     state = ProgressState()
     for target in ("p1", "p2"):
-        state.apply(ProgressEvent.register(target, ProgressScope.PROGRAM, target, 2))
+        state.apply(RegisterEvent(target, ProgressScope.PROGRAM, target, 2))
     return state
 
 
@@ -55,15 +57,15 @@ def registered_batch_with_programs() -> ProgressState:
     ("event", "expected"),
     [
         (
-            ProgressEvent.advance("p", amount=2, loss=-0.5),
+            AdvanceEvent("p", amount=2, loss=-0.5),
             {"completed": 2, "loss": -0.5},
         ),
         (
-            ProgressEvent.show("p", "submitting"),
+            ShowEvent("p", "submitting"),
             {"message": "submitting", "service_job_id": None},
         ),
         (
-            ProgressEvent.polling(
+            build_polling_event(
                 "p",
                 job_id="abc-def",
                 status=JobStatus.RUNNING,
@@ -94,8 +96,8 @@ def test_active_program_events_update_their_rendered_fields(event, expected):
 def test_successive_advances_accumulate():
     state = registered_program_state()
 
-    state.apply(ProgressEvent.advance("p", amount=1))
-    state.apply(ProgressEvent.advance("p", amount=2))
+    state.apply(AdvanceEvent("p", amount=1))
+    state.apply(AdvanceEvent("p", amount=2))
 
     assert state.get("p").completed == 3
 
@@ -103,9 +105,7 @@ def test_successive_advances_accumulate():
 def test_active_registration_is_idempotent():
     state = registered_program_state()
 
-    affected = state.apply(
-        ProgressEvent.register("p", ProgressScope.PROGRAM, "Replacement", 99)
-    )
+    affected = state.apply(RegisterEvent("p", ProgressScope.PROGRAM, "Replacement", 99))
 
     target = state.get("p")
     assert affected == set()
@@ -117,16 +117,16 @@ def test_active_registration_rejects_a_different_scope():
     state = registered_program_state()
 
     with pytest.raises(ValueError, match="scope"):
-        state.apply(ProgressEvent.register("p", ProgressScope.BATCH, "Batch", None))
+        state.apply(RegisterEvent("p", ProgressScope.BATCH, "Batch", None))
 
 
 def test_terminal_registration_starts_a_clean_lifecycle():
     state = registered_program_state()
-    state.apply(ProgressEvent.advance("p", loss=-0.5))
-    state.apply(ProgressEvent.finish("p", TerminalStatus.SUCCESS, detail="complete"))
+    state.apply(AdvanceEvent("p", loss=-0.5))
+    state.apply(FinishEvent("p", TerminalStatus.SUCCESS, detail="complete"))
 
     affected = state.apply(
-        ProgressEvent.register("p", ProgressScope.PROGRAM, "Retry", 4, visible=False)
+        RegisterEvent("p", ProgressScope.PROGRAM, "Retry", 4, visible=False)
     )
 
     target = state.get("p")
@@ -143,16 +143,16 @@ def test_terminal_registration_starts_a_clean_lifecycle():
 @pytest.mark.parametrize(
     "event",
     [
-        ProgressEvent.advance("missing"),
-        ProgressEvent.show("missing", "phase"),
-        ProgressEvent.polling(
+        AdvanceEvent("missing"),
+        ShowEvent("missing", "phase"),
+        build_polling_event(
             "missing",
             job_id="abc-def",
             status=JobStatus.RUNNING,
             attempt=0,
             limit=None,
         ),
-        ProgressEvent.finish("missing", TerminalStatus.FAILED),
+        FinishEvent("missing", TerminalStatus.FAILED),
     ],
 )
 def test_events_for_unknown_targets_raise_key_error(event):
@@ -162,42 +162,12 @@ def test_events_for_unknown_targets_raise_key_error(event):
         state.apply(event)
 
 
-@pytest.mark.parametrize(
-    ("event", "message"),
-    [
-        (
-            ProgressEvent(kind=EventKind.REGISTER, progress_key="p", label="Program"),
-            "register event requires scope",
-        ),
-        (
-            ProgressEvent(
-                kind=EventKind.REGISTER, progress_key="p", scope=ProgressScope.PROGRAM
-            ),
-            "register event requires label",
-        ),
-        (
-            ProgressEvent(kind=EventKind.ADVANCE, progress_key="p"),
-            "advance event requires amount",
-        ),
-        (
-            ProgressEvent(kind=EventKind.FINISH, progress_key="p"),
-            "finish event requires terminal_status",
-        ),
-    ],
-)
-def test_hand_built_events_missing_a_required_field_raise_value_error(event, message):
-    state = registered_program_state()
-
-    with pytest.raises(ValueError, match=exact_match(message)):
-        state.apply(event)
-
-
 def test_late_advance_after_terminal_completion_is_ignored():
     state = registered_program_state()
-    state.apply(ProgressEvent.advance("p", amount=2, loss=-0.5))
-    state.apply(ProgressEvent.finish("p", TerminalStatus.SUCCESS))
+    state.apply(AdvanceEvent("p", amount=2, loss=-0.5))
+    state.apply(FinishEvent("p", TerminalStatus.SUCCESS))
 
-    affected = state.apply(ProgressEvent.advance("p", amount=1, loss=-1.0))
+    affected = state.apply(AdvanceEvent("p", amount=1, loss=-1.0))
 
     target = state.get("p")
     assert affected == set()
@@ -208,12 +178,12 @@ def test_late_advance_after_terminal_completion_is_ignored():
 def test_show_after_completed_polling_clears_polling_state():
     state = registered_program_state()
     state.apply(
-        ProgressEvent.polling(
+        build_polling_event(
             "p", job_id="abc-def", status=JobStatus.COMPLETED, attempt=2, limit=None
         )
     )
 
-    state.apply(ProgressEvent.show("p", "next phase"))
+    state.apply(ShowEvent("p", "next phase"))
 
     target = state.get("p")
     assert target.message == "next phase"
@@ -225,7 +195,7 @@ def test_show_after_completed_polling_clears_polling_state():
 
 def test_repeated_show_with_the_same_message_reports_no_change():
     state = registered_program_state()
-    event = ProgressEvent.show("p", "next phase")
+    event = ShowEvent("p", "next phase")
     state.apply(event)
 
     assert state.apply(event) == set()
@@ -233,7 +203,7 @@ def test_repeated_show_with_the_same_message_reports_no_change():
 
 def test_repeated_polling_with_the_same_fields_reports_no_change():
     state = registered_program_state()
-    event = ProgressEvent.polling(
+    event = build_polling_event(
         "p", job_id="abc-def", status=JobStatus.RUNNING, attempt=2, limit=3
     )
     state.apply(event)
@@ -243,15 +213,15 @@ def test_repeated_polling_with_the_same_fields_reports_no_change():
 
 def test_finish_preserves_loss_and_detail_but_clears_polling():
     state = registered_program_state()
-    state.apply(ProgressEvent.advance("p", loss=-1.25))
+    state.apply(AdvanceEvent("p", loss=-1.25))
     state.apply(
-        ProgressEvent.polling(
+        build_polling_event(
             "p", job_id="abc-def", status=JobStatus.RUNNING, attempt=2, limit=None
         )
     )
 
     state.apply(
-        ProgressEvent.finish(
+        FinishEvent(
             "p",
             TerminalStatus.FAILED,
             job_status=JobStatus.TIMED_OUT,
@@ -272,9 +242,9 @@ def test_finish_preserves_loss_and_detail_but_clears_polling():
 
 def test_successful_finish_fills_a_finite_total():
     state = registered_program_state()
-    state.apply(ProgressEvent.advance("p", amount=1))
+    state.apply(AdvanceEvent("p", amount=1))
 
-    state.apply(ProgressEvent.finish("p", TerminalStatus.SUCCESS))
+    state.apply(FinishEvent("p", TerminalStatus.SUCCESS))
 
     target = state.get("p")
     assert target.completed == target.total == 3
@@ -295,7 +265,7 @@ def test_program_terminal_visibility_follows_reporting_level(
 ):
     state = registered_program_state(hide_successful_programs=hide_successful_programs)
 
-    state.apply(ProgressEvent.finish("p", status))
+    state.apply(FinishEvent("p", status))
 
     assert state.get("p").visible is visible
 
@@ -306,10 +276,10 @@ def test_program_terminal_visibility_follows_reporting_level(
 )
 def test_preparation_and_workflow_scopes_use_standard_transitions(scope):
     state = ProgressState()
-    state.apply(ProgressEvent.register(scope, scope, scope.value, 2))
+    state.apply(RegisterEvent(scope, scope, scope.value, 2))
 
-    affected = state.apply(ProgressEvent.advance(scope))
-    state.apply(ProgressEvent.show(scope, "running"))
+    affected = state.apply(AdvanceEvent(scope))
+    state.apply(ShowEvent(scope, "running"))
 
     target = state.get(scope)
     assert affected == {scope}
@@ -333,7 +303,7 @@ def test_batch_registration_assigns_its_colour_to_member_programs():
 def test_finishing_batch_clears_program_colours():
     state = registered_batch_with_programs()
 
-    affected = state.apply(ProgressEvent.finish("batch", TerminalStatus.SUCCESS))
+    affected = state.apply(FinishEvent("batch", TerminalStatus.SUCCESS))
 
     assert affected == {"batch", "p1", "p2"}
     assert state.get("p1").batch_color == ""

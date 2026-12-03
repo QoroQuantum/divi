@@ -40,7 +40,7 @@ from divi.pipeline._shot_distribution import _weighted_distribution
 from divi.qprog._early_stopping import EarlyStopping, StopReason
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ShowEvent
 from divi.reporting._session import run_in_scope
 
 from ._ansatze import (
@@ -1101,7 +1101,7 @@ class AdaptVQE(VQE):
                     reason = StopReason.CYCLE
                     break
             self._progress_emitter(
-                ProgressEvent.show(self._progress_key, f"Step {step}/{self.max_steps}")
+                ShowEvent(self._progress_key, f"Step {step}/{self.max_steps}")
             )
             n_new = sum(op.n_params for op in added)
             fixed = params if self.reoptimize == "new" else np.zeros(0)
@@ -1157,7 +1157,7 @@ class AdaptVQE(VQE):
         reason = StopReason.MAX_STEPS
         for step in range(1, self.max_steps + 1):
             self._progress_emitter(
-                ProgressEvent.show(self._progress_key, f"Step {step}/{self.max_steps}")
+                ShowEvent(self._progress_key, f"Step {step}/{self.max_steps}")
             )
             screened = self._screen(params, gate)
             if screened is None:

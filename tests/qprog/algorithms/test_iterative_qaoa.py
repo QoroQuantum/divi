@@ -30,7 +30,7 @@ from divi.qprog.problems import (
     MaxCliqueProblem,
     MaxCutProblem,
 )
-from divi.reporting._events import EventKind, ProgressEvent, TerminalStatus
+from divi.reporting._events import FinishEvent, ShowEvent, TerminalStatus
 from tests._helpers import bind_test_run_scope, exact_match
 from tests.qprog._helpers import restore_iteration_checkpoint
 from tests.qprog._program_contracts import verify_load_state_rejects_missing_state_key
@@ -677,11 +677,11 @@ class TestIterativeQAOA:
         assert [
             event
             for event in emitted
-            if event.message is not None and event.message.startswith("Depth")
+            if isinstance(event, ShowEvent) and event.message.startswith("Depth")
         ] == [
-            ProgressEvent.show(iterative._progress_key, "Depth 1/3"),
-            ProgressEvent.show(iterative._progress_key, "Depth 2/3"),
-            ProgressEvent.show(iterative._progress_key, "Depth 3/3"),
+            ShowEvent(iterative._progress_key, "Depth 1/3"),
+            ShowEvent(iterative._progress_key, "Depth 2/3"),
+            ShowEvent(iterative._progress_key, "Depth 3/3"),
         ]
 
     def test_run_max_iterations_overrides_every_depth(self, default_test_simulator):
@@ -731,9 +731,9 @@ class TestIterativeQAOA:
         iterative.run(perform_final_computation=False)
 
         assert [
-            event.terminal_status
+            event.status
             for event in recording_direct_sessions[0].emitted
-            if event.kind is EventKind.FINISH
+            if isinstance(event, FinishEvent)
             and event.progress_key == iterative._progress_key
         ] == [TerminalStatus.SUCCESS]
 

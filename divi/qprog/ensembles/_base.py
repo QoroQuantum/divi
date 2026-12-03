@@ -54,9 +54,12 @@ from divi.qprog.ensembles._checkpoint import (
 from divi.qprog.mixins import SolutionSamplingMixin
 from divi.qprog.optimizers import CheckpointableOptimizer
 from divi.reporting._events import (
+    AdvanceEvent,
+    FinishEvent,
     ProgressEmitter,
-    ProgressEvent,
     ProgressScope,
+    RegisterEvent,
+    ShowEvent,
     TerminalStatus,
     discard_progress_event,
 )
@@ -1764,21 +1767,19 @@ class ProgramEnsemble(ABC):
                 )
                 workflow_key = ("workflow", id(self))
                 progress_emitter(
-                    ProgressEvent.register(
+                    RegisterEvent(
                         workflow_key,
                         ProgressScope.WORKFLOW,
                         "Workflow",
                         None,
                     )
                 )
-                progress_emitter(
-                    ProgressEvent.show(workflow_key, self._workflow_message)
-                )
+                progress_emitter(ShowEvent(workflow_key, self._workflow_message))
                 self._workflow_registered = True
 
             if self.reporting_level is ReportingLevel.COMPACT and batching_enabled:
                 progress_emitter(
-                    ProgressEvent.register(
+                    RegisterEvent(
                         ("preparation", id(self)),
                         ProgressScope.PREPARATION,
                         "Submitting circuits",
@@ -1794,7 +1795,7 @@ class ProgramEnsemble(ABC):
                     else (1, 0)
                 )
                 progress_emitter(
-                    ProgressEvent.register(
+                    RegisterEvent(
                         program._progress_key,
                         ProgressScope.PROGRAM,
                         f"Program {map_key}",
@@ -1804,9 +1805,7 @@ class ProgramEnsemble(ABC):
                 )
                 # A restored program resumes its bar where it stopped.
                 if done:
-                    progress_emitter(
-                        ProgressEvent.advance(program._progress_key, amount=done)
-                    )
+                    progress_emitter(AdvanceEvent(program._progress_key, amount=done))
         except BaseException:
             self._teardown_progress_session()
             raise
@@ -1829,10 +1828,10 @@ class ProgramEnsemble(ABC):
     ) -> None:
         """Emit typed program feedback through the dispatch's single writer."""
         if message is not None:
-            self._progress_emitter(ProgressEvent.show(program_key, message))
+            self._progress_emitter(ShowEvent(program_key, message))
         if final_status is not None:
             self._progress_emitter(
-                ProgressEvent.finish(
+                FinishEvent(
                     program_key,
                     final_status,
                     detail=message,
@@ -1848,7 +1847,7 @@ class ProgramEnsemble(ABC):
         if final or not self._workflow_registered:
             logger.info(message)
             return
-        self._progress_emitter(ProgressEvent.show(("workflow", id(self)), message))
+        self._progress_emitter(ShowEvent(("workflow", id(self)), message))
 
     def _finish_workflow_progress(
         self, final_status: TerminalStatus, reason: str | None = None
@@ -1857,7 +1856,7 @@ class ProgramEnsemble(ABC):
         appending ``reason`` to the round's detail."""
         if self._preparation_registered:
             self._progress_emitter(
-                ProgressEvent.finish(
+                FinishEvent(
                     ("preparation", id(self)),
                     final_status,
                 )
@@ -1868,7 +1867,7 @@ class ProgramEnsemble(ABC):
             if reason is not None:
                 detail = f"{detail}; {reason}"
             self._progress_emitter(
-                ProgressEvent.finish(
+                FinishEvent(
                     ("workflow", id(self)),
                     final_status,
                     detail=detail,
@@ -2041,7 +2040,7 @@ class ProgramEnsemble(ABC):
             for future in as_completed(self.futures):
                 future.result()
                 self._progress_emitter(
-                    ProgressEvent.finish(
+                    FinishEvent(
                         self._future_to_program[future]._progress_key,
                         TerminalStatus.SUCCESS,
                         detail=DEFAULT_FINISHED_DETAIL,
@@ -2055,7 +2054,7 @@ class ProgramEnsemble(ABC):
             self._round_cancelled = True
             if self._workflow_registered:
                 self._progress_emitter(
-                    ProgressEvent.show(
+                    ShowEvent(
                         ("workflow", id(self)),
                         "Shutdown signal received; waiting for programs to finish",
                     )

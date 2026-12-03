@@ -10,7 +10,16 @@ from types import MappingProxyType
 
 from divi.backends import JobStatus
 
-from ._events import EventKind, ProgressEvent, ProgressScope, TerminalStatus
+from ._events import (
+    AdvanceEvent,
+    FinishEvent,
+    PollingEvent,
+    ProgressEvent,
+    ProgressScope,
+    RegisterEvent,
+    ShowEvent,
+    TerminalStatus,
+)
 
 
 @dataclass(slots=True)
@@ -58,33 +67,29 @@ class ProgressState:
 
     def apply(self, event: ProgressEvent) -> set[Hashable]:
         """Apply one event and return every target whose rendered state changed."""
-        if event.kind is EventKind.REGISTER:
+        if isinstance(event, RegisterEvent):
             return self._register(event)
 
         target_state = self._stored(event.progress_key)
         if target_state.terminal_status is not None:
             return set()
 
-        if event.kind is EventKind.ADVANCE:
-            return self._advance(event, target_state)
-        if event.kind is EventKind.SHOW:
-            return self._show(event, target_state)
-        if event.kind is EventKind.POLLING:
-            return self._polling(event, target_state)
-        return self._finish(event, target_state)
+        match event:
+            case AdvanceEvent():
+                return self._advance(event, target_state)
+            case ShowEvent():
+                return self._show(event, target_state)
+            case PollingEvent():
+                return self._polling(event, target_state)
+            case FinishEvent():
+                return self._finish(event, target_state)
 
     def _stored(self, progress_key: Hashable) -> _TargetState:
         """Return the mutable record owned exclusively by this reducer."""
         return self._targets[progress_key]
 
-    def _register(self, event: ProgressEvent) -> set[Hashable]:
+    def _register(self, event: RegisterEvent) -> set[Hashable]:
         scope = event.scope
-        if scope is None:
-            raise ValueError("register event requires scope")
-        label = event.label
-        if label is None:
-            raise ValueError("register event requires label")
-
         existing = self._targets.get(event.progress_key)
         if existing is not None and existing.terminal_status is None:
             if existing.scope is not scope:
@@ -98,7 +103,7 @@ class ProgressState:
         )
         target_state = _TargetState(
             scope=scope,
-            label=label,
+            label=event.label,
             total=event.total,
             visible=event.visible,
             batch_color=event.batch_color,
@@ -110,17 +115,14 @@ class ProgressState:
         return {event.progress_key, *members}
 
     def _advance(
-        self, event: ProgressEvent, target_state: _TargetState
+        self, event: AdvanceEvent, target_state: _TargetState
     ) -> set[Hashable]:
-        amount = event.amount
-        if amount is None:
-            raise ValueError("advance event requires amount")
-        target_state.completed += amount
+        target_state.completed += event.amount
         if event.loss is not None:
             target_state.loss = event.loss
         return {event.progress_key}
 
-    def _show(self, event: ProgressEvent, target_state: _TargetState) -> set[Hashable]:
+    def _show(self, event: ShowEvent, target_state: _TargetState) -> set[Hashable]:
         if (
             target_state.message == event.message
             and target_state.service_job_id is None
@@ -134,7 +136,7 @@ class ProgressState:
         return {event.progress_key}
 
     def _polling(
-        self, event: ProgressEvent, target_state: _TargetState
+        self, event: PollingEvent, target_state: _TargetState
     ) -> set[Hashable]:
         if (
             target_state.message,
@@ -157,13 +159,8 @@ class ProgressState:
         target_state.max_retries = event.max_retries
         return {event.progress_key}
 
-    def _finish(
-        self, event: ProgressEvent, target_state: _TargetState
-    ) -> set[Hashable]:
-        terminal_status = event.terminal_status
-        if terminal_status is None:
-            raise ValueError("finish event requires terminal_status")
-
+    def _finish(self, event: FinishEvent, target_state: _TargetState) -> set[Hashable]:
+        terminal_status = event.status
         self._clear_polling(target_state)
         target_state.job_status = event.job_status
         target_state.terminal_status = terminal_status

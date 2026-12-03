@@ -31,7 +31,7 @@ from divi.exceptions import (
     IncrementalEvolutionUnavailableError,
     VJPUnavailableError,
 )
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import build_polling_event
 
 from ._compilation import _batch_has_free_parameters, _build_preamble, _compile_batch
 from ._result_keys_operations import (
@@ -66,7 +66,7 @@ def _wait_for_async_result(
 
         def progress_callback(n_polls, status):
             emit(
-                ProgressEvent.polling(
+                build_polling_event(
                     progress_key,
                     job_id=job_id,
                     status=status,

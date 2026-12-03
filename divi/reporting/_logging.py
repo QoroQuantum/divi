@@ -12,7 +12,14 @@ from collections.abc import Set as AbstractSet
 
 from rich.logging import RichHandler
 
-from ._events import EventKind, ProgressEvent
+from ._events import (
+    AdvanceEvent,
+    FinishEvent,
+    PollingEvent,
+    ProgressEvent,
+    RegisterEvent,
+    ShowEvent,
+)
 from ._rich import render_status_text
 from ._state import ProgressState
 
@@ -52,37 +59,29 @@ def disable_logging() -> None:
 
 def log_progress_event(event: ProgressEvent) -> None:
     """Log one progress event without configuring the application logger."""
-    if event.kind is EventKind.REGISTER:
-        if event.label is not None:
+    match event:
+        case RegisterEvent():
             logger.info("%s", event.label)
-        return
-
-    if event.kind is EventKind.ADVANCE:
-        message = f"Progress advanced by {event.amount}"
-        if event.loss is not None:
-            message += f" (loss={float(event.loss):.6f})"
-        logger.info("%s", message)
-        return
-
-    if event.kind is EventKind.SHOW:
-        if event.message:
-            logger.info("%s", event.message)
-        return
-
-    if event.kind is EventKind.POLLING:
-        limit = "∞" if event.max_retries is None else event.max_retries
-        logger.info(
-            "Job %s is %s. Polling attempt %s / %s",
-            event.service_job_id,
-            event.job_status,
-            event.poll_attempt,
-            limit,
-        )
-        return
-
-    if event.kind is EventKind.FINISH:
-        detail = f" ({event.detail})" if event.detail else ""
-        logger.info("%s%s", event.terminal_status, detail)
+        case AdvanceEvent():
+            message = f"Progress advanced by {event.amount}"
+            if event.loss is not None:
+                message += f" (loss={float(event.loss):.6f})"
+            logger.info("%s", message)
+        case ShowEvent():
+            if event.message:
+                logger.info("%s", event.message)
+        case PollingEvent():
+            limit = "∞" if event.max_retries is None else event.max_retries
+            logger.info(
+                "Job %s is %s. Polling attempt %s / %s",
+                event.service_job_id,
+                event.job_status,
+                event.poll_attempt,
+                limit,
+            )
+        case FinishEvent():
+            detail = f" ({event.detail})" if event.detail else ""
+            logger.info("%s%s", event.status, detail)
 
 
 def diagnose_reporting_failure(exc: Exception, *, include_traceback: bool) -> None:

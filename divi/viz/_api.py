@@ -45,7 +45,7 @@ import numpy.typing as npt
 from sklearn.decomposition import PCA
 
 from divi.circuits._conversions import _real_float_array
-from divi.reporting._events import ProgressEmitter, ProgressEvent
+from divi.reporting._events import AdvanceEvent, ProgressEmitter, ShowEvent
 from divi.reporting._session import run_in_scope
 
 from ._gradients import GradientMethod, _compute_finite_difference_gradients
@@ -153,17 +153,15 @@ def _evaluate_param_sets_reported(
     """Single batched evaluation with start/finish messaging."""
     n_points = int(param_sets.shape[0])
     program._progress_emitter(
-        ProgressEvent.show(
+        ShowEvent(
             program._progress_key,
             f"💸 divi.viz {scan_label}: evaluating {n_points} parameter set(s)",
         )
     )
     values = _evaluate_param_sets(program, param_sets)
+    program._progress_emitter(AdvanceEvent(program._progress_key, amount=n_points))
     program._progress_emitter(
-        ProgressEvent.advance(program._progress_key, amount=n_points)
-    )
-    program._progress_emitter(
-        ProgressEvent.show(
+        ShowEvent(
             program._progress_key,
             f"divi.viz {scan_label}: finished ({n_points} evaluations).",
         )
@@ -937,7 +935,7 @@ def compute_hessian(
     c = _resolve_param_vector(center, n_params=n_params, source="center")
 
     program._progress_emitter(
-        ProgressEvent.show(program._progress_key, "💸 divi.viz Hessian: evaluating")
+        ShowEvent(program._progress_key, "💸 divi.viz Hessian: evaluating")
     )
     if gradient_method is GradientMethod.PROGRAM:
         H = program._evaluate_hessian(c)
@@ -1047,12 +1045,12 @@ def run_neb(
         perp_grads = _neb_perpendicular_gradients(chain, grads)
 
         program._progress_emitter(
-            ProgressEvent.show(
+            ShowEvent(
                 program._progress_key,
                 f"divi.viz NEB: step {step + 1}/{n_steps}",
             )
         )
-        program._progress_emitter(ProgressEvent.advance(program._progress_key))
+        program._progress_emitter(AdvanceEvent(program._progress_key))
 
         displacement = learning_rate * perp_grads
         chain[1:-1] = interior - displacement
@@ -1066,7 +1064,7 @@ def run_neb(
             max_disp = float(np.max(np.linalg.norm(displacement, axis=1)))
             if max_disp < convergence_tol:
                 program._progress_emitter(
-                    ProgressEvent.show(
+                    ShowEvent(
                         program._progress_key,
                         f"divi.viz NEB: converged at step {step + 1} "
                         f"(max displacement {max_disp:.2e} < {convergence_tol:.2e})",

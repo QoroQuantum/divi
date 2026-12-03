@@ -21,7 +21,7 @@ from divi.qprog.algorithms import (
 )
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import BinaryOptimizationProblem, MaxCutProblem
-from divi.reporting._events import EventKind, ProgressEvent
+from divi.reporting._events import AdvanceEvent, ShowEvent
 from divi.viz import (
     compute_hessian,
     run_neb,
@@ -115,10 +115,7 @@ class TestDirectAPI:
         direct.assert_called_once()
         session.__enter__.assert_called_once_with()
         session.__exit__.assert_called_once_with(None, None, None)
-        assert any(
-            event.kind == ProgressEvent.show(vqe_program._progress_key, "").kind
-            for event in emitted
-        )
+        assert any(isinstance(event, ShowEvent) for event in emitted)
 
     def test_scan_closes_direct_session_on_validation_error(self, vqe_program, mocker):
         session = mocker.MagicMock()
@@ -877,11 +874,7 @@ def test_evaluate_param_sets_reported_emits_progress(mocker):
 
     np.testing.assert_array_equal(values, [1.0, 2.0, 3.0])
     events = [c.args[0] for c in program._progress_emitter.call_args_list]
-    assert [e.kind for e in events] == [
-        EventKind.SHOW,
-        EventKind.ADVANCE,
-        EventKind.SHOW,
-    ]
+    assert [type(e) for e in events] == [ShowEvent, AdvanceEvent, ShowEvent]
     assert all(e.progress_key is program._progress_key for e in events)
     assert "evaluating 3 parameter set(s)" in events[0].message
     assert events[1].amount == 3

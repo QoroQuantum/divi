@@ -18,7 +18,7 @@ from divi.backends._cancellation import _funnel_sigint_to
 from divi.circuits import MetaCircuit
 from divi.exceptions import VJPUnavailableError
 from divi.hamiltonians.trotterization import ExactTrotterization
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ShowEvent
 
 from ._compilation import (
     _insert_unmeasured_rows,
@@ -97,7 +97,7 @@ def _report_pipeline_stage(env: "PipelineEnv", stage_name: str | None) -> None:
         return
     emit, key = env._progress
     message = f"Pipeline: {stage_name}" if stage_name else ""
-    emit(ProgressEvent.show(key, message))
+    emit(ShowEvent(key, message))
 
 
 def _has_custom_dry_expand(stage: Stage) -> bool:

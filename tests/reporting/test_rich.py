@@ -18,7 +18,15 @@ from rich.status import Status
 
 import divi.reporting._rich as rich_module
 from divi.backends._job_status import JobStatus
-from divi.reporting._events import ProgressEvent, ProgressScope, TerminalStatus
+from divi.reporting._events import (
+    AdvanceEvent,
+    FinishEvent,
+    ProgressScope,
+    RegisterEvent,
+    ShowEvent,
+    TerminalStatus,
+    build_polling_event,
+)
 from divi.reporting._rich import (
     BatchIndicatorColumn,
     ConditionalSpinnerColumn,
@@ -67,7 +75,7 @@ def failure_from_backend() -> RuntimeError:
 def registered_program_state() -> ProgressState:
     """Create state containing one visible program row."""
     state = ProgressState()
-    state.apply(ProgressEvent.register("p", ProgressScope.PROGRAM, "Program", 3))
+    state.apply(RegisterEvent("p", ProgressScope.PROGRAM, "Program", 3))
     return state
 
 
@@ -75,11 +83,11 @@ def completed_poll_then_next_phase_state() -> ProgressState:
     """Create state after a completed poll transitions to another phase."""
     state = registered_program_state()
     state.apply(
-        ProgressEvent.polling(
+        build_polling_event(
             "p", job_id="abc-def", status=JobStatus.COMPLETED, attempt=2, limit=None
         )
     )
-    state.apply(ProgressEvent.show("p", "next phase"))
+    state.apply(ShowEvent("p", "next phase"))
     return state
 
 
@@ -109,8 +117,8 @@ def task_for_target(column, target):
 )
 def test_terminal_status_renders_icon_and_final_loss(status, icon, punctuation):
     state = registered_program_state()
-    state.apply(ProgressEvent.advance("p", loss=-0.123456789))
-    state.apply(ProgressEvent.finish("p", status, detail="details"))
+    state.apply(AdvanceEvent("p", loss=-0.123456789))
+    state.apply(FinishEvent("p", status, detail="details"))
 
     text = render_status_text(state.get("p"))
 
@@ -130,7 +138,7 @@ def test_terminal_status_renders_icon_and_final_loss(status, icon, punctuation):
 def test_polling_renders_short_job_id_and_highlights_it(attempt, limit, expected):
     state = registered_program_state()
     state.apply(
-        ProgressEvent.polling(
+        build_polling_event(
             "p",
             job_id="abc-def",
             status=JobStatus.RUNNING,
@@ -164,7 +172,7 @@ def test_active_target_shows_spinner_and_terminal_target_hides_it():
 
     assert isinstance(column.render(task_for_target(column, state.get("p"))), Spinner)
 
-    state.apply(ProgressEvent.finish("p", TerminalStatus.SUCCESS))
+    state.apply(FinishEvent("p", TerminalStatus.SUCCESS))
     assert str(column.render(task_for_target(column, state.get("p")))) == ""
 
 
@@ -175,7 +183,7 @@ def test_progress_bearing_column_renders_program_and_preparation_progress():
     program_text = column.render(task_for_target(column, state.get("p")))
 
     state.apply(
-        ProgressEvent.register(
+        RegisterEvent(
             "preparation",
             ProgressScope.PREPARATION,
             "Submitting circuits",
@@ -184,7 +192,7 @@ def test_progress_bearing_column_renders_program_and_preparation_progress():
     )
     preparation_text = column.render(task_for_target(column, state.get("preparation")))
 
-    state.apply(ProgressEvent.register("batch", ProgressScope.BATCH, "Batch", None))
+    state.apply(RegisterEvent("batch", ProgressScope.BATCH, "Batch", None))
     batch_text = column.render(task_for_target(column, state.get("batch")))
 
     assert str(program_text) == "Program"
@@ -195,7 +203,7 @@ def test_progress_bearing_column_renders_program_and_preparation_progress():
 def test_batch_indicator_uses_state_assigned_colour():
     state = registered_program_state()
     state.apply(
-        ProgressEvent.register(
+        RegisterEvent(
             "batch",
             ProgressScope.BATCH,
             "Batch",
@@ -261,9 +269,7 @@ def test_ensemble_view_honours_state_row_visibility():
     console, output = captured_console(force_terminal=True)
     state = ProgressState(hide_successful_programs=True)
     affected = state.apply(
-        ProgressEvent.register(
-            "p", ProgressScope.PROGRAM, "Hidden program", 1, visible=False
-        )
+        RegisterEvent("p", ProgressScope.PROGRAM, "Hidden program", 1, visible=False)
     )
     render, close = make_ensemble_view(console, is_jupyter=True)
 
@@ -271,7 +277,7 @@ def test_ensemble_view_honours_state_row_visibility():
         render(state, affected)
         assert "Hidden program" not in output.getvalue()
 
-        affected = state.apply(ProgressEvent.finish("p", TerminalStatus.FAILED))
+        affected = state.apply(FinishEvent("p", TerminalStatus.FAILED))
         render(state, affected)
     finally:
         close()
@@ -310,7 +316,7 @@ def test_ensemble_view_rows_carry_target_state(mocker):
         render(
             state,
             state.apply(
-                ProgressEvent.register(
+                RegisterEvent(
                     "batch",
                     ProgressScope.BATCH,
                     "Batch",
@@ -320,8 +326,8 @@ def test_ensemble_view_rows_carry_target_state(mocker):
                 )
             ),
         )
-        render(state, state.apply(ProgressEvent.advance("p")))
-        render(state, state.apply(ProgressEvent.finish("p", TerminalStatus.FAILED)))
+        render(state, state.apply(AdvanceEvent("p")))
+        render(state, state.apply(FinishEvent("p", TerminalStatus.FAILED)))
     finally:
         close()
 
@@ -452,7 +458,7 @@ def test_standalone_view_logs_terminal_state_with_service_status(caplog):
     with caplog.at_level(logging.INFO, logger="divi"):
         render(state, {"p"})
         affected = state.apply(
-            ProgressEvent.finish(
+            FinishEvent(
                 "p",
                 TerminalStatus.FAILED,
                 job_status=JobStatus.TIMED_OUT,

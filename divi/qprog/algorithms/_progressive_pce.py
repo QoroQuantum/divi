@@ -27,7 +27,7 @@ from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
 from divi.qprog.checkpointing.write import write_program_completion
 from divi.qprog.problems import BinaryOptimizationProblem
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ShowEvent
 from divi.reporting._session import run_in_scope
 
 from ._pce import (
@@ -366,7 +366,7 @@ class ProgressivePCE(PCE):
             position = self._attempt_steps + 1
             attempt = f", attempt {self._attempt + 1}" if self._max_restarts else ""
             self._progress_emitter(
-                ProgressEvent.show(
+                ShowEvent(
                     self._progress_key,
                     f"Step {position}/{self._max_steps}{attempt} (alpha={alpha:.3g})",
                 )

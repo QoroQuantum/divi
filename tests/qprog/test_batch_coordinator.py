@@ -33,9 +33,13 @@ from divi.qprog._batch_coordinator import (
 )
 from divi.qprog.ensembles import BatchConfig, BatchMode
 from divi.reporting._events import (
-    EventKind,
+    AdvanceEvent,
+    FinishEvent,
+    PollingEvent,
     ProgressEvent,
     ProgressScope,
+    RegisterEvent,
+    ShowEvent,
     TerminalStatus,
 )
 from divi.reporting._state import ProgressState
@@ -111,7 +115,7 @@ class _SubmissionCounter:
         self.reached = Event()
 
     def __call__(self, event: ProgressEvent) -> None:
-        if event.kind is EventKind.ADVANCE:
+        if isinstance(event, AdvanceEvent):
             with self._lock:
                 self._count += 1
                 if self._count >= self._target:
@@ -204,7 +208,7 @@ def _batch_registrations(emitted: list[ProgressEvent]) -> list[ProgressEvent]:
     return [
         event
         for event in emitted
-        if event.kind is EventKind.REGISTER and event.scope is ProgressScope.BATCH
+        if isinstance(event, RegisterEvent) and event.scope is ProgressScope.BATCH
     ]
 
 
@@ -872,17 +876,17 @@ class TestBatchProgress:
         batch_events = [
             event
             for event in emitted
-            if event.scope is ProgressScope.BATCH
+            if (isinstance(event, RegisterEvent) and event.scope is ProgressScope.BATCH)
             or event.progress_key == emitted[-1].progress_key
         ]
         register, finish = batch_events
-        assert register.kind is EventKind.REGISTER
+        assert isinstance(register, RegisterEvent)
         assert register.scope is ProgressScope.BATCH
         assert register.label == "Batch (1 circuit, 1 program)"
         assert register.program_keys == ("p1",)
-        assert finish.kind is EventKind.FINISH
+        assert isinstance(finish, FinishEvent)
         assert finish.progress_key == register.progress_key
-        assert finish.terminal_status is TerminalStatus.SUCCESS
+        assert finish.status is TerminalStatus.SUCCESS
 
     def test_default_no_op_emitter_keeps_standalone_coordinator_quiet(
         self, capsys, caplog
@@ -956,8 +960,8 @@ class TestBatchProgress:
         coord.submit("p1", {"c1": "q"})
 
         finish = emitted[-1]
-        assert finish.kind is EventKind.FINISH
-        assert finish.terminal_status is TerminalStatus.SUCCESS
+        assert isinstance(finish, FinishEvent)
+        assert finish.status is TerminalStatus.SUCCESS
         assert finish.job_status is job_status
 
     def test_polling_reports_the_backend_retry_limit(self):
@@ -970,7 +974,7 @@ class TestBatchProgress:
 
         coord.submit("p1", {"c1": "q"})
 
-        polling = [event for event in emitted if event.kind is EventKind.POLLING]
+        polling = [event for event in emitted if isinstance(event, PollingEvent)]
         assert [event.max_retries for event in polling] == [7]
 
     def test_polling_waits_quietly_and_cancellably_for_the_submitted_job(
@@ -1007,9 +1011,7 @@ class TestBatchProgress:
         assert len(set(targets)) == 32
 
         state = ProgressState()
-        state.apply(
-            ProgressEvent.register("p1", ProgressScope.PROGRAM, "Program p1", 32)
-        )
+        state.apply(RegisterEvent("p1", ProgressScope.PROGRAM, "Program p1", 32))
         for event in emitted:
             state.apply(event)
         assert (
@@ -1060,7 +1062,7 @@ class TestBatchProgress:
         prep_events = [
             event for event in emitted if event.progress_key == "preparation"
         ]
-        assert prep_events == [ProgressEvent.advance("preparation")]
+        assert prep_events == [AdvanceEvent("preparation")]
 
     def test_polling_normalises_job_status_to_canonical_enum(self, async_backend):
         emitted: list[ProgressEvent] = []
@@ -1072,7 +1074,7 @@ class TestBatchProgress:
         event = emitted[-1]
         assert completed.results[0]["label"] == "c1"
         assert completed.run_time == 2.5
-        assert event.kind is EventKind.POLLING
+        assert isinstance(event, PollingEvent)
         assert event.progress_key == "registered-batch"
         assert event.job_status is JobStatus.RUNNING
         assert event.max_retries is None
@@ -1090,7 +1092,7 @@ class TestBatchProgress:
         assert completed.results[0]["label"] == "c1"
         assert completed.run_time == 2.5
         assert emitted == [
-            ProgressEvent.show(
+            ShowEvent(
                 "registered-batch",
                 "Backend status BACKEND_SPECIFIC_WAIT for job job-1 (attempt 2)",
             )
@@ -1105,13 +1107,11 @@ class TestBatchProgress:
         batch_events = [
             event
             for event in emitted
-            if event.kind in {EventKind.REGISTER, EventKind.FINISH}
+            if isinstance(event, (RegisterEvent, FinishEvent))
         ]
 
         state = ProgressState()
-        state.apply(
-            ProgressEvent.register("p1", ProgressScope.PROGRAM, "Program p1", 1)
-        )
+        state.apply(RegisterEvent("p1", ProgressScope.PROGRAM, "Program p1", 1))
         state.apply(batch_events[0])
         assert state.get("p1").batch_color == batch_events[0].batch_color
 
@@ -1134,10 +1134,10 @@ class TestBatchProgress:
             coord.submit("p1", {"c1": "q1"})
 
         register, finish = emitted
-        assert register.kind is EventKind.REGISTER
-        assert finish.kind is EventKind.FINISH
+        assert isinstance(register, RegisterEvent)
+        assert isinstance(finish, FinishEvent)
         assert finish.progress_key == register.progress_key
-        assert finish.terminal_status is TerminalStatus.FAILED
+        assert finish.status is TerminalStatus.FAILED
         assert finish.detail.startswith("ValueError:")
 
     def test_backend_failure_finishes_batch_as_failed(self, mocker):
@@ -1152,10 +1152,10 @@ class TestBatchProgress:
             coord.submit("p1", {"c1": "q1"})
 
         register, finish = emitted
-        assert register.kind is EventKind.REGISTER
-        assert finish.kind is EventKind.FINISH
+        assert isinstance(register, RegisterEvent)
+        assert isinstance(finish, FinishEvent)
         assert finish.progress_key == register.progress_key
-        assert finish.terminal_status is TerminalStatus.FAILED
+        assert finish.status is TerminalStatus.FAILED
         assert finish.detail == "RuntimeError: backend failed"
 
     @pytest.mark.parametrize(
@@ -1177,13 +1177,11 @@ class TestBatchProgress:
 
         register, polling, finish = emitted
         assert polling.job_status is JobStatus.RUNNING
-        assert finish.terminal_status is terminal_status
+        assert finish.status is terminal_status
         assert finish.job_status is job_status
 
         state = ProgressState()
-        state.apply(
-            ProgressEvent.register("p1", ProgressScope.PROGRAM, "Program p1", 1)
-        )
+        state.apply(RegisterEvent("p1", ProgressScope.PROGRAM, "Program p1", 1))
         state.apply(register)
         state.apply(polling)
         state.apply(finish)
@@ -1215,10 +1213,10 @@ class TestBatchProgress:
             coord.submit("p1", {"c1": "q1"})
 
         register, finish = emitted
-        assert register.kind is EventKind.REGISTER
-        assert finish.kind is EventKind.FINISH
+        assert isinstance(register, RegisterEvent)
+        assert isinstance(finish, FinishEvent)
         assert finish.progress_key == register.progress_key
-        assert finish.terminal_status is TerminalStatus.CANCELLED
+        assert finish.status is TerminalStatus.CANCELLED
 
     def test_success_follows_parsing_but_precedes_future_release(self, async_backend):
         entry = _make_entry({"c1": "qasm"})
@@ -1227,8 +1225,8 @@ class TestBatchProgress:
 
         def _record(event: ProgressEvent) -> None:
             if (
-                event.kind is EventKind.FINISH
-                and event.terminal_status is TerminalStatus.SUCCESS
+                isinstance(event, FinishEvent)
+                and event.status is TerminalStatus.SUCCESS
             ):
                 future_done_at_success.append(entry.future.done())
 

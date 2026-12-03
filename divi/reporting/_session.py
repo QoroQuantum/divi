@@ -24,9 +24,11 @@ from divi.backends._cancellation import _funnel_sigint_to
 from divi.exceptions import ExecutionCancelledError
 
 from ._events import (
+    FinishEvent,
     ProgressEmitter,
     ProgressEvent,
     ProgressScope,
+    RegisterEvent,
     TerminalStatus,
     discard_progress_event,
 )
@@ -344,9 +346,7 @@ def open_run_scope(
             ProgressSession.direct(ProgressState()) as session,
             bind_run_scope(RunScope(event, session.emit)),
         ):
-            session.emit(
-                ProgressEvent.register(key, ProgressScope.PROGRAM, label, total)
-            )
+            session.emit(RegisterEvent(key, ProgressScope.PROGRAM, label, total))
             terminal_status, job_status, detail = (
                 TerminalStatus.SUCCESS,
                 None,
@@ -362,7 +362,7 @@ def open_run_scope(
             finally:
                 if session.state.get(key).terminal_status is None:
                     session.emit(
-                        ProgressEvent.finish(
+                        FinishEvent(
                             key, terminal_status, job_status=job_status, detail=detail
                         )
                     )

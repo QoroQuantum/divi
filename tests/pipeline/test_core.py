@@ -70,7 +70,7 @@ from divi.pipeline.stages import (
     PreprocessStage,
     TrotterSpecStage,
 )
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ProgressEvent, ShowEvent, build_polling_event
 from tests._helpers import (
     FakeAsyncBackend,
     block_until_cancelled,
@@ -1121,8 +1121,8 @@ class TestPipelineProgressEvents:
         pipeline.run_forward_pass("x", dummy_pipeline_env)
 
         assert events == [
-            ProgressEvent.show("program", "Pipeline: DummySpecStage"),
-            ProgressEvent.show("program", "Pipeline: MeasurementStage"),
+            ShowEvent("program", "Pipeline: DummySpecStage"),
+            ShowEvent("program", "Pipeline: MeasurementStage"),
         ]
 
     def test_reports_spec_stage_name_on_spec_only_expansion(self, dummy_pipeline_env):
@@ -1132,7 +1132,7 @@ class TestPipelineProgressEvents:
         pipeline = CircuitPipeline(stages=two_group_pipeline_stages())
         pipeline.run_spec_stage("x", dummy_pipeline_env)
 
-        assert events == [ProgressEvent.show("program", "Pipeline: DummySpecStage")]
+        assert events == [ShowEvent("program", "Pipeline: DummySpecStage")]
 
     def test_reports_each_bundle_stage_in_order(self, dummy_pipeline_env):
         events: list[ProgressEvent] = []
@@ -1144,9 +1144,9 @@ class TestPipelineProgressEvents:
         pipeline.run_forward_pass("x", dummy_pipeline_env)
 
         assert events == [
-            ProgressEvent.show("program", "Pipeline: DummySpecStage"),
-            ProgressEvent.show("program", "Pipeline: MeasurementStage"),
-            ProgressEvent.show("program", "Pipeline: FanoutAndSumStage:fold"),
+            ShowEvent("program", "Pipeline: DummySpecStage"),
+            ShowEvent("program", "Pipeline: MeasurementStage"),
+            ShowEvent("program", "Pipeline: FanoutAndSumStage:fold"),
         ]
 
     def test_run_clears_phase_in_finally_on_success(self, dummy_pipeline_env):
@@ -1164,7 +1164,7 @@ class TestPipelineProgressEvents:
             execute_fn=execute_after_checkpoint,
         )
 
-        assert events == [ProgressEvent.show("program", "")]
+        assert events == [ShowEvent("program", "")]
 
     def test_missing_emitter_does_not_break_forward_pass(self, dummy_pipeline_env):
         assert dummy_pipeline_env._progress is None
@@ -1184,7 +1184,7 @@ class TestPipelineProgressEvents:
         pipeline = CircuitPipeline(stages=two_group_pipeline_stages())
         with pytest.raises(RuntimeError, match="backend exploded"):
             pipeline.run(initial_spec="x", env=dummy_pipeline_env, execute_fn=boom)
-        assert events == [ProgressEvent.show("program", "")]
+        assert events == [ShowEvent("program", "")]
 
 
 _SPEC_TOKEN = object()
@@ -1379,7 +1379,7 @@ class TestWaitForAsyncResult:
         _wait_for_async_result(backend, ExecutionResult(job_id="job_poll"), env)
 
         assert events == [
-            ProgressEvent.polling(
+            build_polling_event(
                 "program",
                 job_id="job_poll",
                 status=JobStatus.RUNNING,
@@ -1416,7 +1416,7 @@ class TestWaitForAsyncResult:
         _wait_for_async_result(backend, ExecutionResult(job_id="job_poll"), env)
 
         assert events == [
-            ProgressEvent.show(
+            ShowEvent(
                 "program",
                 "Backend status BACKEND_SPECIFIC_WAIT for job job_poll (attempt 3)",
             )

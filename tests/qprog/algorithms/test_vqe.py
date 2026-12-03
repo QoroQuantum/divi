@@ -34,7 +34,7 @@ from divi.qprog.optimizers import (
     ScipyOptimizer,
 )
 from divi.qprog.problems import HamiltonianProblem, MolecularProblem
-from divi.reporting._events import EventKind, TerminalStatus
+from divi.reporting._events import FinishEvent, TerminalStatus
 from tests._helpers import WATER_ATOM, exact_match, run_mean_field
 from tests.qprog._program_contracts import (
     ObservableMeasuringContractsBase,
@@ -256,10 +256,10 @@ def test_standalone_sampling_uses_one_direct_progress_session(
     assert len(recording_direct_sessions) == 1
     session = recording_direct_sessions[0]
     terminal_events = [
-        event for event in session.emitted if event.kind is EventKind.FINISH
+        event for event in session.emitted if isinstance(event, FinishEvent)
     ]
     assert len(terminal_events) == 1
-    assert terminal_events[0].terminal_status is TerminalStatus.SUCCESS
+    assert terminal_events[0].status is TerminalStatus.SUCCESS
     assert session.state.get(vqe._progress_key).terminal_status is (
         TerminalStatus.SUCCESS
     )

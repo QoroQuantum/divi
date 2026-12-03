@@ -30,7 +30,7 @@ from divi.qprog.initial_states import (
     SuperpositionState,
     ZerosState,
 )
-from divi.reporting._events import ProgressEvent, TerminalStatus
+from divi.reporting._events import FinishEvent, TerminalStatus
 from tests._helpers import exact_match
 from tests.qprog._program_contracts import ObservableMeasuringContractsBase
 
@@ -345,7 +345,7 @@ class TestTimeEvolutionRun:
 
         session = recording_direct_sessions[0]
         assert (
-            ProgressEvent.finish(
+            FinishEvent(
                 te._progress_key,
                 TerminalStatus.SUCCESS,
                 detail="Finished successfully!",

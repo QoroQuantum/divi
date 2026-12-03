@@ -41,7 +41,7 @@ from divi.qprog._program_checkpoint import _to_jsonable, require_state_keys
 from divi.qprog.initial_states import InitialState
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.problems import QAOAProblem
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ShowEvent
 from divi.reporting._session import run_in_scope
 
 logger = logging.getLogger(__name__)
@@ -405,7 +405,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     ) -> Self:
         """Run measurement circuits with the given parameters and decode the solution."""
         self._progress_emitter(
-            ProgressEvent.show(self._progress_key, "🏁 Computing Final Solution 🏁")
+            ShowEvent(self._progress_key, "🏁 Computing Final Solution 🏁")
         )
 
         super().sample_solution(self._resolve_sample_params(params), **kwargs)
@@ -416,7 +416,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         self._results["decoded_solution"] = self._decode_solution_fn(best_bitstring)
 
         self._progress_emitter(
-            ProgressEvent.show(self._progress_key, "🏁 Computed Final Solution! 🏁")
+            ShowEvent(self._progress_key, "🏁 Computed Final Solution! 🏁")
         )
         return self
 

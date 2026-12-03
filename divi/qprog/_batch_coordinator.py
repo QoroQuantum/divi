@@ -35,10 +35,13 @@ from divi.backends._cancellation import (
 from divi.circuits import CircuitPayload, flatten_bound_payloads
 from divi.exceptions import ExecutionCancelledError
 from divi.reporting._events import (
+    AdvanceEvent,
+    FinishEvent,
     ProgressEmitter,
-    ProgressEvent,
     ProgressScope,
+    RegisterEvent,
     TerminalStatus,
+    build_polling_event,
     discard_progress_event,
 )
 
@@ -399,7 +402,7 @@ class _BatchCoordinator:
         # on first submit so multi-iteration programs don't reset the
         # bar mid-run.
         if first_submit and self._preparation_key is not None:
-            self._progress_emitter(ProgressEvent.advance(self._preparation_key))
+            self._progress_emitter(AdvanceEvent(self._preparation_key))
 
         # Block until this program's results are ready.
         return future.result()
@@ -480,7 +483,7 @@ class _BatchCoordinator:
         program_word = "program" if n_programs == 1 else "programs"
         qualifier = f" {flush_group.label}" if flush_group.label else ""
         self._progress_emitter(
-            ProgressEvent.register(
+            RegisterEvent(
                 progress_key,
                 ProgressScope.BATCH,
                 f"Batch{qualifier} ({n_circuits} {circuit_word}, "
@@ -666,7 +669,7 @@ class _BatchCoordinator:
             per_program_runtime = runtime / n_programs
         except ExecutionCancelledError as exc:
             self._progress_emitter(
-                ProgressEvent.finish(
+                FinishEvent(
                     batch_progress_key,
                     TerminalStatus.CANCELLED,
                     detail=str(exc),
@@ -681,7 +684,7 @@ class _BatchCoordinator:
                 else TerminalStatus.FAILED
             )
             self._progress_emitter(
-                ProgressEvent.finish(
+                FinishEvent(
                     batch_progress_key,
                     terminal_status,
                     job_status=job_status,
@@ -691,7 +694,7 @@ class _BatchCoordinator:
             raise
         else:
             self._progress_emitter(
-                ProgressEvent.finish(
+                FinishEvent(
                     batch_progress_key,
                     TerminalStatus.SUCCESS,
                     job_status=final_job_status,
@@ -722,7 +725,7 @@ class _BatchCoordinator:
 
         def _progress_callback(n_polls, job_status):
             self._progress_emitter(
-                ProgressEvent.polling(
+                build_polling_event(
                     batch_progress_key,
                     job_id=job_id,
                     status=job_status,

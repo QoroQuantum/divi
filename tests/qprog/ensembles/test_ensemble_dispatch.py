@@ -49,9 +49,10 @@ from divi.qprog.optimizers import MonteCarloOptimizer, ScipyMethod, ScipyOptimiz
 from divi.qprog.problems import GraphPartitioningConfig, MaxCutProblem
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 from divi.reporting._events import (
-    EventKind,
-    ProgressEvent,
+    FinishEvent,
     ProgressScope,
+    RegisterEvent,
+    ShowEvent,
     TerminalStatus,
     discard_progress_event,
 )
@@ -316,9 +317,9 @@ class TestProgramEnsemble:
         ensemble.reset()
 
         finished = {
-            event.progress_key: event.terminal_status
+            event.progress_key: event.status
             for event in session.events
-            if event.kind is EventKind.FINISH
+            if isinstance(event, FinishEvent)
         }
         assert finished == {
             program._progress_key: TerminalStatus.CANCELLED,
@@ -593,7 +594,7 @@ class TestProgramEnsemble:
         def _assert_registered(executor, program, task_fn):
             target = program._progress_key
             assert any(
-                event.kind is EventKind.REGISTER and event.progress_key == target
+                isinstance(event, RegisterEvent) and event.progress_key == target
                 for event in session.events
             )
             return original_add(executor, program, task_fn)
@@ -641,9 +642,7 @@ class TestProgramEnsemble:
         program_ensemble._start_progress_session(batching_enabled=False)
         program = program_ensemble.programs["prog1"]
 
-        sessions[0].emit(
-            ProgressEvent.finish(program._progress_key, TerminalStatus.FAILED)
-        )
+        sessions[0].emit(FinishEvent(program._progress_key, TerminalStatus.FAILED))
 
         failed_compact_state = sessions[0].state
         assert failed_compact_state.get(program._progress_key).visible is True
@@ -700,7 +699,7 @@ class TestProgramEnsemble:
         caplog.clear()
         with caplog.at_level("INFO", logger="divi"):
             ensemble._progress_emitter(
-                ProgressEvent.show(("workflow", id(ensemble)), "late event")
+                ShowEvent(("workflow", id(ensemble)), "late event")
             )
 
         assert caplog.records == []
@@ -740,9 +739,7 @@ class TestProgramEnsemble:
         session = _RecordingSession(ProgressState())
         target = program_ensemble.programs["prog1"]._progress_key
         session.emit(
-            ProgressEvent.register(
-                target, ProgressScope.PROGRAM, "Program prog1", total=1
-            )
+            RegisterEvent(target, ProgressScope.PROGRAM, "Program prog1", total=1)
         )
         program_ensemble._progress_emitter = session.emit
 
@@ -751,8 +748,8 @@ class TestProgramEnsemble:
         )
 
         assert session.events[-2:] == [
-            ProgressEvent.show(target, "Job failed"),
-            ProgressEvent.finish(target, TerminalStatus.FAILED, detail="Job failed"),
+            ShowEvent(target, "Job failed"),
+            FinishEvent(target, TerminalStatus.FAILED, detail="Job failed"),
         ]
 
     @pytest.mark.parametrize(

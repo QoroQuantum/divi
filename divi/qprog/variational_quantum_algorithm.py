@@ -57,7 +57,7 @@ from divi.qprog.optimizers import (
 )
 from divi.qprog.optimizers._base import _CHECKPOINTABLE_OPTIMIZERS
 from divi.qprog.quantum_program import QuantumProgram
-from divi.reporting._events import ProgressEvent, discard_progress_event
+from divi.reporting._events import AdvanceEvent, ShowEvent, discard_progress_event
 from divi.reporting._session import get_current_run_scope, run_in_scope
 from divi.viz import ProgramViz
 
@@ -1538,7 +1538,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         ):
             self._evaluation_counter += 1
             self._progress_emitter(
-                ProgressEvent.show(
+                ShowEvent(
                     self._progress_key,
                     f"Iteration #{self.current_iteration + 1}: Optimising",
                 )
@@ -1579,7 +1579,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             nonlocal last_grad_norm
 
             self._progress_emitter(
-                ProgressEvent.show(
+                ShowEvent(
                     self._progress_key,
                     f"Iteration #{self.current_iteration + 1}: Computing gradients",
                 )
@@ -1635,7 +1635,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             self.current_iteration += 1
 
             self._progress_emitter(
-                ProgressEvent.advance(
+                AdvanceEvent(
                     self._progress_key,
                     loss=float(current_loss),
                 )
@@ -1659,7 +1659,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 if reason is not None:
                     self._stop_reason = reason
                     self._progress_emitter(
-                        ProgressEvent.show(
+                        ShowEvent(
                             self._progress_key,
                             f"Early stopping triggered: {reason.value}",
                         )
@@ -1680,7 +1680,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             ):
                 raise StopIteration
 
-        self._progress_emitter(ProgressEvent.show(self._progress_key, "Finished Setup"))
+        self._progress_emitter(ShowEvent(self._progress_key, "Finished Setup"))
 
         resolved_initial_params = self._resolve_initial_param_sets(initial_params)
         # Drop results derived from the previous best_params.

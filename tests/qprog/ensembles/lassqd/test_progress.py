@@ -17,7 +17,7 @@ from divi.qprog.ensembles.lassqd._preparation import (
 )
 from divi.qprog.ensembles.lassqd._state import FragmentSpec
 from divi.qprog.problems import MolecularProblem
-from divi.reporting._events import EventKind
+from divi.reporting._events import AdvanceEvent, ShowEvent
 from tests._helpers import bind_test_run_scope
 from tests.qprog.ensembles.lassqd._helpers import (  # noqa: F401
     build_exact_sampler_lassqd,
@@ -77,9 +77,9 @@ def test_a_lucj_fragment_program_reports_through_its_progress_row(dummy_simulato
     shown = [
         event.message
         for event in events
-        if event.kind is EventKind.SHOW and event.message
+        if isinstance(event, ShowEvent) and event.message
     ]
-    advances = [event for event in events if event.kind is EventKind.ADVANCE]
+    advances = [event for event in events if isinstance(event, AdvanceEvent)]
     assert shown[:3] == ["Fragment ROHF", "CCSD seed", "Linear method"]
     assert "Sampling the prepared circuit" in shown
     assert advances and all(event.loss is not None for event in advances)

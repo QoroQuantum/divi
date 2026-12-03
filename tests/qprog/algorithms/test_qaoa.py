@@ -30,7 +30,7 @@ from divi.qprog.problems import (
     MinVertexCoverProblem,
     QAOAProblem,
 )
-from divi.reporting._events import EventKind, TerminalStatus
+from divi.reporting._events import AdvanceEvent, FinishEvent, TerminalStatus
 from tests._helpers import bind_test_run_scope, exact_match
 from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog._program_contracts import (
@@ -387,7 +387,7 @@ class TestQAOAQDriftMultiSample:
         assert qaoa.total_circuit_count > 0
         assert qaoa.total_run_time >= 0
         iteration_events = [
-            event for event in emitted if event.kind is EventKind.ADVANCE
+            event for event in emitted if isinstance(event, AdvanceEvent)
         ]
         assert len(qaoa.losses_history) == len(iteration_events)
         assert qaoa.best_loss < float("inf")
@@ -1049,10 +1049,10 @@ class TestSampleSolution:
         assert len(recording_direct_sessions) == 1
         session = recording_direct_sessions[0]
         terminal_events = [
-            event for event in session.emitted if event.kind is EventKind.FINISH
+            event for event in session.emitted if isinstance(event, FinishEvent)
         ]
         assert len(terminal_events) == 1
-        assert terminal_events[0].terminal_status is TerminalStatus.SUCCESS
+        assert terminal_events[0].status is TerminalStatus.SUCCESS
         assert session.state.get(qaoa._progress_key).terminal_status is (
             TerminalStatus.SUCCESS
         )

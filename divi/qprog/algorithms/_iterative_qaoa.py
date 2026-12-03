@@ -32,7 +32,7 @@ from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
 from divi.qprog.checkpointing.write import write_program_completion
-from divi.reporting._events import ProgressEvent
+from divi.reporting._events import ShowEvent
 from divi.reporting._session import run_in_scope
 
 from ._qaoa import QAOA
@@ -466,9 +466,7 @@ class IterativeQAOA(QAOA):
 
         for depth in range(start_depth, self._max_depth + 1):
             self._progress_emitter(
-                ProgressEvent.show(
-                    self._progress_key, f"Depth {depth}/{self._max_depth}"
-                )
+                ShowEvent(self._progress_key, f"Depth {depth}/{self._max_depth}")
             )
             depth_initial_params = None
 

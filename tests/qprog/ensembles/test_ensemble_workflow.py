@@ -37,9 +37,11 @@ from divi.qprog.ensembles._checkpoint import (
 from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 from divi.reporting._events import (
-    EventKind,
+    FinishEvent,
     ProgressEvent,
     ProgressScope,
+    RegisterEvent,
+    ShowEvent,
     TerminalStatus,
 )
 from divi.reporting._session import ProgressSession
@@ -1722,17 +1724,17 @@ class TestReportingLevels:
         preparation_events = [
             event for event in session.events if event.progress_key == preparation_key
         ]
-        assert [event.kind for event in workflow_events] == [
-            EventKind.REGISTER,
-            EventKind.SHOW,
-            EventKind.FINISH,
+        assert [type(event) for event in workflow_events] == [
+            RegisterEvent,
+            ShowEvent,
+            FinishEvent,
         ]
-        assert preparation_events[0].kind is EventKind.REGISTER
+        assert type(preparation_events[0]) is RegisterEvent
         # These stub programs do not submit circuits. Coordinator coverage
         # separately proves first submissions emit preparation advances.
         assert preparation_events[1:-1] == []
-        assert preparation_events[-1].kind is EventKind.FINISH
-        assert preparation_events[-1].terminal_status is TerminalStatus.SUCCESS
+        assert type(preparation_events[-1]) is FinishEvent
+        assert preparation_events[-1].status is TerminalStatus.SUCCESS
 
     def test_default_level_is_compact(self, dummy_simulator):
         ensemble = _LifecycleEnsemble(backend=dummy_simulator, n_rounds=1)

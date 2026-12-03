@@ -19,9 +19,12 @@ from rich.console import Console
 from divi.exceptions import ExecutionCancelledError
 from divi.reporting import _session as session_module
 from divi.reporting._events import (
-    EventKind,
+    AdvanceEvent,
+    FinishEvent,
     ProgressEvent,
     ProgressScope,
+    RegisterEvent,
+    ShowEvent,
     TerminalStatus,
 )
 from divi.reporting._logging import (
@@ -172,7 +175,7 @@ class _Program:
 
 
 def _collect_finish_events(session):
-    return [event for event in session.emitted if event.kind is EventKind.FINISH]
+    return [event for event in session.emitted if isinstance(event, FinishEvent)]
 
 
 class BlockingAdvanceQueue(Queue[ProgressEvent]):
@@ -190,7 +193,7 @@ class BlockingAdvanceQueue(Queue[ProgressEvent]):
         block: bool = True,
         timeout: float | None = None,
     ) -> None:
-        if self.block_advances and item.kind is EventKind.ADVANCE:
+        if self.block_advances and isinstance(item, AdvanceEvent):
             self.put_started.set()
             if not self.release_put.wait(timeout=2.0):
                 raise TimeoutError("test did not release the blocked queue put")
@@ -200,9 +203,9 @@ class BlockingAdvanceQueue(Queue[ProgressEvent]):
 @pytest.mark.parametrize("session_factory", [make_direct, make_queued])
 def test_session_applies_the_same_event_sequence(session_factory: SessionFactory):
     with session_factory() as session:
-        session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 2))
-        session.emit(ProgressEvent.advance("p"))
-        session.emit(ProgressEvent.finish("p", TerminalStatus.SUCCESS))
+        session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 2))
+        session.emit(AdvanceEvent("p"))
+        session.emit(FinishEvent("p", TerminalStatus.SUCCESS))
 
     target = session.state.get("p")
     assert target.completed == 2
@@ -215,8 +218,8 @@ def test_queued_session_acknowledges_each_dequeued_event_once(monkeypatch, mocke
     monkeypatch.setattr(session_module, "Queue", lambda: event_queue)
 
     with make_queued() as session:
-        session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 1))
-        session.emit(ProgressEvent.finish("p", TerminalStatus.SUCCESS))
+        session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
+        session.emit(FinishEvent("p", TerminalStatus.SUCCESS))
 
     assert task_done.call_count == 2
     assert event_queue.unfinished_tasks == 0
@@ -243,7 +246,7 @@ def test_session_closes_its_selected_view_exactly_once(
         session = ProgressSession.queued(ProgressState(), console=terminal_console())
 
     with session:
-        session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 1))
+        session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
     session.close()
 
     close_view.assert_called_once_with()
@@ -252,10 +255,10 @@ def test_session_closes_its_selected_view_exactly_once(
 @pytest.mark.parametrize("session_factory", [make_direct, make_queued])
 def test_events_emitted_after_close_are_ignored(session_factory: SessionFactory):
     session = session_factory()
-    session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 2))
+    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 2))
     session.close()
 
-    session.emit(ProgressEvent.advance("p"))
+    session.emit(AdvanceEvent("p"))
 
     assert session.state.get("p").completed == 0
 
@@ -347,7 +350,7 @@ def test_processing_failure_uses_debug_level_to_select_traceback(
     diagnose = mocker.patch.object(session_module, "diagnose_reporting_failure")
 
     with session_factory() as session:
-        session.emit(ProgressEvent.advance("unknown"))
+        session.emit(AdvanceEvent("unknown"))
 
     diagnosed_exception = diagnose.call_args.args[0]
     assert isinstance(diagnosed_exception, KeyError)
@@ -432,7 +435,7 @@ def test_queued_close_diagnoses_a_listener_that_died_with_pending_events(
     diagnose = mocker.patch.object(session_module, "diagnose_reporting_failure")
 
     session = make_queued()
-    session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 1))
+    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
     session.close()
 
     diagnose.assert_called_once()
@@ -476,7 +479,7 @@ def test_queued_close_grants_join_a_fresh_budget_after_near_complete_drain(
     monkeypatch.setattr(session_module, "_LISTENER_JOIN_TIMEOUT", 0.2)
 
     session = make_queued()
-    session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 1))
+    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
     session.close()
 
     listener = DrainThenJoinListener.instance
@@ -492,7 +495,7 @@ def test_queued_close_is_bounded_when_render_blocks_after_dequeue(monkeypatch, m
     monkeypatch.setattr(session_module, "_LISTENER_JOIN_TIMEOUT", 0.05)
     diagnose = mocker.patch.object(session_module, "diagnose_reporting_failure")
     session = make_queued()
-    session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 1))
+    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
     assert render_started.wait(timeout=1.0)
 
     closer, close_finished, close_failures = close_in_thread(session)
@@ -519,8 +522,8 @@ def test_queued_listener_drains_every_event_queued_before_shutdown_signal(
     monkeypatch.setattr(session_module, "log_progress_state", render)
     monkeypatch.setattr(session_module, "_LISTENER_DRAIN_TIMEOUT", 0.05)
     session = make_queued()
-    session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 2))
-    session.emit(ProgressEvent.advance("p"))
+    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 2))
+    session.emit(AdvanceEvent("p"))
     assert render_started.wait(timeout=1.0)
 
     closer, close_finished, close_failures = close_in_thread(session)
@@ -542,13 +545,13 @@ def test_queued_close_linearizes_with_an_emit_blocked_before_queue_acceptance(
     event_queue = BlockingAdvanceQueue()
     monkeypatch.setattr(session_module, "Queue", lambda: event_queue)
     session = make_queued()
-    session.emit(ProgressEvent.register("p", ProgressScope.PROGRAM, "P", 1))
+    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
     event_queue.join()
     event_queue.block_advances = True
 
     emitter = Thread(
         target=session.emit,
-        args=(ProgressEvent.advance("p"),),
+        args=(AdvanceEvent("p"),),
         daemon=True,
     )
     emitter.start()
@@ -571,10 +574,8 @@ def test_logging_helpers_do_not_change_divi_handlers(monkeypatch):
     application_handler = logging.NullHandler()
     monkeypatch.setattr(divi_logger, "handlers", [application_handler])
     state = ProgressState()
-    affected = state.apply(
-        ProgressEvent.register("p", ProgressScope.PROGRAM, "Program", 1)
-    )
-    log_progress_event(ProgressEvent.show("p", "Preparing"))
+    affected = state.apply(RegisterEvent("p", ProgressScope.PROGRAM, "Program", 1))
+    log_progress_event(ShowEvent("p", "Preparing"))
     log_progress_state(state, affected)
 
     assert divi_logger.handlers == [application_handler]
@@ -636,7 +637,7 @@ def test_the_environment_switch_suppresses_run_scope_progress(caplog, monkeypatc
 
     with caplog.at_level(logging.INFO, logger="divi"):
         with open_run_scope(KEY, "Optimising", 3):
-            get_current_run_scope().emit(ProgressEvent.advance(KEY, amount=1))
+            get_current_run_scope().emit(AdvanceEvent(KEY, amount=1))
 
     assert caplog.records == []
 
@@ -679,16 +680,12 @@ def test_a_run_scope_adds_exactly_one_terminal_and_reraises(
                 raise exception
 
     session = recording_direct_sessions[0]
-    assert _collect_finish_events(session) == [
-        ProgressEvent.finish(KEY, status, detail=detail)
-    ]
+    assert _collect_finish_events(session) == [FinishEvent(KEY, status, detail=detail)]
     assert session.state.get(KEY).terminal_status is status
 
 
 def test_a_run_scope_keeps_an_explicit_terminal_event(recording_direct_sessions):
-    explicit = ProgressEvent.finish(
-        KEY, TerminalStatus.CANCELLED, detail="producer cancelled"
-    )
+    explicit = FinishEvent(KEY, TerminalStatus.CANCELLED, detail="producer cancelled")
 
     with open_run_scope(KEY, "Optimising", 3):
         get_current_run_scope().emit(explicit)
@@ -703,9 +700,9 @@ def test_run_in_scope_resolves_total_and_finished_detail(recording_direct_sessio
 
     session = recording_direct_sessions[0]
     register = next(
-        event for event in session.emitted if event.kind is EventKind.REGISTER
+        event for event in session.emitted if isinstance(event, RegisterEvent)
     )
     assert (register.label, register.total) == ("Run", 7)
     assert _collect_finish_events(session) == [
-        ProgressEvent.finish(KEY, TerminalStatus.SUCCESS, detail="All done.")
+        FinishEvent(KEY, TerminalStatus.SUCCESS, detail="All done.")
     ]

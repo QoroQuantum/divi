@@ -20,7 +20,7 @@ from divi.pipeline.stages import MeasurementStage
 from divi.qprog._program_checkpoint import ProgramCheckpoint
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.quantum_program import QuantumProgram
-from divi.reporting._events import EventKind, TerminalStatus
+from divi.reporting._events import FinishEvent, TerminalStatus
 from divi.reporting._logging import log_progress_event
 from divi.reporting._session import open_run_scope
 from tests._helpers import (
@@ -142,10 +142,10 @@ class TestQuantumProgramBase:
 
         session = recording_direct_sessions[0]
         terminal_events = [
-            event for event in session.emitted if event.kind is EventKind.FINISH
+            event for event in session.emitted if isinstance(event, FinishEvent)
         ]
         assert len(terminal_events) == 1
-        assert terminal_events[0].terminal_status is terminal_status
+        assert terminal_events[0].status is terminal_status
         assert terminal_events[0].job_status is job_status
         assert session.state.get(program._progress_key).job_status is job_status
         assert backend.fetched == []
