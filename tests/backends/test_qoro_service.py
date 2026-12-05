@@ -31,6 +31,7 @@ from divi.backends import (
     InsufficientCreditsError,
     JobCancelledError,
     JobConfig,
+    JobErrorCode,
     JobFailedError,
     JobStatus,
     JobTimedOutError,
@@ -82,6 +83,10 @@ from tests.backends._helpers import (
     parametric_payload,
     patch_transport,
 )
+
+_QASM_3Q_HEADER = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[3];\n'
+_SIMULATOR_TARGET = {"simulator_cluster": SimulatorCluster(name="qoro_maestro")}
+_QPU_TARGET = {"qpu_system": QPUSystem(name="qpu")}
 
 _PARAMETRIC_2Q_PAYLOAD = CircuitPayload(
     circuit=QASM_X_ON_FIRST_QUBIT.replace("x q[0]", "ry(theta_0) q[0]"),
@@ -225,6 +230,47 @@ class TestQoroJobStatusAPI:
 
         assert exc_info.value.job_id == "failed-job"
         assert exc_info.value.status == JobStatus(status)
+
+    @pytest.mark.parametrize(
+        ("error", "code", "message"),
+        [
+            pytest.param(
+                {"code": "BACKEND_ERROR", "message": "1 of 1 circuits failed; 7: boom"},
+                JobErrorCode.BACKEND_ERROR,
+                "Qoro job failed-job failed (FAILED). 1 of 1 circuits failed; 7: boom",
+                id="with-reason",
+            ),
+            pytest.param(
+                {"code": "NEWER_CODE", "message": "boom"},
+                None,
+                "Qoro job failed-job failed (FAILED). boom",
+                id="unknown-code",
+            ),
+            pytest.param(
+                None, None, "Qoro job failed-job failed (FAILED).", id="without-reason"
+            ),
+        ],
+    )
+    def test_terminal_status_error_carries_the_services_reason(
+        self, mocker, qoro_service_factory, error, code, message
+    ):
+        service = qoro_service_factory(auth_token="test_token")
+        response = mocker.Mock()
+        response.json.return_value = {"status": "FAILED"} | (
+            {"error": error} if error else {}
+        )
+        mocker.patch.object(service, "_make_request", return_value=response)
+
+        with pytest.raises(JobFailedError) as exc_info:
+            service.poll_job_status(
+                make_execution_result(job_id="failed-job"),
+                loop_until_complete=True,
+                verbose=False,
+            )
+
+        assert exc_info.value.detail == (error or {}).get("message")
+        assert exc_info.value.code is code
+        assert str(exc_info.value) == message
 
     def test_capped_polling_makes_exactly_max_retries_requests(
         self, mocker, qoro_service_factory
@@ -478,9 +524,12 @@ class TestQoroJobStatusAPI:
             assert poll() is JobStatus.COMPLETED
 
 
-def make_vjp_transport(mocker, status=JobStatus.COMPLETED, metadata=None):
-    """A ``_make_request`` stand-in for a job whose two rows each report the
-    gradient ``[±1, ±3]`` over their gate angles, or ``metadata`` instead."""
+def make_vjp_transport(
+    mocker, status=JobStatus.COMPLETED, metadata=None, n_rows=2, error=None
+):
+    """A ``_make_request`` stand-in for a job whose first ``n_rows`` rows each
+    report the gradient ``[±1, ±3]`` over their gate angles, or ``metadata``
+    instead; a terminal ``status`` reports ``error``."""
     rows = [
         {
             "label": f"row_{i}",
@@ -489,8 +538,11 @@ def make_vjp_transport(mocker, status=JobStatus.COMPLETED, metadata=None):
                 {"vjp": [sign * 1.0, sign * 3.0]} if metadata is None else metadata
             ),
         }
-        for i, sign in enumerate((1, -1))
+        for i, sign in enumerate((1, -1)[:n_rows])
     ]
+    status_body = {"status": status.value, "run_time": 0.5}
+    if error is not None:
+        status_body["error"] = error
 
     def respond(method, path, **kwargs):
         if path == "job/init/":
@@ -501,7 +553,7 @@ def make_vjp_transport(mocker, status=JobStatus.COMPLETED, metadata=None):
             return mocker.MagicMock(
                 json=lambda: {"count": len(rows), "results": rows, "next": None}
             )
-        return mocker.MagicMock(json=lambda: {"status": status.value, "run_time": 0.5})
+        return mocker.MagicMock(json=lambda: status_body)
 
     return respond
 
@@ -1425,7 +1477,7 @@ class TestQoroServiceMock:
         qoro_service_mock = qoro_service_factory()
 
         # Test 1: Invalid QASM
-        with pytest.raises(ValueError, match="Circuit 'circuit_1' is not a valid QASM"):
+        with pytest.raises(ValueError, match="Circuit 'circuit_1' is not valid QASM"):
             qoro_service_mock.submit_circuits({"circuit_1": "invalid_qasm"})
 
         # Test 2: API error during init
@@ -1454,17 +1506,60 @@ class TestQoroServiceMock:
         with pytest.raises(requests.exceptions.HTTPError, match="API Error: 500"):
             qoro_service_mock.submit_circuits({"c1": "qasm"})
 
-    def test_submit_circuits_reports_where_the_qasm_fails(self, qoro_service_factory):
-        qasm = "OPENQASM 2.0;\nqreg q[1];\nh q[0]; foo q[0];\n"
+    @pytest.mark.parametrize(
+        ("gate", "target", "reason"),
+        [
+            pytest.param(
+                "foo q[0];",
+                _QPU_TARGET,
+                "<input>:5,0: 'foo' is not defined in this scope",
+                id="unknown-on-a-qpu",
+            ),
+            pytest.param(
+                "ryy(0.5) q[0],q[1];",
+                _SIMULATOR_TARGET,
+                "<input>:5,0: 'ryy' is not defined in this scope",
+                id="qiskit-lacks-it-on-a-simulator",
+            ),
+            pytest.param(
+                "rccx q[0],q[1],q[2];",
+                _SIMULATOR_TARGET,
+                "Failed to parse QASM string: Unsupported gate without parameters: rccx",
+                id="maestro-lacks-it-on-a-simulator",
+            ),
+        ],
+    )
+    def test_submit_circuits_reports_what_the_target_cannot_parse(
+        self, mocker, qoro_service_factory, gate, target, reason
+    ):
+        service = qoro_service_factory()
+        mock_make_request = mocker.patch.object(service, "_make_request")
+        qasm = f"{_QASM_3Q_HEADER}h q[0];\n{gate}\n"
 
         with pytest.raises(
-            ValueError,
-            match=exact_match(
-                "Circuit 'c' is not a valid QASM: Unknown gate 'foo' "
-                "(line 3, column 9)\n  h q[0]; foo q[0];"
-            ),
+            ValueError, match=exact_match(f"Circuit 'c' is not valid QASM: {reason}")
         ):
-            qoro_service_factory().submit_circuits({"c": qasm})
+            service.submit_circuits({"c": qasm}, job_config=JobConfig(**target))
+
+        mock_make_request.assert_not_called()
+
+    def test_qpu_submission_accepts_a_gate_only_maestro_lacks(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        mocker.patch.object(
+            service,
+            "_make_request",
+            side_effect=[
+                make_mock_init_response(mocker),
+                make_mock_add_response(mocker),
+            ],
+        )
+
+        service.submit_circuits(
+            {"c": f"{_QASM_3Q_HEADER}rccx q[0],q[1],q[2];\n"},
+            job_config=JobConfig(**_QPU_TARGET),
+        )
 
     def test_failed_upload_cancels_the_job_it_opened(
         self, mocker, qoro_service_factory
@@ -1627,21 +1722,110 @@ class TestQoroServiceMock:
         sent_entry = make_qasm_payload()
         assert decoded == sent_entry.circuit
 
+    @pytest.mark.parametrize(
+        ("body", "parameters"),
+        [
+            pytest.param(
+                "rx(x) q[0];\ncx q[0],q[1];\n", ("x",), id="inside-a-gate-name"
+            ),
+            pytest.param("rx(q) q[0];\n", ("q",), id="a-register-name"),
+            pytest.param(
+                "rx(aβ[0]) q[0];\n", ("β[0]",), id="no-match-after-identifier"
+            ),
+        ],
+    )
     def test_parametric_submission_rejects_a_name_text_substitution_would_misplace(
-        self, mocker, qoro_service_factory
+        self, mocker, qoro_service_factory, body, parameters
     ):
-        """The cloud substitutes values by name as plain text, so a parameter
-        named like its register is refused before any job is created."""
+        """The cloud substitutes values by name as plain text, so a template
+        whose substitution breaks the circuit is refused before any job is created."""
         service = qoro_service_factory()
         mock_make_request = mocker.patch.object(service, "_make_request")
-        payload = parametric_payload(
-            "rx(q) q[0];\n", rows=((0.5,),), parameters=("q",), n_qubits=1
-        )
+        rows = (tuple(0.5 for _ in parameters),)
+        payload = parametric_payload(body, rows=rows, parameters=parameters, n_qubits=2)
 
-        with pytest.raises(ValueError, match="Parameter name 'q' also occurs"):
+        with pytest.raises(ValueError, match="Circuit template is not valid QASM"):
             service.submit_circuits([payload])
 
         mock_make_request.assert_not_called()
+
+    def test_parametric_submission_rejects_a_name_a_value_could_complete(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        mock_make_request = mocker.patch.object(service, "_make_request")
+        payload = parametric_payload(
+            "rx(theta) q[0];\nrz(nf) q[0];\n",
+            rows=((0.5, 0.1), (0.25, 0.2)),
+            parameters=("theta", "nf"),
+            n_qubits=1,
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Parameter 'nf' cannot be sent: the service substitutes values "
+                "into the template as text, and some value's text could complete "
+                "that name. Rename the parameter."
+            ),
+        ):
+            service.submit_circuits([payload])
+
+        mock_make_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("body", "parameters"),
+        [
+            pytest.param(
+                "rx(w_1) q[0];\nrx(w_10) q[0];\nrz(phi) q[0];\n",
+                ("w_1", "w_10", "phi"),
+                id="name-inside-a-longer-one",
+            ),
+            pytest.param(
+                "rz(theta[0]) q[0];\nrx(theta) q[0];\n",
+                ("theta", "theta[0]"),
+                id="prefix-name-longest-first",
+            ),
+        ],
+    )
+    def test_parametric_submission_accepts_names_safe_to_substitute(
+        self, mocker, qoro_service_factory, body, parameters
+    ):
+        service = qoro_service_factory()
+        mocker.patch.object(
+            service,
+            "_make_request",
+            side_effect=[
+                make_mock_init_response(mocker),
+                make_mock_add_response(mocker),
+            ],
+        )
+        rows = (tuple(0.5 for _ in parameters),)
+
+        service.submit_circuits(
+            [parametric_payload(body, rows=rows, parameters=parameters, n_qubits=1)]
+        )
+
+    def test_parametric_submission_accepts_a_gate_maestro_runs(
+        self, mocker, qoro_service_factory
+    ):
+        service = qoro_service_factory()
+        mocker.patch.object(
+            service,
+            "_make_request",
+            side_effect=[
+                make_mock_init_response(mocker),
+                make_mock_add_response(mocker),
+            ],
+        )
+        payload = parametric_payload(
+            "p(w_0) q[0];\ncp(w_0) q[0],q[1];\n",
+            rows=((0.5,),),
+            parameters=("w_0",),
+            n_qubits=2,
+        )
+
+        service.submit_circuits([payload])
 
     def test_parametric_submission_multiple_payloads(
         self, mocker, qoro_service_factory
@@ -1873,37 +2057,91 @@ class TestQoroServiceMock:
         np.testing.assert_allclose(second["metadata"]["vjp"], [-2.0, -3.0])
         assert result.run_time == pytest.approx(0.5)
 
-    def test_a_job_the_service_fails_makes_vjp_unavailable(
-        self, mocker, qoro_service_factory
+    @pytest.mark.parametrize(
+        ("error", "code"),
+        [
+            pytest.param(None, None, id="no-reason"),
+            pytest.param(
+                {
+                    "code": "BACKEND_ERROR",
+                    "message": "1 of 2 circuits failed; 7: crash",
+                },
+                JobErrorCode.BACKEND_ERROR,
+                id="backend-error",
+            ),
+        ],
+    )
+    def test_a_vjp_job_the_service_fails_raises_its_failure(
+        self, mocker, qoro_service_factory, error, code
     ):
         service = qoro_service_factory()
         mocker.patch.object(
             service,
             "_make_request",
-            side_effect=make_vjp_transport(mocker, status=JobStatus.FAILED),
+            side_effect=make_vjp_transport(
+                mocker, status=JobStatus.FAILED, error=error
+            ),
         )
 
-        with pytest.raises(VJPUnavailableError, match="could not differentiate"):
+        with pytest.raises(JobFailedError) as exc_info:
             service.submit_vjp(
                 [make_vjp_payload()], ham_ops="ZZ;XI", cotangents=VJP_COTANGENTS
             )
 
+        assert exc_info.value.code is code
+
+    def test_a_vjp_job_the_service_rejects_makes_vjp_unavailable(
+        self, mocker, qoro_service_factory
+    ):
+        reason = "1 of 2 circuits failed; 7: Maestro cannot differentiate the circuit"
+        service = qoro_service_factory()
+        mocker.patch.object(
+            service,
+            "_make_request",
+            side_effect=make_vjp_transport(
+                mocker,
+                status=JobStatus.FAILED,
+                error={"code": "BACKEND_REJECTED", "message": reason},
+            ),
+        )
+
+        with pytest.raises(VJPUnavailableError) as exc_info:
+            service.submit_vjp(
+                [make_vjp_payload()], ham_ops="ZZ;XI", cotangents=VJP_COTANGENTS
+            )
+
+        message = str(exc_info.value)
+        assert message.startswith(
+            "The service cannot differentiate the circuits: Qoro job "
+        )
+        assert message.endswith(f"failed (FAILED). {reason}")
+
     @pytest.mark.parametrize(
-        "metadata",
-        [{}, {"vjp": [1.0]}, {"vjp": [1.0, 2.0, 3.0]}],
-        ids=["no-gradient", "too-short", "too-long"],
+        ("transport", "message"),
+        [
+            pytest.param({"metadata": {}}, "returned no gradient", id="no-gradient"),
+            pytest.param({"n_rows": 1}, "returned no gradient", id="row-missing"),
+            pytest.param(
+                {"metadata": {"vjp": [1.0]}}, "different circuit", id="too-short"
+            ),
+            pytest.param(
+                {"metadata": {"vjp": [1.0, 2.0, 3.0]}},
+                "different circuit",
+                id="too-long",
+            ),
+        ],
     )
-    def test_a_gradient_that_does_not_fit_the_compiled_circuit_is_unavailable(
-        self, mocker, qoro_service_factory, metadata
+    def test_a_gradient_that_does_not_fit_the_compiled_circuit_raises(
+        self, mocker, qoro_service_factory, transport, message
     ):
         service = qoro_service_factory()
         mocker.patch.object(
             service,
             "_make_request",
-            side_effect=make_vjp_transport(mocker, metadata=metadata),
+            side_effect=make_vjp_transport(mocker, **transport),
         )
 
-        with pytest.raises(VJPUnavailableError):
+        with pytest.raises(RuntimeError, match=message):
             service.submit_vjp(
                 [make_vjp_payload()], ham_ops="ZZ;XI", cotangents=VJP_COTANGENTS
             )

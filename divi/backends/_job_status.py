@@ -8,6 +8,7 @@ from typing import Self
 __all__ = [
     "InsufficientCreditsError",
     "JobCancelledError",
+    "JobErrorCode",
     "JobFailedError",
     "JobStatus",
     "JobTimedOutError",
@@ -54,6 +55,33 @@ class JobStatus(StrEnum):
             return None
 
 
+class JobErrorCode(StrEnum):
+    """Why the Qoro Service ended a job unsuccessfully, as it reports it."""
+
+    INVALID_INPUT = "INVALID_INPUT"
+    """The job's input cannot be read; resubmitting it unchanged will not help."""
+
+    BACKEND_REJECTED = "BACKEND_REJECTED"
+    """The backend cannot run the job as asked, such as a gradient it cannot compute."""
+
+    BACKEND_ERROR = "BACKEND_ERROR"
+    """The backend failed while running the job."""
+
+    TIMEOUT = "TIMEOUT"
+    """The job ran out of time."""
+
+    INTERNAL = "INTERNAL"
+    """The service failed internally."""
+
+    @classmethod
+    def coerce(cls, value: object) -> Self | None:
+        """Return the canonical code for a known service value."""
+        try:
+            return cls(value)
+        except (TypeError, ValueError):
+            return None
+
+
 class QoroJobError(Exception):
     """Base class for an unsuccessful terminal Qoro job."""
 
@@ -63,11 +91,26 @@ class QoroJobError(Exception):
     status: JobStatus
     """Terminal status reported by the Qoro Service."""
 
+    detail: str | None
+    """Why the job ended this way, as the Qoro Service reports it; ``None`` when it gives no reason."""
+
+    code: JobErrorCode | None
+    """The Qoro Service's code for :attr:`detail`; ``None`` when it gives none this version of Divi knows."""
+
     reason = "did not complete successfully"
 
-    def __init__(self, job_id: str):
+    def __init__(
+        self,
+        job_id: str,
+        *,
+        detail: str | None = None,
+        code: JobErrorCode | None = None,
+    ):
         self.job_id = job_id
-        super().__init__(f"Qoro job {job_id} {self.reason} ({self.status}).")
+        self.detail = detail
+        self.code = code
+        message = f"Qoro job {job_id} {self.reason} ({self.status})."
+        super().__init__(f"{message} {detail}" if detail else message)
 
 
 class JobFailedError(QoroJobError):

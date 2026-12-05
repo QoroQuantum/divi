@@ -40,6 +40,7 @@ from divi.backends._config import (
 from divi.backends._job_status import (
     InsufficientCreditsError,
     JobCancelledError,
+    JobErrorCode,
     JobFailedError,
     JobStatus,
     JobTimedOutError,
@@ -74,8 +75,9 @@ from divi.exceptions import (
     VJPUnavailableError,
 )
 from divi.qasm import (
-    _format_syntax_error,
     count_qubits,
+    find_unsafe_parameter,
+    substitute_parameters,
     validate_qasm,
 )
 
@@ -842,9 +844,10 @@ class QoroService(AsyncJobBackend):
             self._build_bound_call_plan if bound else self._build_parametric_call_plan
         )
         shots = job_config.shots if ham_ops is None and shot_groups is None else None
+        simulator = isinstance(self._resolved_target(job_config), SimulatorCluster)
 
         return self._dispatch_job(
-            build_call_plan(payloads, per_circuit),
+            build_call_plan(payloads, per_circuit, simulator=simulator),
             job_config=job_config,
             maestro_config=maestro_config,
             device_config=device_config,
@@ -869,7 +872,11 @@ class QoroService(AsyncJobBackend):
 
         Raises:
             VJPUnavailableError: If :attr:`supports_vjp` is False, a payload's
-                circuit cannot be differentiated, or the service fails the job.
+                circuit cannot be differentiated, or the service rejects the
+                job as one it cannot differentiate.
+            QoroJobError: If the job does not complete for another reason.
+            RuntimeError: If the service returns no gradient for a row, or one
+                that does not fit the circuit.
         """
         if not self.supports_vjp:
             raise VJPUnavailableError(
@@ -908,15 +915,17 @@ class QoroService(AsyncJobBackend):
         self,
         payloads: Sequence[CircuitPayload],
         per_circuit: Mapping[str, Any],
+        *,
+        simulator: bool,
     ) -> list[dict[str, Any]]:
-        """``add_circuits/`` fragments for resolved circuits."""
+        """``add_circuits/`` fragments for resolved circuits, checked as a
+        simulator or QPU target reads them."""
         circuits = flatten_bound_payloads(payloads)
         for key, circuit in circuits.items():
             try:
-                validate_qasm(circuit)
-            except SyntaxError as e:
-                msg = _format_syntax_error(e)
-                raise ValueError(f"Circuit '{key}' is not a valid QASM: {msg}") from e
+                validate_qasm(circuit, simulator=simulator)
+            except ValueError as e:
+                raise ValueError(f"Circuit '{key}' is not valid QASM: {e}") from e
 
         items = [(label, compress_text(qasm)) for label, qasm in circuits.items()]
         call_plan = [
@@ -931,9 +940,12 @@ class QoroService(AsyncJobBackend):
         payloads: Sequence[CircuitPayload],
         per_circuit: Mapping[str, Any],
         cotangents: Mapping[str, np.ndarray] | None = None,
+        *,
+        simulator: bool,
     ) -> list[dict[str, Any]]:
         """``add_circuits/`` fragments for templates and their parameter rows,
-        each row carrying its cotangent when ``cotangents`` is given."""
+        each row carrying its cotangent when ``cotangents`` is given, checked
+        as a simulator or QPU target reads them."""
         call_plan: list[dict[str, Any]] = []
         for payload in payloads:
             if not isinstance(payload.circuit, str):
@@ -941,13 +953,22 @@ class QoroService(AsyncJobBackend):
                     "QoroService resolves parameters server-side and needs "
                     f"QASM-encoded payloads; got {type(payload.circuit).__name__}."
                 )
-            # One check per template, not per resolved row: the rows differ
-            # only in the substituted values.
+            unsafe = find_unsafe_parameter(payload.circuit, payload.parameter_names)
+            if unsafe is not None:
+                raise ValueError(
+                    f"Parameter '{unsafe}' cannot be sent: the service substitutes "
+                    "values into the template as text, and some value's text "
+                    "could complete that name. Rename the parameter."
+                )
+            # With no such name, rows differ only in their values, so one is parsed.
+            _, first_row = payload.parameter_sets[0]
+            grounded = substitute_parameters(
+                payload.circuit, payload.parameter_names, first_row
+            )
             try:
-                validate_qasm(payload.circuit, payload.parameter_names)
-            except SyntaxError as e:
-                msg = _format_syntax_error(e)
-                raise ValueError(f"Circuit template is not valid QASM: {msg}") from e
+                validate_qasm(grounded, simulator=simulator)
+            except ValueError as e:
+                raise ValueError(f"Circuit template is not valid QASM: {e}") from e
 
             template = {
                 "circuit_template": compress_text(payload.circuit),
@@ -1215,7 +1236,9 @@ class QoroService(AsyncJobBackend):
         the first Ctrl+C ends the wait with
         :class:`~divi.exceptions.ExecutionCancelledError`. With
         ``cancel_on_abort`` the remote job is also cancelled if the wait ends
-        for any reason except the job itself finishing.
+        for any reason except the job itself finishing. The terminal-status
+        errors carry the service's reason, when it gives one, as ``detail``
+        and ``code``.
 
         Args:
             execution_result: An ExecutionResult instance with a job_id to check.
@@ -1306,13 +1329,21 @@ class QoroService(AsyncJobBackend):
                     response = self._make_request(
                         "get", f"job/{job_id}/status/", timeout=200
                     )
-                    status = JobStatus(response.json()["status"])
+                    body = response.json()
+                    status = JobStatus(body["status"])
 
                     if status is JobStatus.COMPLETED:
                         return status
                     raise_if_cancelled(event, cancelled)
                     if error_type := terminal_errors.get(status):
-                        raise error_type(job_id)
+                        error = body.get("error")
+                        if not isinstance(error, dict):
+                            error = {}
+                        raise error_type(
+                            job_id,
+                            detail=error.get("message"),
+                            code=JobErrorCode.coerce(error.get("code")),
+                        )
 
                     update_fn(retry_count, status.value)
 

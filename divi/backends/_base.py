@@ -236,7 +236,9 @@ class CircuitRunner(ABC):
             derivatives in the order of the payload's parameters.
 
         Raises:
-            VJPUnavailableError: If the backend cannot compute them for this request.
+            VJPUnavailableError: If the backend cannot compute them for this
+                request. A backend that runs a remote job raises that job's
+                failure instead when it does not complete.
         """
         raise VJPUnavailableError(
             f"{type(self).__name__} cannot compute vector-Jacobian products."
