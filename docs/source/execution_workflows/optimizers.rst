@@ -26,7 +26,10 @@ these submissions go straight to the backend rather than into merged batches, an
 the progress display shows no batch row for them.
 
 Otherwise Divi uses the parameter-shift rule, which evaluates the function at
-shifted parameter values, all in one batch.
+shifted parameter values, all in one batch. Divi also falls back to it when the
+backend cannot differentiate the circuit, for example on a simulator other than
+Maestro's QCSim statevector. A gradient job that fails on the Qoro Service for
+any other reason raises its error.
 
 .. note::
 

@@ -14,6 +14,7 @@ from ._config import DeviceConfig, JobConfig
 from ._job_status import (
     InsufficientCreditsError,
     JobCancelledError,
+    JobErrorCode,
     JobFailedError,
     JobStatus,
     JobTimedOutError,
@@ -39,6 +40,7 @@ __all__ = [
     "InsufficientCreditsError",
     "JobConfig",
     "JobCancelledError",
+    "JobErrorCode",
     "JobFailedError",
     "JobStatus",
     "JobTimedOutError",

@@ -12,7 +12,7 @@ import numpy as np
 
 from divi.backends._base import ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
-from divi.backends._job_status import JobFailedError
+from divi.backends._job_status import JobErrorCode, JobFailedError
 from divi.backends._pauli_serde import pad_ham_ops
 from divi.circuits._payloads import CircuitPayload
 from divi.exceptions import VJPUnavailableError
@@ -41,8 +41,11 @@ def run_adjoint_job(
     map compiled here takes the gradients back to the payload's parameters.
 
     Raises:
-        VJPUnavailableError: If a circuit cannot be differentiated, or the
-            service fails the job or returns a gradient that does not fit.
+        VJPUnavailableError: If a circuit cannot be differentiated, here or on
+            the service.
+        JobFailedError: If the job fails for another reason.
+        RuntimeError: If the service returns no gradient for a row, or one
+            that does not fit the circuit compiled here.
     """
     raise_if_cancelled(
         cancellation_event, "Qoro job cancelled before any circuit was dispatched"
@@ -72,8 +75,10 @@ def run_adjoint_job(
             cancellation_event=cancellation_event,
         )
     except JobFailedError as exc:
+        if exc.code is not JobErrorCode.BACKEND_REJECTED:
+            raise
         raise VJPUnavailableError(
-            f"The service could not differentiate the circuits: {exc}"
+            f"The service cannot differentiate the circuits: {exc}"
         ) from exc
     fetched = service.get_job_results(submitted)
     if fetched.results is None:
@@ -84,25 +89,24 @@ def run_adjoint_job(
     results: list[dict] = []
     for payload, (_, angle_matrix, _) in zip(payloads, compiled):
         labels = [label for label, _values in payload.parameter_sets]
-        try:
-            vjp = np.array(
-                [by_label[label]["metadata"]["vjp"] for label in labels],
-                dtype=np.float64,
-            )
-        except (KeyError, ValueError) as exc:
-            raise VJPUnavailableError(
-                "The service returned no gradient for every row."
-            ) from exc
-        if vjp.shape != (len(labels), angle_matrix.shape[0]):
-            raise VJPUnavailableError(
-                "The service differentiated a different circuit than the "
-                "one compiled here."
+        missing = [
+            label
+            for label in labels
+            if "vjp" not in by_label.get(label, {}).get("metadata", {})
+        ]
+        if missing:
+            raise RuntimeError(f"The service returned no gradient for rows {missing}.")
+        rows = [by_label[label]["metadata"]["vjp"] for label in labels]
+        if any(len(row) != angle_matrix.shape[0] for row in rows):
+            raise RuntimeError(
+                "The service differentiated a different circuit than the one "
+                "compiled here."
             )
         raw = {
             "expectation_values": [
                 [by_label[label]["results"][term] for term in terms] for label in labels
             ],
-            "vjp": vjp,
+            "vjp": np.array(rows, dtype=np.float64),
         }
         results.extend(
             _vjp_result_entries(labels, terms, raw, angle_matrix, time_taken)
