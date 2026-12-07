@@ -18,6 +18,7 @@ only sees weights, and the data axis is handled internally by
 :class:`~divi.pipeline.stages.DataBindingStage`.
 """
 
+from dataclasses import replace
 from warnings import warn
 
 import numpy as np
@@ -258,4 +259,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
         before downstream stages run, so the parametric IR we hand to the
         spec stage is the full ``(data + weights)`` parameterisation.
         """
-        return self._cost_meta_circuit(self._data_symbols + self._weight_symbols)
+        meta = self._cost_meta_circuit(self._data_symbols + self._weight_symbols)
+        return replace(
+            meta, observable=self.ansatz.transform_observable(self.cost_hamiltonian)
+        )

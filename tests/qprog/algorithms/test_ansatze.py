@@ -21,7 +21,7 @@ from qiskit.circuit.library import (
     SwapGate,
     UGate,
 )
-from qiskit.quantum_info import Operator, SparsePauliOp, Statevector
+from qiskit.quantum_info import Operator, SparsePauliOp
 from scipy.linalg import expm
 from scipy.stats import unitary_group
 
@@ -1610,6 +1610,13 @@ def test_resolve_spin_counts_rejects(n_qubits, n_electrons, n_alpha, n_beta, mes
         _resolve_spin_counts(n_qubits, n_electrons, n_alpha, n_beta, "Ansatz")
 
 
+@pytest.mark.parametrize("ansatz", [HartreeFockAnsatz(), UCCSDAnsatz(), QAOAAnsatz()])
+def test_other_ansatze_measure_observables_unchanged(ansatz):
+    observable = SparsePauliOp(["XZ", "ZZ"], coeffs=[0.5, -1.0])
+
+    assert ansatz.transform_observable(observable) == observable
+
+
 def _consumed_values(circuit):
     """Every parameter value any gate reads.
 
@@ -1645,20 +1652,10 @@ def _near_identity_rotation(n_orb: int, seed: int) -> np.ndarray:
     return expm(generator - generator.T)
 
 
-def _without_sign_ladder(circuit):
-    """``circuit`` minus its trailing run of CNOT and CZ gates."""
-    kept = list(circuit.data)
-    while kept and kept[-1].operation.name in ("cx", "cz"):
-        kept.pop()
-    stripped = circuit.copy_empty_like()
-    for instruction in kept:
-        stripped.append(instruction)
-    return stripped
-
-
-def _lucj_fidelities(n_layers, reference, **options):
-    """Overlap of a six-qubit LUCJ circuit with the same circuit built from
-    Jordan-Wigner-wrapped hops, and that overlap without the final sign ladder."""
+def _lucj_energies(simulator, n_layers, reference, **options):
+    """A fragment Hamiltonian's energy on the six-qubit LUCJ circuit with every
+    hop wrapped in its Jordan-Wigner string, then on the built circuit through
+    ``transform_observable`` and without it."""
     n_qubits = 6
     ansatz = LUCJAnsatz(**options)
     n_params = n_layers * ansatz.n_params_per_layer(n_qubits, reference)
@@ -1668,11 +1665,11 @@ def _lucj_fidelities(n_layers, reference, **options):
         n_layers,
         reference,
     )
-    stripped = _without_sign_ladder(circuit)
-    wrapped = Statevector(_with_jordan_wigner_strings(stripped))
+    hamiltonian = _particle_conserving_hamiltonian(n_qubits // 2)
     return (
-        abs(wrapped.inner(Statevector(circuit))),
-        abs(wrapped.inner(Statevector(stripped))),
+        simulator.expectation_value(_with_jordan_wigner_strings(circuit), hamiltonian),
+        simulator.expectation_value(circuit, ansatz.transform_observable(hamiltonian)),
+        simulator.expectation_value(circuit, hamiltonian),
     )
 
 
@@ -1781,8 +1778,8 @@ class TestLUCJAnsatz:
         }
 
         # The trailing rotation closes the layer, so the tail is its per-orbital
-        # phases, ahead of the sign ladder, with no Jastrow gate after them.
-        names = [instr.operation.name for instr in _without_sign_ladder(circuit).data]
+        # phases, with no Jastrow gate after them.
+        names = [instr.operation.name for instr in circuit.data]
         assert names[-n_orb:] == ["p"] * n_orb
 
     def test_trailing_rotation_params_are_independent_of_the_opening_rotation(self):
@@ -2183,18 +2180,18 @@ class TestLUCJAnsatz:
         "ansatz_options",
         [{}, {"trailing_rotation": True}, {"shared_spin_params": True}],
     )
-    def test_state_matches_the_circuit_with_every_hop_sign_wrapped(
-        self, ansatz_options
+    def test_transformed_observable_measures_the_sign_wrapped_state(
+        self, default_test_simulator, ansatz_options
     ):
-        """One trailing sign ladder reproduces the state of the circuit with
-        every hop wrapped in its Jordan-Wigner string; without it the state
-        differs."""
-        fidelity, bare_fidelity = _lucj_fidelities(
-            1, ElectronCounts(4), **ansatz_options
+        """Through ``transform_observable`` the circuit gives the energy of the
+        circuit with every hop wrapped in its Jordan-Wigner string; without it
+        the energy differs."""
+        wrapped, transformed, bare = _lucj_energies(
+            default_test_simulator, 1, ElectronCounts(4), **ansatz_options
         )
 
-        assert fidelity == pytest.approx(1.0, abs=1e-10)
-        assert bare_fidelity != pytest.approx(1.0, abs=1e-3)
+        assert transformed == pytest.approx(wrapped, abs=1e-10)
+        assert bare != pytest.approx(wrapped, abs=1e-3)
 
     @pytest.mark.parametrize(
         "n_layers, reference, options",
@@ -2226,15 +2223,17 @@ class TestLUCJAnsatz:
             ),
         ],
     )
-    def test_state_matches_the_sign_wrapped_circuit_beyond_the_balanced_default(
-        self, n_layers, reference, options
+    def test_transformed_observable_matches_the_sign_wrapped_state_beyond_the_balanced_default(
+        self, default_test_simulator, n_layers, reference, options
     ):
-        fidelity, _ = _lucj_fidelities(n_layers, reference, **options)
+        wrapped, transformed, _ = _lucj_energies(
+            default_test_simulator, n_layers, reference, **options
+        )
 
-        assert fidelity == pytest.approx(1.0, abs=1e-10)
+        assert transformed == pytest.approx(wrapped, abs=1e-10)
 
     @pytest.mark.parametrize("n_orb", [1, 2, 3, 5])
-    def test_signs_are_applied_by_one_ladder_after_the_last_layer(self, n_orb):
+    def test_circuit_leaves_the_jordan_wigner_signs_to_the_observable(self, n_orb):
         n_qubits = 2 * n_orb
         circuit = LUCJAnsatz().build(
             np.ones(LUCJAnsatz().n_params_per_layer(n_qubits)),
@@ -2243,14 +2242,7 @@ class TestLUCJAnsatz:
             ElectronCounts(2),
         )
 
-        counts = circuit.count_ops()
-        assert counts.get("cz", 0) == max(n_orb - 1, 0)
-        assert counts.get("cx", 0) == 2 * max(n_orb - 2, 0)
-        stripped = {
-            instruction.operation.name
-            for instruction in _without_sign_ladder(circuit).data
-        }
-        assert not stripped & {"cx", "cz"}
+        assert not circuit.count_ops().keys() & {"cx", "cz"}
 
     def test_vqe_energy_is_the_fermionic_energy(
         self, default_test_simulator, default_optimizer
@@ -2268,10 +2260,8 @@ class TestLUCJAnsatz:
         energy = next(iter(vqe._evaluate_cost_param_sets(params).values()))
 
         circuit = LUCJAnsatz().build(params, n_qubits, 1, ElectronCounts(n_electrons))
-        expected = (
-            Statevector(_with_jordan_wigner_strings(_without_sign_ladder(circuit)))
-            .expectation_value(hamiltonian)
-            .real
+        expected = default_test_simulator.expectation_value(
+            _with_jordan_wigner_strings(circuit), hamiltonian
         )
         assert energy == pytest.approx(expected, abs=1e-6)
 
@@ -2343,7 +2333,7 @@ class TestLUCJAnsatz:
             for p, q in same_pairs:
                 expected.rzz(next(cursor), 2 * p + spin, 2 * q + spin)
 
-        assert Operator(_without_sign_ladder(circuit)).equiv(Operator(expected))
+        assert Operator(circuit).equiv(Operator(expected))
 
     @pytest.mark.parametrize(
         "wires, depth",

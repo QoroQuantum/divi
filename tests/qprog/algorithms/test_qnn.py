@@ -94,6 +94,13 @@ class _DoubleFrequencyAnsatz(GenericLayerAnsatz):
         return [(1.0, 2)] * self.n_params_per_layer(n_qubits, reference)
 
 
+class _NegatingFrameAnsatz(GenericLayerAnsatz):
+    """Prepares its state in a frame where every observable is negated."""
+
+    def transform_observable(self, observable):
+        return -observable
+
+
 @pytest.fixture
 def simple_ansatz():
     return GenericLayerAnsatz(
@@ -821,6 +828,21 @@ def test_supervised_loss_matches_manual_mse(
 
     expected = float(np.mean((np.array(predictions) - labels) ** 2))
     np.testing.assert_allclose(supervised_loss, expected, atol=1e-9)
+
+
+def test_cost_measures_the_observable_in_the_ansatz_frame(
+    make_qnn, default_test_simulator
+):
+    negating = _NegatingFrameAnsatz(
+        gate_sequence=[RYGate, RZGate], entangler=CXGate, entangling_layout="linear"
+    )
+    plain = make_qnn(backend=default_test_simulator)
+    framed = make_qnn(backend=default_test_simulator, ansatz=negating)
+    weights = _draw_params(plain, n_sets=1)
+
+    assert framed._evaluate_cost_param_sets(weights)[0] == pytest.approx(
+        -plain._evaluate_cost_param_sets(weights)[0], abs=1e-9
+    )
 
 
 @pytest.mark.e2e

@@ -37,12 +37,13 @@ from qiskit.circuit.library import (
     XXPlusYYGate,
 )
 from qiskit.converters import circuit_to_dag
+from qiskit.quantum_info import Clifford, SparsePauliOp
 from scipy.linalg import expm
 from scipy.optimize import least_squares
 
 from divi._optional import import_optional
 from divi.circuits import MetaCircuit
-from divi.hamiltonians._term_ops import _HALF_PI
+from divi.hamiltonians._term_ops import _HALF_PI, _require_qiskit_num_qubits
 
 
 def _require_trainable_params(n_params: int, ansatz_name: str) -> int:
@@ -154,6 +155,14 @@ class Ansatz(ABC):
             QuantumCircuit: The ansatz circuit on ``n_qubits`` qubits.
         """
         raise NotImplementedError
+
+    def transform_observable(self, observable: SparsePauliOp) -> SparsePauliOp:
+        """``observable`` as measured on the state :meth:`build` prepares.
+
+        Returned unchanged unless the ansatz prepares its state in a frame other
+        than the problem's encoding.
+        """
+        return observable
 
 
 class ReferenceStateAnsatz(Ansatz):
@@ -1267,6 +1276,14 @@ def _emit_jordan_wigner_signs(circuit: QuantumCircuit, n_orb: int) -> None:
         circuit.cx(2 * p - 3, 2 * p - 1)
 
 
+@cache
+def _jordan_wigner_sign_clifford(n_orb: int) -> Clifford:
+    """The diagonal sign operator :func:`_emit_jordan_wigner_signs` emits."""
+    circuit = QuantumCircuit(2 * n_orb)
+    _emit_jordan_wigner_signs(circuit, n_orb)
+    return Clifford(circuit)
+
+
 def _layered(
     couplings: Sequence[tuple[Any, tuple[int, int]]],
 ) -> list[tuple[Any, tuple[int, int]]]:
@@ -1337,8 +1354,10 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
     partner. The Hartree-Fock reference is embedded, so no separate initial
     state is needed.
 
-    The Jordan-Wigner signs of every hop are applied once, as a single parity
-    ladder after the last layer, instead of around each Givens rotation.
+    The circuit omits the interleaved ordering's diagonal Jordan-Wigner sign
+    operator ``S``, so for the ansatz state ``|psi>`` it prepares ``S|psi>``.
+    Measure observables through :meth:`transform_observable`, which returns
+    ``S O S``, so ``<psi|O|psi>`` is unchanged.
 
     ``n_electrons`` must be at most ``n_qubits``. Spin-imbalanced references
     are supported through the ``n_alpha`` and ``n_beta`` of the
@@ -1521,8 +1540,14 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
                         depth=depth,
                     )
 
-        _emit_jordan_wigner_signs(circuit, n_orb)
         return circuit
+
+    def transform_observable(self, observable: SparsePauliOp) -> SparsePauliOp:
+        """``S O S``, where ``S`` is the diagonal Jordan-Wigner sign operator the
+        circuit leaves out."""
+        n_orb = _lucj_orbital_count(_require_qiskit_num_qubits(observable.num_qubits))
+        paulis = observable.paulis.evolve(_jordan_wigner_sign_clifford(n_orb))
+        return SparsePauliOp(paulis, observable.coeffs)
 
     def params_from_amplitudes(
         self,

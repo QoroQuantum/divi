@@ -622,14 +622,20 @@ def _rdm_energy(problem, rdms):
 
 
 @needs_qiskit_nature
+@pytest.mark.parametrize("ansatz", [UCCSDAnsatz(), LUCJAnsatz()], ids=["uccsd", "lucj"])
 @pytest.mark.parametrize(
     "build_problem", _RDM_PROBLEMS.values(), ids=_RDM_PROBLEMS.keys()
 )
 def test_measured_rdms_reproduce_the_cost_energy(
-    request, build_problem, default_test_simulator, default_optimizer
+    request, build_problem, ansatz, default_test_simulator, default_optimizer
 ):
     problem = build_problem(request)
-    vqe = _build_uccsd_vqe(problem, default_test_simulator, default_optimizer)
+    vqe = VQE(
+        problem,
+        ansatz=ansatz,
+        backend=default_test_simulator,
+        optimizer=default_optimizer,
+    )
     params = np.random.default_rng(3).uniform(-0.2, 0.2, vqe.n_params)
 
     (cost,) = vqe.evaluate(params, vqe.cost_preprocessor()).values()

@@ -103,7 +103,9 @@ def ansatz_energy(
         ElectronCounts(spec.n_alpha + spec.n_beta, spec.n_alpha, spec.n_beta),
     )
     hamiltonian = SparsePauliOp(_spo_from_integrals(h_eff, g_frag, constant=0.0))
-    return simulator.expectation_value(circuit, hamiltonian)
+    return simulator.expectation_value(
+        circuit, ansatz.transform_observable(hamiltonian)
+    )
 
 
 def fragment_integrals(ensemble, mo_coeff, fragments, index):

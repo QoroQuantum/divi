@@ -269,6 +269,16 @@ A custom :class:`~divi.qprog.algorithms.Ansatz` implements
 holding every layer. The built-in ansätze in
 :doc:`/api_reference/qprog/algorithms` serve as examples.
 
+An ansatz whose circuit prepares its state in a different frame from the
+problem's encoding overrides
+:meth:`~divi.qprog.algorithms.Ansatz.transform_observable` to map an observable
+into that frame; Divi applies it to every observable it measures on the
+ansatz's state. :class:`~divi.qprog.algorithms.LUCJAnsatz` does this: its
+circuit leaves out the Jordan-Wigner sign operator, and its
+``transform_observable`` moves that operator onto the observable instead.
+Code that builds an ansatz circuit directly and measures it should pass its
+observables through ``transform_observable`` too.
+
 .. important::
 
    Unless adjoint differentiation applies (see

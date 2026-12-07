@@ -348,6 +348,30 @@ def test_seed_acceptance_admits_a_polarized_non_stationary_fragment(dummy_simula
     assert gain > _vqe_preparation._SEED_ACCEPTANCE_MARGIN
 
 
+def test_lucj_seed_gain_is_the_energy_drop_of_the_ansatz_state(
+    dummy_simulator, default_test_simulator
+):
+    ensemble = h8_frontier_lassqd(dummy_simulator)
+    state = ensemble.initial_state()
+    spec = state.fragments[0].spec
+    h_eff, _, g_frag = fragment_integrals(ensemble, state.mo_coeff, state.fragments, 0)
+    ansatz = LUCJAnsatz()
+    n_params = ansatz.n_params_per_layer(
+        2 * spec.n_orbitals, ElectronCounts(spec.n_alpha + spec.n_beta)
+    )
+    seed = _vqe_preparation._compute_ccsd_seed_params(
+        h_eff, g_frag, spec, n_params, ansatz
+    )
+    reference, seeded = (
+        ansatz_energy(default_test_simulator, params, h_eff, g_frag, spec, ansatz)
+        for params in (np.zeros(n_params), seed)
+    )
+
+    gain = _compute_fragment_seed_gain(ansatz, h_eff, h_eff, g_frag, spec)
+
+    assert gain == pytest.approx(reference - seeded, abs=1e-9)
+
+
 def test_seed_gain_is_infinite_for_a_fragment_too_wide_to_check():
     """Above the exact-check width the seed is accepted unchecked rather than
     discarded: refusing a good seed is the failure this replaced."""
@@ -363,7 +387,10 @@ def test_seed_gain_is_infinite_for_a_fragment_too_wide_to_check():
 
 
 def test_seed_acceptance_checks_a_fragment_at_the_exact_check_width(mocker):
-    ansatz = mocker.Mock(build=mocker.Mock(return_value=QuantumCircuit(1)))
+    ansatz = mocker.Mock(
+        build=mocker.Mock(return_value=QuantumCircuit(1)),
+        transform_observable=lambda observable: observable,
+    )
     n_qubits = _vqe_preparation._SEED_CHECK_MAX_QUBITS
 
     gain = _vqe_preparation._compute_seed_energy_gain(

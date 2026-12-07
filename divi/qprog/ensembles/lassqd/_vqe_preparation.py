@@ -179,6 +179,7 @@ def _compute_seed_energy_gain(
     if n_qubits > _SEED_CHECK_MAX_QUBITS:
         return math.inf
 
+    hamiltonian = ansatz.transform_observable(hamiltonian)
     # Exact and in double precision, whatever backend the run itself uses.
     with closing(
         MaestroSimulator(maestro_config=MaestroConfig(simulation_type="Statevector"))

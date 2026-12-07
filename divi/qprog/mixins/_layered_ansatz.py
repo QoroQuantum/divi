@@ -101,6 +101,10 @@ class LayeredAnsatzMixin:
         return MetaCircuit(
             circuit_bodies=(((), circuit_to_dag(qc)),),
             parameters=tuple(weights.flatten()),
-            observable=observable,
+            observable=(
+                tuple(map(self.ansatz.transform_observable, observable))
+                if isinstance(observable, tuple)
+                else self.ansatz.transform_observable(observable)
+            ),
             precision=self._precision,
         )
