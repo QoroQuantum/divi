@@ -190,30 +190,51 @@ def _ibm_settings(
     return transpile, sampler, bool(payload.get("USE_FRACTIONAL_GATES"))
 
 
-def _native_method(simulation_type: Any) -> str:
-    """``MatrixProductState`` -> ``matrix_product_state``."""
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", simulation_type.name).lower()
+def _native_pair(simulator_type: Any, simulation_type: Any) -> dict[str, str]:
+    """The server's ``backend`` and ``method`` names, e.g. ``qcsim`` and
+    ``matrix_product_state``.
+
+    Raises:
+        ValueError: If the server has no native name for ``simulator_type``.
+    """
+    backend = _NATIVE_BACKENDS.get(simulator_type.name)
+    if backend is None:
+        raise ValueError(
+            f"A Maestro server cannot run simulator_type={simulator_type.name}."
+        )
+    method = re.sub(r"(?<!^)(?=[A-Z])", "_", simulation_type.name).lower()
+    return {"backend": backend, "method": method}
 
 
 def _simulator_block(config: MaestroConfig) -> dict[str, Any]:
     """The request's ``simulator`` object for ``config``.
 
+    ``optimization_candidates`` become the server's automatic selection among
+    those candidates, unless ``fixed_backend`` is set.
+
     Raises:
-        ValueError: If the server has no native name for the simulator type.
+        ValueError: If the server has no native name for a simulator type.
     """
-    backend = _NATIVE_BACKENDS.get(config.simulator_type.name)
-    if backend is None:
-        raise ValueError(
-            f"A Maestro server cannot run simulator_type={config.simulator_type.name}."
-        )
+    simulator = config._simulator_config()
     options = config._simulator_options()
-    for name in ("simulator_type", "simulation_type", "seed"):
+    for name in (
+        "simulator_type",
+        "simulation_type",
+        "seed",
+        "optimization_candidates",
+        "fixed_backend",
+    ):
         options.pop(name, None)
-    return {
-        "backend": backend,
-        "method": _native_method(config.simulation_type),
+    block: dict[str, Any] = {
+        **_native_pair(simulator.simulator_type, simulator.simulation_type),
         "options": options,
     }
+    if simulator.optimization_candidates and not simulator.fixed_backend:
+        block["selection"] = "automatic"
+        block["candidates"] = [
+            _native_pair(*pair) for pair in simulator.optimization_candidates
+        ]
+    return block
 
 
 def _noise_block(

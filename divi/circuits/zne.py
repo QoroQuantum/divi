@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from qiskit import QuantumCircuit
+from qiskit.circuit import Barrier
 from qiskit.converters import circuit_to_dag
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
@@ -109,6 +110,8 @@ class GlobalFoldPass(TransformationPass):
     The returned DAG is ``U · (U† · U)^k · L† · L`` where ``L`` is the
     sub-circuit of the last ``n`` unitary gates of ``U``.  Non-unitary
     instructions are ignored when counting ``d`` and selecting the tail.
+    A barrier across all qubits separates consecutive segments, so a
+    compiler cannot cancel a fold.
 
     Args:
         scale_factor: Real number ≥ 1.  ``1.0`` is a pass-through.
@@ -145,25 +148,27 @@ class GlobalFoldPass(TransformationPass):
         if k == 0 and n == 0:
             return dag
 
+        barrier = Barrier(dag.num_qubits())
+        qubits = tuple(dag.qubits)
+
+        def append_segment(ops):
+            dag.apply_operation_back(barrier, qubits)
+            for op, qargs, cargs in ops:
+                dag.apply_operation_back(op, qargs, cargs)
+
         inv_ops = [
             (op.inverse(), qargs, cargs) for op, qargs, cargs in reversed(unitary_ops)
         ]
-
         for _ in range(k):
-            for op, qargs, cargs in inv_ops:
-                dag.apply_operation_back(op, qargs, cargs)
-            for op, qargs, cargs in unitary_ops:
-                dag.apply_operation_back(op, qargs, cargs)
+            append_segment(inv_ops)
+            append_segment(unitary_ops)
 
         if n > 0:
             tail = unitary_ops[-n:]
-            tail_inv = [
-                (op.inverse(), qargs, cargs) for op, qargs, cargs in reversed(tail)
-            ]
-            for op, qargs, cargs in tail_inv:
-                dag.apply_operation_back(op, qargs, cargs)
-            for op, qargs, cargs in tail:
-                dag.apply_operation_back(op, qargs, cargs)
+            append_segment(
+                [(op.inverse(), qargs, cargs) for op, qargs, cargs in reversed(tail)]
+            )
+            append_segment(tail)
 
         return dag
 
@@ -171,8 +176,10 @@ class GlobalFoldPass(TransformationPass):
 class LocalFoldPass(TransformationPass):
     """Per-gate folding with fractional scale-factor support.
 
-    Each unitary gate ``G`` is replaced by ``G · (G† · G)^k``.  Fractional
-    scale factors fold a selected subset of gates one extra time.
+    Each unitary gate ``G`` is replaced by ``G · (G† · G)^k``, with a barrier
+    on the gate's qubits between consecutive copies so a compiler cannot
+    cancel a fold.  Fractional scale factors fold a selected subset of gates
+    one extra time.
 
     Args:
         scale_factor: Real number ≥ 1.  ``1.0`` is a pass-through.
@@ -231,7 +238,9 @@ class LocalFoldPass(TransformationPass):
         qc.append(node.op, qargs)
         inv_op = node.op.inverse()
         for _ in range(num_folds):
+            qc.barrier()
             qc.append(inv_op, qargs)
+            qc.barrier()
             qc.append(node.op, qargs)
         return circuit_to_dag(qc)
 

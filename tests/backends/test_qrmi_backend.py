@@ -440,6 +440,48 @@ class TestMaestroConfig:
             "singular_value_threshold": 1e-8,
         }
 
+    def test_candidates_become_the_servers_automatic_selection(
+        self, resource, make_qrmi_backend
+    ):
+        candidates = [
+            (maestro.SimulatorType.QCSim, maestro.SimulationType.Statevector),
+            (maestro.SimulatorType.QCSim, maestro.SimulationType.Stabilizer),
+        ]
+        config = MaestroConfig(optimization_candidates=candidates)
+
+        make_qrmi_backend(resource, maestro_config=config).submit_circuits(
+            {"c0": _BELL_QASM}
+        )
+
+        assert resource.last_request["simulator"] == {
+            "backend": "qcsim",
+            "method": "statevector",
+            "options": {},
+            "selection": "automatic",
+            "candidates": [
+                {"backend": "qcsim", "method": "statevector"},
+                {"backend": "qcsim", "method": "stabilizer"},
+            ],
+        }
+
+    def test_fixed_backend_ignores_candidates(self, resource, make_qrmi_backend):
+        config = MaestroConfig(
+            fixed_backend=True,
+            optimization_candidates=[
+                (maestro.SimulatorType.QCSim, maestro.SimulationType.Stabilizer)
+            ],
+        )
+
+        make_qrmi_backend(resource, maestro_config=config).submit_circuits(
+            {"c0": _BELL_QASM}
+        )
+
+        assert resource.last_request["simulator"] == {
+            "backend": "qcsim",
+            "method": "statevector",
+            "options": {},
+        }
+
     def test_derives_each_circuits_seed_as_maestro_simulator_does(
         self, resource, make_qrmi_backend
     ):

@@ -13,7 +13,7 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.converters import circuit_to_dag, dag_to_circuit
-from qiskit.transpiler import PassManager
+from qiskit.transpiler import PassManager, generate_preset_pass_manager
 
 from divi.circuits.zne import (
     ZNE,
@@ -89,9 +89,7 @@ class TestGlobalFoldPass:
         assert folded.size() == 3 * two_qubit_qc.size()
 
     def test_barriers_not_duplicated_in_fold(self, default_test_simulator):
-        # Non-unitary instructions are excluded from the inverse and the tail;
-        # the k-fold forward pass must exclude them too, or the barrier gets
-        # re-applied inside every fold body.
+        # The circuit's own barrier stays in U only; the others separate the folds.
         qc = QuantumCircuit(2)
         qc.h(0)
         qc.barrier()
@@ -99,12 +97,18 @@ class TestGlobalFoldPass:
 
         folded = PassManager([GlobalFoldPass(3.0)]).run(qc)
 
-        n_barriers = sum(
-            1 for instr in folded.data if instr.operation.name == "barrier"
-        )
-        n_unitary = sum(1 for instr in folded.data if instr.operation.name != "barrier")
-        assert n_barriers == 1
-        assert n_unitary == 6  # two unitary gates folded to 3x
+        names = [instr.operation.name for instr in folded.data]
+        assert names == [
+            "h",
+            "barrier",
+            "cx",
+            "barrier",
+            "cx",
+            "h",
+            "barrier",
+            "h",
+            "cx",
+        ]
         assert same_unitary(default_test_simulator, folded, qc)
 
     @pytest.mark.parametrize("scale", [1.0, 3.0, 5.0, 7.0])
@@ -187,7 +191,7 @@ class TestGlobalFoldPass:
         qc.ry(0.3, 0)
         folded = PassManager([GlobalFoldPass(1.5)]).run(qc)
         names = [inst.operation.name for inst in folded.data]
-        assert names == ["h", "rz", "rx", "ry", "ry", "ry"]
+        assert names == ["h", "rz", "rx", "ry", "barrier", "ry", "barrier", "ry"]
         assert same_unitary(default_test_simulator, folded, qc)
 
 
@@ -269,7 +273,8 @@ class TestLocalFoldPass:
 
         folded = PassManager([LocalFoldPass(3.0)]).run(qc)
         op_counts = folded.count_ops()
-        assert op_counts.get("barrier", 0) == 1
+        # The circuit's own barrier, plus two inside each folded gate.
+        assert op_counts.get("barrier", 0) == 5
         assert op_counts.get("measure", 0) == 2
         assert op_counts["h"] == 3
         assert op_counts["cx"] == 3
@@ -305,9 +310,7 @@ class TestLocalFoldPass:
             qc.rx(0.3, 0)
         folded = PassManager([LocalFoldPass(1.5, selection="from_left")]).run(qc)
         names = [inst.operation.name for inst in folded.data]
-        assert len(names) == 6
-        assert names[:3] == ["rx", "rx", "rx"]
-        assert names[3:] == ["rx", "rx", "rx"]
+        assert names == ["rx", "barrier", "rx", "barrier", "rx", "rx", "rx", "rx"]
 
     def test_from_right_folds_suffix(self):
         qc = QuantumCircuit(2)
@@ -317,7 +320,7 @@ class TestLocalFoldPass:
         qc.rz(0.2, 0)
         folded = PassManager([LocalFoldPass(1.5, selection="from_right")]).run(qc)
         names = [inst.operation.name for inst in folded.data]
-        assert names == ["h", "x", "cx", "rz", "rz", "rz"]
+        assert names == ["h", "x", "cx", "rz", "barrier", "rz", "barrier", "rz"]
 
     def test_exclude_by_name_leaves_gates_untouched(self, default_test_simulator):
         qc = QuantumCircuit(2)
@@ -410,12 +413,31 @@ def test_single_gate_triples_at_scale_3(fold_pass):
     assert PassManager([pass_]).run(qc).size() == 3
 
 
+@pytest.mark.parametrize("fold_pass", [GlobalFoldPass, LocalFoldPass])
+def test_folds_survive_compiler_optimisation(fold_pass):
+    qc = QuantumCircuit(3)
+    qc.rx(0.4, 0)
+    qc.ry(0.9, 1)
+    qc.cx(0, 1)
+    qc.rz(0.3, 2)
+    qc.cx(1, 2)
+    qc.ry(1.1, 0)
+    compile_ = generate_preset_pass_manager(
+        optimization_level=2, basis_gates=["rz", "sx", "x", "cx"]
+    ).run
+    two_qubit = [
+        compile_(PassManager([fold_pass(scale)]).run(qc)).num_nonlocal_gates()
+        for scale in (1.0, 3.0, 5.0)
+    ]
+    assert two_qubit == [2, 6, 10]
+
+
 @pytest.mark.parametrize("exclude", [{"cx"}, {"double"}])
 def test_local_fold_exclude_sets_the_effective_scale(h_rz_cx_dag, exclude):
     folded, effective = fold_local(
         h_rz_cx_dag, 2.0, selection="from_left", exclude=exclude
     )
-    assert _op_names(folded) == ["h", "h", "h", "rz", "cx"]
+    assert _op_names(folded) == ["h", "barrier", "h", "barrier", "h", "rz", "cx"]
     assert effective == 2.0
 
 
@@ -424,7 +446,19 @@ def test_local_fold_from_left_ignores_rng(h_rz_cx_dag, stub_rng):
     folded, effective = fold_local(
         h_rz_cx_dag, 2.0, selection="from_left", rng=stub_rng
     )
-    assert _op_names(folded) == ["h", "h", "h", "rz", "rz", "rz", "cx"]
+    assert _op_names(folded) == [
+        "h",
+        "barrier",
+        "h",
+        "barrier",
+        "h",
+        "rz",
+        "barrier",
+        "rz",
+        "barrier",
+        "rz",
+        "cx",
+    ]
     assert effective == pytest.approx(7 / 3)
     stub_rng.sample.assert_not_called()
 
@@ -565,7 +599,7 @@ class TestZNE:
         assert ctx["effective_scales"] == (1.0, 2.0)
         assert [_op_names(d) for d in dags] == [
             ["h", "barrier", "cx"],
-            ["h", "barrier", "cx", "cx", "cx"],
+            ["h", "barrier", "cx", "barrier", "cx", "barrier", "cx"],
         ]
 
     def test_reduce_rejects_empty_results(self):
@@ -579,8 +613,23 @@ class TestZNE:
         assert ctx["effective_scales"] == (1.0, 3.0, 5.0)
         assert [_op_names(d) for d in dags] == [
             ["h", "cx"],
-            ["h", "cx", "cx", "h", "h", "cx"],
-            ["h", "cx", "cx", "h", "h", "cx", "cx", "h", "h", "cx"],
+            ["h", "cx", "barrier", "cx", "h", "barrier", "h", "cx"],
+            [
+                "h",
+                "cx",
+                "barrier",
+                "cx",
+                "h",
+                "barrier",
+                "h",
+                "cx",
+                "barrier",
+                "cx",
+                "h",
+                "barrier",
+                "h",
+                "cx",
+            ],
         ]
 
     def test_expand_leaves_the_callers_dag_untouched(
