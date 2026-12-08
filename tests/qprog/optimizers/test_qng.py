@@ -913,11 +913,9 @@ def test_fubini_study_rejects_composite_angle(dummy_simulator, default_optimizer
         )
 
 
-def test_metric_pipelines_are_cacheable(dummy_simulator, default_optimizer):
-    """The consolidated metric transforms are pure, so their preprocessors carry
-    stable cache keys and ``_build_preprocessor_pipeline`` reuses one pipeline
-    object across iterations (its forward cache survives)."""
-    vqe = VQE(
+@pytest.fixture
+def two_qubit_vqe(dummy_simulator, default_optimizer):
+    return VQE(
         HamiltonianProblem(
             SparsePauliOp.from_list([("ZI", 0.5), ("IZ", -0.3), ("XX", 0.2)])
         ),
@@ -926,7 +924,13 @@ def test_metric_pipelines_are_cacheable(dummy_simulator, default_optimizer):
         backend=dummy_simulator,
         optimizer=default_optimizer,
     )
-    assert _all_terms_preprocessor().cache_key == METRIC_ROUTINE
+
+
+def test_metric_pipelines_are_cacheable(two_qubit_vqe):
+    """The consolidated metric transforms are pure, so their preprocessors carry
+    stable cache keys and ``_build_preprocessor_pipeline`` reuses one pipeline
+    object across iterations (its forward cache survives)."""
+    assert _all_terms_preprocessor().cache_key == (METRIC_ROUTINE, "terms")
     fs_preprocessor = _fs_prefix_labels_preprocessor(
         0, (), _memoize_by_ansatz(_build_fs_block_layouts)
     )
@@ -934,9 +938,20 @@ def test_metric_pipelines_are_cacheable(dummy_simulator, default_optimizer):
     assert fs_preprocessor.consumes_dag_bodies is True
 
     # Fresh-but-equal preprocessors hit the cache -> same pipeline object.
-    p1 = vqe._build_preprocessor_pipeline(_all_terms_preprocessor())
-    p2 = vqe._build_preprocessor_pipeline(_all_terms_preprocessor())
+    p1 = two_qubit_vqe._build_preprocessor_pipeline(_all_terms_preprocessor())
+    p2 = two_qubit_vqe._build_preprocessor_pipeline(_all_terms_preprocessor())
     assert p1 is p2
+
+
+def test_overlap_and_term_metric_pipelines_stay_apart(two_qubit_vqe):
+    """The fidelity overlap and the pullback's term split are different
+    transforms, so one program must not hand either the other's pipeline."""
+    terms = two_qubit_vqe._build_preprocessor_pipeline(_all_terms_preprocessor())
+    overlap = two_qubit_vqe._build_preprocessor_pipeline(
+        StochasticFidelityMetricEstimator()._build_overlap_preprocessor()
+    )
+
+    assert overlap is not terms
 
 
 def _meta_from(qc: QuantumCircuit, observable=None) -> MetaCircuit:

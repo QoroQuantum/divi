@@ -617,7 +617,7 @@ class TestQuantumProgramDryRun:
         (preview_pp,) = est.preprocessors(vqe)
         run_pp = est._build_overlap_preprocessor()
         assert preview_pp.name == run_pp.name == METRIC_ROUTINE
-        assert preview_pp.cache_key == run_pp.cache_key == METRIC_ROUTINE
+        assert preview_pp.cache_key == run_pp.cache_key == (METRIC_ROUTINE, "overlap")
         assert preview_pp.result_format == run_pp.result_format
 
     def test_dry_run_does_not_advance_program_rng(

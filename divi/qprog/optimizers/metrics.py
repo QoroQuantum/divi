@@ -134,7 +134,7 @@ def _overlap_preprocessor(
         # Built once per ``bind`` and reused across fidelity calls (its
         # ``overlap_for`` closure caches structurally, never resets), so the
         # pipeline is safe to memoize for the run.
-        cache_key=METRIC_ROUTINE,
+        cache_key=(METRIC_ROUTINE, "overlap"),
     )
 
 
@@ -391,7 +391,7 @@ def _all_terms_preprocessor() -> CircuitPreprocessor:
     return CircuitPreprocessor(
         METRIC_ROUTINE,
         preprocess=_split_observable_into_terms,
-        cache_key=METRIC_ROUTINE,
+        cache_key=(METRIC_ROUTINE, "terms"),
     )
 
 

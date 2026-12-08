@@ -1254,7 +1254,7 @@ def test_overlap_routine_reads_probabilities_from_dag_bodies(mocker):
     assert routine.name == METRIC_ROUTINE
     assert routine.result_format is ResultFormat.PROBS
     assert routine.consumes_dag_bodies is True
-    assert routine.cache_key == METRIC_ROUTINE
+    assert routine.cache_key == (METRIC_ROUTINE, "overlap")
 
 
 def test_overlap_preprocess_leads_with_the_ansatz_parameters(mocker):
