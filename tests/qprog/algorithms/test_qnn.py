@@ -12,7 +12,12 @@ from qiskit.circuit.library import CXGate, RYGate, RZGate
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits.zne import ZNE
-from divi.pipeline import CircuitPipeline, CircuitPreprocessor, ContractViolation
+from divi.pipeline import (
+    CircuitPipeline,
+    CircuitPreprocessor,
+    ContractViolation,
+    PipelineResult,
+)
 from divi.pipeline.stages import DataBindingStage, MeasurementStage, QEMStage
 from divi.qprog import ParameterSpace
 from divi.qprog.algorithms import (
@@ -1328,7 +1333,7 @@ def _fake_predict_run(env, n_rows):
     env.artifacts.update(
         circuit_count=7, device_shots=700, backend_jobs=1, run_time=0.5
     )
-    return {(("param_set", i),): [0.0] for i in range(n_rows)}
+    return PipelineResult({(("param_set", i),): [0.0] for i in range(n_rows)})
 
 
 def test_labels_are_flattened_to_float64(make_qnn):

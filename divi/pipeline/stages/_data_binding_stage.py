@@ -21,7 +21,6 @@ backward pass. Downstream stages
 weight-only parametric DAG.
 """
 
-import functools
 import hashlib
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import replace
@@ -40,13 +39,9 @@ from divi.circuits._conversions import (
     bind_parameters_in_dag,
 )
 from divi.circuits._qasm_template import _template_cached
-from divi.pipeline._result_keys_operations import (
-    group_by_base_key,
-    reduce_postprocess_ordered,
-)
 from divi.pipeline.abc import (
     BundleStage,
-    ChildResults,
+    GroupResults,
     MetaCircuitBatch,
     PipelineEnv,
     Stage,
@@ -155,10 +150,6 @@ class DataBindingStage(BundleStage):
     @property
     def axis_name(self) -> str:
         return DATA_AXIS
-
-    @property
-    def handles_measurement(self) -> bool:
-        return False
 
     def __init__(
         self,
@@ -335,18 +326,18 @@ class DataBindingStage(BundleStage):
         return StageOutput(batch=out)
 
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        grouped = group_by_base_key(results, DATA_AXIS, indexed=True)
-        # `reduce_postprocess_ordered` sorts each base key's per-sample values by
-        # their data-axis index (robust to a sparse/dropped sample) before the
-        # per-key reduction.
-        return reduce_postprocess_ordered(
-            grouped, functools.partial(self._reduce_one, labels=env.labels)
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: StageToken,
+    ) -> Any:
+        """The loss over the samples, in sample order (robust to a dropped one)."""
+        return self._reduce_one(
+            [results[idx] for idx in sorted(results)], labels=env.labels
         )
 
     def _reduce_one(self, samples: Sequence[Any], labels: npt.ArrayLike | None) -> Any:
-        """Apply ``loss_reduction`` to one base-key's per-sample values.
+        """Apply ``loss_reduction`` to one group's per-sample values.
 
         :class:`~divi.pipeline.stages.MeasurementStage` returns a per-observable
         list of floats — usually length 1 for a QNN that targets a single

@@ -22,7 +22,11 @@ from divi.pipeline.abc import ChildResults
 from divi.pipeline.stages import MeasurementStage, TrotterSpecStage
 from divi.qprog.initial_states import ZerosState
 from tests._helpers import exact_match
-from tests.pipeline._helpers import fill_measurement_groups, meta_with_observable
+from tests.pipeline._helpers import (
+    fill_measurement_groups,
+    meta_with_observable,
+    reduce_by_group,
+)
 
 _Z0 = SparsePauliOp("Z")
 _Z0_Z1 = SparsePauliOp.from_list([("ZI", 1.0), ("IZ", 1.0)])
@@ -210,7 +214,7 @@ class TestReduce:
             (("ham", 1),): {"00": 30, "11": 70},
         }
         env = PipelineEnv(backend=dummy_expval_backend)
-        reduced = stage.reduce(results, env, token=None)
+        reduced = reduce_by_group(stage, results, env, token=None)
         assert len(reduced) == 1
         merged = next(iter(reduced.values()))
         assert isinstance(merged, dict)

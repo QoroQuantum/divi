@@ -23,6 +23,7 @@ from tests.pipeline._helpers import (
     DummySpecStage,
     meta_from_circuit,
     parametric_twirlable_meta,
+    reduce_by_group,
     stage_body_tags,
     stage_output,
 )
@@ -205,8 +206,11 @@ def test_bodies_share_twirl_labels_for_each_twirl_index(dummy_pipeline_env):
     ],
 )
 def test_reduce_averages_twirls_per_base_key(dummy_pipeline_env, values, expected):
-    reduced = PauliTwirlStage(n_twirls=3).reduce(
-        _twirl_results(values), dummy_pipeline_env, token=None
+    reduced = reduce_by_group(
+        PauliTwirlStage(n_twirls=3),
+        _twirl_results(values),
+        dummy_pipeline_env,
+        token=None,
     )
     assert reduced == {_BASE_KEY: pytest.approx(expected)}
 

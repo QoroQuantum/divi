@@ -304,12 +304,11 @@ class MetaCircuit:
     """Canonical format the raw backend results should be converted into.
     Set by a measurement stage; read by ``pipeline.run()``."""
 
-    group_shots: Mapping[int, int] | None = None
-    """Per-observable-group shot allocation (``group_index -> shots``) when a
-    ``shot_distribution`` is active; ``None`` otherwise."""
-
-    param_group_shots: Mapping[int, Mapping[int, int]] | None = None
-    """Per-parameter-set observable-group shots for estimator-sample batches."""
+    group_shots: tuple[Mapping[int, int], ...] | None = None
+    """Per-observable-group shot allocations (``group_index -> shots``) when a
+    ``shot_distribution`` or estimator samples are active; ``None`` otherwise. One
+    entry applies to every parameter set; several give one entry per parameter
+    set."""
 
     backend_ham_ops: str | None = None
     """Observable string handed to a backend that computes expectation values
@@ -490,15 +489,16 @@ class MetaCircuit:
         """Return a new MetaCircuit with the result format set."""
         return replace(self, result_format=result_format)
 
-    def set_group_shots(self, group_shots: Mapping[int, int]) -> MetaCircuit:
-        """Return a new MetaCircuit with per-group shot allocation set."""
-        return replace(self, group_shots=group_shots)
+    def set_group_shots(self, group_shots: Sequence[Mapping[int, int]]) -> MetaCircuit:
+        """Return a new MetaCircuit with its shot allocations set: one entry for
+        every parameter set, or one per parameter set.
 
-    def set_param_group_shots(
-        self, param_group_shots: Mapping[int, Mapping[int, int]]
-    ) -> MetaCircuit:
-        """Return a new MetaCircuit with per-parameter-set group allocations."""
-        return replace(self, param_group_shots=param_group_shots)
+        Raises:
+            ValueError: If ``group_shots`` is empty.
+        """
+        if not group_shots:
+            raise ValueError("group_shots needs at least one allocation.")
+        return replace(self, group_shots=tuple(group_shots))
 
     def set_backend_ham_ops(self, ham_ops: str) -> MetaCircuit:
         """Return a new MetaCircuit with the backend observable string set."""

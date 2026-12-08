@@ -76,7 +76,7 @@ and reduction stay consistent:
   stages fan out the batch, axes are appended — e.g.
   ``(("circuit", 0), ("obs_group", 2))`` after measurement grouping.  Keys are
   preserved from the spec stage's ``expand`` through execute and into each
-  stage's ``reduce``.
+  stage's reduction.
 
 - **MetaCircuitBatch**: A ``dict[NodeKey, MetaCircuit]``. The spec stage produces
   this; bundle stages consume and produce batches (or expansion results) keyed
@@ -95,8 +95,9 @@ and reduction stay consistent:
   *after* the spec stage strips its own axis; it is not universally available
   — it depends on the spec stage's ``reduce`` collapsing the circuit axis.
   Built-in spec stages (``CircuitSpecStage``, ``PennyLaneSpecStage``,
-  ``QiskitSpecStage``) do this automatically for single-circuit batches.
-  Custom spec stages must mirror that behaviour if you want ``result[()]`` to work.
+  ``QiskitSpecStage``) do this automatically for single-circuit batches. A custom
+  spec stage with no ``reduce`` leaves its axis in the key, so ``result[()]`` does
+  not exist.
 
 Built-in Stages
 ---------------

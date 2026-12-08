@@ -4,9 +4,8 @@
 
 import math
 import warnings
-from collections.abc import Callable, Hashable, Iterable, Sequence
-from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, NamedTuple, get_args
 
 import numpy as np
@@ -16,9 +15,9 @@ from divi.backends import CircuitRunner
 from divi.circuits import measurement_qasms_from_groups
 from divi.circuits._conversions import _sparse_pauli_op_to_ham_string
 from divi.hamiltonians._term_ops import _split_identity_terms
+from divi.pipeline._compilation import _list_item_labels
 from divi.pipeline._grouping import (
     BACKEND_EXPVAL,
-    BACKEND_EXPVAL_GROUPS,
     GroupingStrategy,
     _build_observable_union,
     _compute_measurement_groups,
@@ -29,14 +28,6 @@ from divi.pipeline._grouping import (
 from divi.pipeline._postprocessing import (
     _counts_to_cost_variance,
     _counts_to_wrs_cost_variance,
-)
-from divi.pipeline._result_keys_operations import (
-    OBS_GROUP_AXIS,
-    PARAM_SET_AXIS,
-    _find_batch_key,
-    group_by_base_key,
-    reduce_postprocess_ordered,
-    strip_axis_from_label,
 )
 from divi.pipeline._shadows import (
     _FIXED_SHADOW_STRATEGIES,
@@ -54,18 +45,20 @@ from divi.pipeline._shot_distribution import (
     _compute_shot_distribution,
 )
 from divi.pipeline.abc import (
+    OBS_GROUP_AXIS,
     BundleStage,
     ChildResults,
     ContractViolation,
     CostVariance,
+    GroupResults,
     MetaCircuitBatch,
+    NodeKey,
     PipelineEnv,
     ResultFormat,
     StageOutput,
     StageToken,
 )
 
-PROBS_MEAS_AXIS = "meas"
 # ``GroupingStrategy`` is ``Literal[...] | None``; unwrap the literal's names.
 _GROUPING_STRATEGY_NAMES: tuple[str, ...] = get_args(get_args(GroupingStrategy)[0])
 
@@ -219,12 +212,13 @@ def _plan_spec_shots(
     env: PipelineEnv,
     shot_distribution: ShotDistStrategy | None,
     sample_budgets: Sequence[int] | None,
-) -> dict[tuple, _GroupShotPlan]:
-    """Build the execution plans for one observable specification."""
+) -> tuple[_GroupShotPlan, ...]:
+    """Build the execution plans for one observable specification: one, or one
+    per parameter set under estimator budgets."""
     distribution = shot_distribution if sample_budgets is None else "weighted_random"
-    return {
-        key: _plan_group_shots(
-            key,
+    return tuple(
+        _plan_group_shots(
+            spec_key,
             observable,
             measurement_groups,
             partition_indices,
@@ -232,29 +226,25 @@ def _plan_spec_shots(
             distribution,
             total_shots=budget,
         )
-        for key, budget in _assign_plan_budgets(spec_key, env, sample_budgets).items()
-    }
+        for budget in _assign_plan_budgets(env, sample_budgets)
+    )
 
 
 def _assign_plan_budgets(
-    spec_key: tuple, env: PipelineEnv, sample_budgets: Sequence[int] | None
-) -> dict[tuple, int]:
+    env: PipelineEnv, sample_budgets: Sequence[int] | None
+) -> tuple[int, ...]:
     """The spec's shot budget, or one estimator budget per parameter set."""
     if sample_budgets is None:
-        return {spec_key: env.effective_shots}
-    return {
-        (*spec_key, (PARAM_SET_AXIS, param_idx)): budget
-        for param_idx, budget in enumerate(sample_budgets)
-    }
+        return (env.effective_shots,)
+    return tuple(sample_budgets)
 
 
 def _plan_shadow_shots(
-    spec_key: tuple,
     labels: Sequence[str],
     method: _ShadowMethod,
     env: PipelineEnv,
     sample_budgets: Sequence[int] | None,
-) -> tuple[tuple[tuple[str, ...], ...], list[list[int]], dict[tuple, _GroupShotPlan]]:
+) -> tuple[tuple[tuple[str, ...], ...], list[list[int]], tuple[_GroupShotPlan, ...]]:
     """Select classical-shadow snapshots with ``method`` over the union terms
     and build one plan per selection.
 
@@ -262,25 +252,22 @@ def _plan_shadow_shots(
     groups are the union of every draw's cover patterns, and a plan treats the
     groups it did not draw as missing. Returns ``(groups, cover_indices, plans)``.
     """
-    budget_by_key = _assign_plan_budgets(spec_key, env, sample_budgets)
-    draws = {key: method.draw_covers(budget) for key, budget in budget_by_key.items()}
+    budgets = _assign_plan_budgets(env, sample_budgets)
+    draws = [method.draw_covers(budget) for budget in budgets]
 
-    patterns, _ = _count_unique_rows(
-        np.concatenate([covers for covers, _, _ in draws.values()])
-    )
+    patterns, _ = _count_unique_rows(np.concatenate([covers for covers, _, _ in draws]))
     if not len(patterns):
         patterns = np.eye(1, len(labels), dtype=bool)
     group_by_pattern = {pattern.tobytes(): idx for idx, pattern in enumerate(patterns)}
     cover_indices = [np.flatnonzero(pattern).tolist() for pattern in patterns]
     groups = tuple(tuple(labels[term] for term in terms) for terms in cover_indices)
 
-    plans: dict[tuple, _GroupShotPlan] = {}
-    for key, (covers, counts, empty_draws) in draws.items():
+    plans: list[_GroupShotPlan] = []
+    for budget, (covers, counts, empty_draws) in zip(budgets, draws):
         shots_by_group = {
             group_by_pattern[pattern.tobytes()]: int(count)
             for pattern, count in zip(covers, counts)
         }
-        budget = budget_by_key[key]
         weights = method.weigh_terms(counts @ covers, budget)
         plan_weights = {idx: weights[cover_indices[idx]] for idx in shots_by_group}
         if not shots_by_group:
@@ -288,22 +275,24 @@ def _plan_shadow_shots(
             shots_by_group = {0: 1}
             empty_draws -= 1
             plan_weights = {**plan_weights, 0: np.zeros(len(cover_indices[0]))}
-        plans[key] = _GroupShotPlan(
-            surviving_indices=sorted(shots_by_group),
-            shots_by_group=shots_by_group,
-            missing_group_results={
-                idx: dict.fromkeys(range(len(terms)), 0.0)
-                for idx, terms in enumerate(cover_indices)
-                if idx not in shots_by_group
-            },
-            scales_by_group={
-                idx: shots / budget for idx, shots in shots_by_group.items()
-            },
-            term_weights_by_group=plan_weights,
-            is_selection_random=method.is_random,
-            empty_draws=empty_draws,
+        plans.append(
+            _GroupShotPlan(
+                surviving_indices=sorted(shots_by_group),
+                shots_by_group=shots_by_group,
+                missing_group_results={
+                    idx: dict.fromkeys(range(len(terms)), 0.0)
+                    for idx, terms in enumerate(cover_indices)
+                    if idx not in shots_by_group
+                },
+                scales_by_group={
+                    idx: shots / budget for idx, shots in shots_by_group.items()
+                },
+                term_weights_by_group=plan_weights,
+                is_selection_random=method.is_random,
+                empty_draws=empty_draws,
+            )
         )
-    return groups, cover_indices, plans
+    return groups, cover_indices, tuple(plans)
 
 
 def _warn_analytic_backend_ignores(
@@ -323,57 +312,53 @@ def _warn_analytic_backend_ignores(
     )
 
 
-@dataclass(frozen=True)
-class MeasurementToken:
-    """Token carrying measurement metadata from expand to reduce."""
+class _MeasuredItem(NamedTuple):
+    """What reducing one input item's measurement groups needs."""
 
-    postprocess_fn_by_spec: dict[object, Callable] = field(default_factory=dict)
-    """Per-spec postprocessing functions (combine groups with coefficients)."""
+    postprocess_fn: Callable | None = None
+    """Combines the groups' term results; ``None`` for an item read as its raw
+    histogram (a probabilities measurement, or a COUNTS/PROBS override)."""
+    constant_offsets: tuple[float, ...] = ()
+    shot_plans: tuple[_GroupShotPlan | None, ...] = (None,)
+    """One plan per parameter set under estimator budgets, else the one every row
+    shares; ``None`` for an item that measures nothing."""
 
-    group_shot_plans_by_spec: dict[tuple, _GroupShotPlan] = field(default_factory=dict)
-    """Per-spec execution and estimator-adjustment plans."""
+    def select_plan(self, param_set_index: int | None) -> _GroupShotPlan | None:
+        """The plan of the group at ``param_set_index``."""
+        if len(self.shot_plans) == 1:
+            return self.shot_plans[0]
+        if param_set_index is None:
+            raise ContractViolation(
+                "Estimator budgets draw one plan per parameter set, but the group "
+                "being reduced belongs to none."
+            )
+        return self.shot_plans[param_set_index]
 
-    constant_offsets_by_spec: dict[tuple, tuple[float, ...]] = field(
-        default_factory=dict
-    )
-    """Exact per-observable identity contributions, added to every estimate."""
 
-    is_probs: bool = False
-    """True when this is a probabilities measurement (no observable grouping)."""
+class MeasurementToken(dict[tuple, _MeasuredItem]):
+    """Token carrying measurement metadata from expand to reduce: each input item's
+    label (the node key followed by a body tag) mapped to its entry, the bodies of
+    one node sharing theirs."""
 
-    effective_strategy: str | None = None
-    """Strategy actually used (may differ from user-configured when auto-promoted
-    to ``_backend_expval``). ``None`` for the probs path."""
-
-    n_observable_terms: int | None = None
-    """Number of distinct Pauli terms the first measured spec's observables measure,
-    whether or not a measurement group covers each. ``None`` for the probs
-    path."""
-
-    def scoped_to(
-        self, foreign_key: tuple, foreign_axes: AbstractSet[str]
-    ) -> "MeasurementToken":
-        """Select and strip metadata for one downstream-axis reduction group."""
-        foreign_set = set(foreign_key)
-
-        def scoped(entries: dict) -> dict:
-            return {
-                tuple(axis for axis in key if axis[0] not in foreign_axes): value
-                for key, value in entries.items()
-                if {
-                    axis
-                    for axis in key
-                    if isinstance(axis, tuple) and axis[0] in foreign_axes
-                }
-                <= foreign_set
-            }
-
-        return replace(
-            self,
-            postprocess_fn_by_spec=scoped(self.postprocess_fn_by_spec),
-            group_shot_plans_by_spec=scoped(self.group_shot_plans_by_spec),
-            constant_offsets_by_spec=scoped(self.constant_offsets_by_spec),
-        )
+    def __init__(
+        self,
+        items: Mapping[tuple, _MeasuredItem] | None = None,
+        effective_strategy: str | None = None,
+        n_observable_terms: int | None = None,
+    ) -> None:
+        """
+        Args:
+            items: The entry of each input item.
+            effective_strategy: Strategy actually used (may differ from the
+                user-configured one when auto-promoted to ``_backend_expval``);
+                ``None`` for the probs path.
+            n_observable_terms: Number of distinct Pauli terms the first measured
+                spec's observables measure, whether or not a measurement group
+                covers each; ``None`` for the probs path.
+        """
+        super().__init__(items or {})
+        self.effective_strategy = effective_strategy
+        self.n_observable_terms = n_observable_terms
 
 
 class _ObservableMemo(NamedTuple):
@@ -415,9 +400,11 @@ class MeasurementStage(BundleStage):
     - ``ResultFormat.EXPVALS`` for ``expval(H)`` measurements
     - ``ResultFormat.COUNTS`` only when ``result_format_override`` asks for it
 
-    During ``reduce``, combines measurement groups using the postprocessing
-    function from ``_compute_measurement_groups``.
+    Its ``reduce`` combines one circuit's measurement groups into its
+    expectation values.
     """
+
+    tokens_by_item = True
 
     @property
     def axis_name(self) -> str:
@@ -660,12 +647,18 @@ class MeasurementStage(BundleStage):
 
         for key, meta in batch.items():
             measure_qasm = qasm_factory(meta.measured_wires)
-            tagged_measurement_qasms = ((((PROBS_MEAS_AXIS, 0),), measure_qasm),)
+            tagged_measurement_qasms = ((((OBS_GROUP_AXIS, 0),), measure_qasm),)
             out[key] = meta.set_measurement_bodies(
                 tagged_measurement_qasms
             ).set_result_format(ResultFormat.PROBS)
 
-        token = MeasurementToken(is_probs=True)
+        token = MeasurementToken(
+            {
+                label: _MeasuredItem()
+                for key, meta in batch.items()
+                for label in _list_item_labels(key, meta)
+            }
+        )
         return StageOutput(batch=out, token=token)
 
     def _resolve_expval_mode(
@@ -732,18 +725,18 @@ class MeasurementStage(BundleStage):
         )
 
         result: MetaCircuitBatch = {}
-        postprocess_fn_by_spec: dict[object, Callable] = {}
-        group_shot_plans_by_spec: dict[tuple, _GroupShotPlan] = {}
-        constant_offsets_by_spec: dict[tuple, tuple[float, ...]] = {}
+        items: dict[tuple, _MeasuredItem] = {}
         sample_union: SparsePauliOp | None = None
 
         # Full measurement when opted out, COUNTS/PROBS override, or the analytic
         # _backend_expval path (its all-identity sentinel would be rejected).
-        measure_all = (
-            self._measure_all
-            or strategy == BACKEND_EXPVAL
-            or self._result_format_override in (ResultFormat.COUNTS, ResultFormat.PROBS)
+        raw_format = (
+            self._result_format_override
+            if self._result_format_override in (ResultFormat.COUNTS, ResultFormat.PROBS)
+            else None
         )
+        reads_raw = raw_format is not None
+        measure_all = self._measure_all or strategy == BACKEND_EXPVAL or reads_raw
 
         for key, meta in batch.items():
             splits = splits_by_key[key]
@@ -756,8 +749,7 @@ class MeasurementStage(BundleStage):
             constant_offsets = tuple(
                 math.fsum(identity.coeffs.real) for identity in identities
             )
-            spec_keys = _assign_plan_budgets(key, env, sample_budgets)
-            constant_offsets_by_spec.update(dict.fromkeys(spec_keys, constant_offsets))
+            item_labels = _list_item_labels(key, meta)
             if all(member.size == 0 for member in observable):
                 # Runs only under a COUNTS/PROBS override, measuring every qubit.
                 (measure_qasm,) = qasm_factory(((),), meta.n_qubits, measure_all=True)
@@ -770,8 +762,13 @@ class MeasurementStage(BundleStage):
                 postprocessing_fn = _create_postprocessing_fn(
                     observable, [[] for _ in observable], [[]], 0
                 )
-                postprocess_fn_by_spec.update(
-                    dict.fromkeys(spec_keys, postprocessing_fn)
+                items.update(
+                    dict.fromkeys(
+                        item_labels,
+                        _MeasuredItem(
+                            None if reads_raw else postprocessing_fn, constant_offsets
+                        ),
+                    )
                 )
                 continue
 
@@ -787,7 +784,7 @@ class MeasurementStage(BundleStage):
                     strategy, codes, squared_coefficients, env.rng
                 )
                 measurement_groups, partition_indices, plans = _plan_shadow_shots(
-                    key, labels, method, env, sample_budgets
+                    labels, method, env, sample_budgets
                 )
                 if not method.is_random:
                     _warn_uncovered_terms(key, partition_indices, squared_coefficients)
@@ -809,16 +806,11 @@ class MeasurementStage(BundleStage):
                 )
             if sample_union is None:
                 sample_union = union_obs
-            group_shot_plans_by_spec.update(plans)
             postprocessing_fn = _create_postprocessing_fn(
                 observable, per_obs_term_indices, partition_indices, len(union_obs)
             )
             surviving_indices = sorted(
-                {
-                    group_idx
-                    for plan in plans.values()
-                    for group_idx in plan.surviving_indices
-                }
+                {group_idx for plan in plans for group_idx in plan.surviving_indices}
             )
             if not surviving_indices:
                 raise ValueError(
@@ -828,12 +820,9 @@ class MeasurementStage(BundleStage):
                     "one group."
                 )
 
-            if len(surviving_indices) > 1 and self._result_format_override in (
-                ResultFormat.COUNTS,
-                ResultFormat.PROBS,
-            ):
+            if len(surviving_indices) > 1 and raw_format is not None:
                 raise ContractViolation(
-                    f"result_format_override={self._result_format_override.name} "
+                    f"result_format_override={raw_format.name} "
                     f"reads one histogram per circuit, but the observable of {key} "
                     f"needs {len(surviving_indices)} measurement groups in different "
                     "bases. Use an observable whose terms commute qubit-wise, or no "
@@ -856,22 +845,25 @@ class MeasurementStage(BundleStage):
                 .set_result_format(ResultFormat.EXPVALS)
             )
             if sample_budgets is not None:
-                new_meta = new_meta.set_param_group_shots(
-                    {
-                        param_idx: plans[
-                            (*key, (PARAM_SET_AXIS, param_idx))
-                        ].shots_by_group
-                        or {}
-                        for param_idx in range(len(sample_budgets))
-                    }
+                new_meta = new_meta.set_group_shots(
+                    [plan.shots_by_group or {} for plan in plans]
                 )
             else:
-                shot_plan = plans[key]
+                (shot_plan,) = plans
                 # Analytic expval ignores shots and rejects shot_groups.
                 if shot_plan.shots_by_group is not None and strategy != BACKEND_EXPVAL:
-                    new_meta = new_meta.set_group_shots(shot_plan.shots_by_group)
+                    new_meta = new_meta.set_group_shots([shot_plan.shots_by_group])
             result[key] = new_meta
-            postprocess_fn_by_spec.update(dict.fromkeys(plans, postprocessing_fn))
+            items.update(
+                dict.fromkeys(
+                    item_labels,
+                    _MeasuredItem(
+                        None if reads_raw else postprocessing_fn,
+                        constant_offsets,
+                        plans,
+                    ),
+                )
+            )
 
         if strategy == BACKEND_EXPVAL and sample_union is not None:
             ham_ops = _sparse_pauli_op_to_ham_string(sample_union)
@@ -880,11 +872,9 @@ class MeasurementStage(BundleStage):
             }
 
         token = MeasurementToken(
-            postprocess_fn_by_spec=postprocess_fn_by_spec,
+            items,
             effective_strategy=strategy,
             n_observable_terms=0 if sample_union is None else len(sample_union),
-            group_shot_plans_by_spec=group_shot_plans_by_spec,
-            constant_offsets_by_spec=constant_offsets_by_spec,
         )
         return StageOutput(batch=result, token=token)
 
@@ -903,7 +893,7 @@ class MeasurementStage(BundleStage):
             ),
             (None, None),
         )
-        effective_strategy = getattr(token, "effective_strategy", None)
+        effective_strategy = token.effective_strategy
         strategy = effective_strategy or self._grouping_strategy
         info: dict[str, Any] = {
             "strategy": "analytic" if strategy == BACKEND_EXPVAL else strategy
@@ -916,15 +906,10 @@ class MeasurementStage(BundleStage):
                 info["n_pauli_terms"] = 0
             return info
 
-        # Analytic expval carries sentinel groups; check them too, since the
-        # strategy is only known from the token.
-        if (
-            effective_strategy == BACKEND_EXPVAL
-            or meta.measurement_groups == BACKEND_EXPVAL_GROUPS
-        ):
+        if effective_strategy == BACKEND_EXPVAL:
             info["strategy"] = "analytic"
             info["n_groups"] = 1
-            if getattr(token, "n_observable_terms", None) is not None:
+            if token.n_observable_terms is not None:
                 info["n_pauli_terms"] = token.n_observable_terms
             return info
 
@@ -939,13 +924,17 @@ class MeasurementStage(BundleStage):
 
         info["n_groups"] = len(groups)
         # The whole observable: shadow bases can leave terms out of every group.
-        info["n_pauli_terms"] = getattr(token, "n_observable_terms", None)
+        info["n_pauli_terms"] = token.n_observable_terms
         # This spec's plans, one per parameter set under estimator budgets.
-        plans = [
-            plan
-            for key, plan in getattr(token, "group_shot_plans_by_spec", {}).items()
-            if _find_batch_key(key, batch.keys()) == spec_key
-        ]
+        plans = list(
+            {
+                id(plan): plan
+                for label, entry in token.items()
+                if label[: len(spec_key)] == spec_key
+                for plan in entry.shot_plans
+                if plan is not None
+            }.values()
+        )
         device_shots = sum(sum((plan.shots_by_group or {}).values()) for plan in plans)
         if effective_strategy in _SHADOW_STRATEGIES:
             # Empty snapshots count toward the estimate but are never submitted.
@@ -967,15 +956,14 @@ class MeasurementStage(BundleStage):
             for g in groups
         )
 
-        spec_pgs = next((m.group_shots for m in batch.values() if m.group_shots), None)
-        if spec_pgs:
-            info["shots_per_group_range"] = [
-                min(spec_pgs.values()),
-                max(spec_pgs.values()),
-            ]
+        allocations = [plan.shots_by_group for plan in plans if plan.shots_by_group]
+        if allocations:
+            shots = [n for allocation in allocations for n in allocation.values()]
+            info["shots_per_group_range"] = [min(shots), max(shots)]
             # Zero-shot groups are dropped, so fewer than n_groups may be submitted.
-            if len(spec_pgs) != len(groups):
-                info["n_groups_submitted"] = len(spec_pgs)
+            submitted = max(len(allocation) for allocation in allocations)
+            if submitted != len(groups):
+                info["n_groups_submitted"] = submitted
         else:
             info["shots_per_circuit"] = env.effective_shots
         return info
@@ -988,84 +976,54 @@ class MeasurementStage(BundleStage):
         self,
         raw: ChildResults,
         batch: MetaCircuitBatch,
-        token: StageToken,
+        row_node: Mapping[NodeKey, NodeKey],
+        row_plans: Mapping[NodeKey, _GroupShotPlan | None],
     ) -> dict[tuple, CostVariance]:
         """Estimate variance according to this stage's sampling strategy."""
-        random_plans = {
-            key: plan
-            for key, plan in token.group_shot_plans_by_spec.items()
-            if plan.is_selection_random
-        }
-        if random_plans:
+        group_of = {key: dict(key)[OBS_GROUP_AXIS] for key in raw}
+        if any(
+            plan is not None and plan.is_selection_random for plan in row_plans.values()
+        ):
             return _counts_to_wrs_cost_variance(
                 raw,
                 batch,
-                {key: plan.term_weights_by_group for key, plan in random_plans.items()},
-                {key: plan.empty_draws for key, plan in random_plans.items()},
+                row_node,
+                {
+                    key: plan.term_weights_by_group[group_of[key]]
+                    for key, plan in row_plans.items()
+                    if plan is not None
+                },
+                {
+                    key: plan.empty_draws
+                    for key, plan in row_plans.items()
+                    if plan is not None
+                },
             )
-        return _counts_to_cost_variance(
-            raw,
-            batch,
-            {
-                key: plan.compute_term_factors()
-                for key, plan in token.group_shot_plans_by_spec.items()
-            },
-        )
+        term_factors: dict[int, dict[int, CostVariance]] = {}
+        factors_by_row: dict[NodeKey, CostVariance] = {}
+        for key, plan in row_plans.items():
+            if plan is not None:
+                factors = term_factors.setdefault(id(plan), plan.compute_term_factors())
+                factors_by_row[key] = factors.get(group_of[key], 1.0)
+        return _counts_to_cost_variance(raw, batch, row_node, factors_by_row)
 
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        """Combine measurement groups (expval) or strip meas axis (probs)."""
-        if token.is_probs:
-            return self._reduce_probs(results)
-        if self._result_format_override in (ResultFormat.COUNTS, ResultFormat.PROBS):
-            return self._reduce_raw(results)
-        return self._reduce_expval(results, token)
-
-    @staticmethod
-    def _reduce_strip_axis(results: ChildResults, axis_name: str) -> ChildResults:
-        """Identity reduce: drop ``axis_name`` from each key, values untouched."""
-        return {
-            strip_axis_from_label(key, axis_name): value
-            for key, value in results.items()
-        }
-
-    @classmethod
-    def _reduce_probs(cls, results: ChildResults) -> ChildResults:
-        """Strip the meas axis from probs results (identity reduce)."""
-        return cls._reduce_strip_axis(results, PROBS_MEAS_AXIS)
-
-    @classmethod
-    def _reduce_raw(cls, results: ChildResults) -> ChildResults:
-        """Strip the obs_group axis without postprocessing.
-
-        Used when the expand path grouped observables but the caller
-        requested raw counts or probabilities instead of expectation values.
-        """
-        return cls._reduce_strip_axis(results, OBS_GROUP_AXIS)
-
-    def _reduce_expval(
-        self, results: ChildResults, token: MeasurementToken
-    ) -> ChildResults:
-        """Combine expval results across measurement groups."""
-        grouped = group_by_base_key(results, OBS_GROUP_AXIS, indexed=True)
-        grouped = {
-            base_key: _apply_group_shot_plan(
-                group_dict, token.group_shot_plans_by_spec.get(base_key)
-            )
-            for base_key, group_dict in grouped.items()
-        }
-
-        postprocess_fn_by_base = {
-            base_key: token.postprocess_fn_by_spec[base_key] for base_key in grouped
-        }
-        reduced = reduce_postprocess_ordered(grouped, postprocess_fn_by_base)
-        return {
-            base_key: [
-                obs_value + offset
-                for obs_value, offset in zip(
-                    value, token.constant_offsets_by_spec[base_key], strict=True
-                )
-            ]
-            for base_key, value in reduced.items()
-        }
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: _MeasuredItem,
+    ) -> Any:
+        """One circuit's expectation values from its groups' term results, or its
+        one histogram when it is read raw."""
+        postprocess_fn = token.postprocess_fn
+        if postprocess_fn is None:
+            (histogram,) = results.values()
+            return histogram
+        grouped = _apply_group_shot_plan(
+            dict(results), token.select_plan(env.param_set_index)
+        )
+        combined = postprocess_fn([grouped[idx] for idx in sorted(grouped)])
+        return [
+            value + offset
+            for value, offset in zip(combined, token.constant_offsets, strict=True)
+        ]

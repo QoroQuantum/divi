@@ -56,7 +56,7 @@ rotation:
    from qiskit.quantum_info import SparsePauliOp
 
    from divi.circuits import MetaCircuit
-   from divi.pipeline import CircuitPipeline, PipelineEnv, extract_param_set_idx
+   from divi.pipeline import CircuitPipeline, PipelineEnv
    from divi.pipeline.stages import CircuitSpecStage, MeasurementStage, ParameterBindingStage
    from divi.backends import MaestroSimulator
 
@@ -83,7 +83,7 @@ rotation:
    ry_result = ry_pipeline.run(initial_spec=ry_meta, env=ry_env)
 
    # EXPVALS remain lists inside PipelineResult; extract the first value.
-   by_idx = {extract_param_set_idx(k): v[0] for k, v in ry_result.items()}
+   by_idx = {idx: v[0] for idx, v in ry_result.group_by_param_set().items()}
    # ⟨Z⟩ for theta=0 (|0⟩) ≈ 1.0; for theta=π/2 (|+y⟩) ≈ 0.0
    assert abs(by_idx[0] - 1.0) < 0.15, f"Expected ~1.0, got {by_idx[0]}"
    assert abs(by_idx[1] - 0.0) < 0.15, f"Expected ~0.0, got {by_idx[1]}"
@@ -94,7 +94,8 @@ Other useful :class:`~divi.pipeline.PipelineEnv` fields:
 - ``collect_variance`` — records ``"cost_variance"`` in ``env.artifacts``;
   :meth:`~divi.qprog.QuantumProgram.evaluate` sets it for
   ``return_variance=True``.
-- ``axes_to_preserve`` — axes that reduction must retain.
+- ``axes_to_preserve`` — axes that reduction must retain (see
+  :meth:`~divi.qprog.QuantumProgram.evaluate_by_branch`).
 - ``feature_batch`` — input matrix for
   :class:`~divi.pipeline.stages.DataBindingStage`.
 - ``rng`` — generator for stochastic stage decisions.
@@ -143,13 +144,24 @@ Writing a Custom SpecStage
 For full control you can write a custom :class:`~divi.pipeline.SpecStage` and
 construct a :class:`~divi.pipeline.CircuitPipeline` directly.
 
-A ``SpecStage`` must implement two methods:
+A ``SpecStage`` must implement ``expand``; combining results is optional:
 
 - ``expand(spec, env)`` — Convert an input specification into a keyed batch of
   :class:`~divi.circuits.MetaCircuit` objects and return a
   :class:`~divi.pipeline.StageOutput`.
-- ``reduce(results, env, token)`` — Aggregate the per-key results back into a
-  single output using the stored token.
+- ``reduce(results, env, token)`` — Combine one group of results: ``results``
+  maps each child's value on the stage's axis to its result, in arrival order.
+  Defining it has the pipeline group the results that differ only on that axis
+  and call it once per group; a stage without it passes its results through
+  unchanged. ``env.param_sets`` holds only the group's own row when the group
+  belongs to one parameter set, so a stage can read ``env.param_sets[0]`` to
+  bind values for it, and ``env.param_set_index`` is that row's index in the
+  run's ``param_sets``. ``token`` is the stage's own token from ``expand``. A
+  stage that sets ``tokens_by_item = True`` returns from ``expand`` a dict from
+  the label of each circuit it received (its node key then the body tag it was
+  handed) to that circuit's entry, and its ``reduce`` gets the entry of the
+  group's circuit instead; a group with no entry raises
+  :class:`~divi.pipeline.ContractViolation`.
 
 Each :class:`~divi.pipeline.CircuitPipeline` memoizes its forward pass and
 reuses it on identical inputs, so a deterministic stage needs no extra
@@ -174,7 +186,6 @@ Bell-state circuit and measures its probabilities:
        PipelineEnv,
        SpecStage,
        StageOutput,
-       group_by_base_key,
    )
    from divi.pipeline.abc import MetaCircuitBatch
    from divi.pipeline.stages import MeasurementStage
@@ -209,14 +220,10 @@ Bell-state circuit and measures its probabilities:
            return StageOutput(batch=batch)
 
        def reduce(self, results, env, token):
-           # Strip the "bell" axis — mirrors how CircuitSpecStage.reduce works.
-           # Groups child results by their base key (without the "bell" axis)
-           # so that a single-circuit batch collapses to key ().
-           grouped = group_by_base_key(results, self.axis_name, indexed=False)
-           return {
-               key: values[0] if len(values) == 1 else values
-               for key, values in grouped.items()
-           }
+           # One group per key without the "bell" axis, so the single
+           # circuit's result collapses to key ().
+           (value,) = results.values()
+           return value
 
 
    # Build a minimal pipeline
@@ -229,7 +236,7 @@ Bell-state circuit and measures its probabilities:
    env = PipelineEnv(backend=MaestroSimulator())
    result = pipeline.run(initial_spec=None, env=env)
 
-   # BellSpecStage.reduce strips the "bell" axis, so the result collapses
+   # BellSpecStage reduces the "bell" axis away, so the result collapses
    # to key () — use result.value for the natural dict shape.
    probs = result.value   # ≈ {"00": ~0.5, "11": ~0.5}
    assert isinstance(probs, dict)
@@ -247,9 +254,9 @@ A :class:`~divi.pipeline.BundleStage` fans out a :class:`~divi.circuits.MetaCirc
 batch by appending axis-tagged bodies to ``meta.circuit_bodies`` — it does **not**
 extend the ``NodeKey`` in ``expand``.  The axis name (returned by the stage's
 ``axis_name`` property) appears as a new ``(axis_name, idx)`` pair appended to
-each body's ``QASMTag`` tuple.  After execute, ``reduce`` uses
-:func:`~divi.pipeline.group_by_base_key` to strip that suffix and collapse
-the fan-out back to the parent key.
+each body's ``QASMTag`` tuple.  After execute, the pipeline strips that suffix
+from each result key and hands the stage's ``reduce`` each group of results
+that differ only in it, which it collapses into one value.
 
 The canonical reference is :class:`~divi.pipeline.stages.PauliTwirlStage`:
 its ``_expand_structural`` method iterates ``meta.circuit_bodies``, computes
@@ -271,8 +278,7 @@ The following minimal example replicates each circuit body twice along a
        CircuitPipeline,
        PipelineEnv,
        StageOutput,
-       group_by_base_key,
-       reduce_mean,
+       average_values,
    )
    from divi.pipeline.abc import MetaCircuitBatch
    from divi.pipeline.stages import CircuitSpecStage, MeasurementStage
@@ -313,9 +319,8 @@ The following minimal example replicates each circuit body twice along a
            return StageOutput(batch=out)
 
        def reduce(self, results, env, token):
-           # Strip the "replica" axis and average grouped expectation values.
-           grouped = group_by_base_key(results, self.axis_name, indexed=False)
-           return reduce_mean(grouped)
+           # Average one circuit's replicas in any result format.
+           return average_values(list(results.values()))
 
 
    # Build and run a minimal pipeline using the custom bundle stage.
@@ -342,10 +347,9 @@ The following minimal example replicates each circuit body twice along a
 The key mechanic: ``set_circuit_bodies`` replaces the body list on an
 **immutable** :class:`~divi.circuits.MetaCircuit` (backed by
 ``dataclasses.replace``), so each stage works on its own copy.  The tag suffix
-``(axis_name, idx)`` is the pipeline's bookkeeping token; ``reduce`` uses
-:func:`~divi.pipeline.group_by_base_key` to strip that suffix and collapse
-values back to the parent key, and :func:`~divi.pipeline.reduce_mean` averages
-them in any result format.
+``(axis_name, idx)`` is the pipeline's bookkeeping token; the pipeline strips
+it to find each group of replicas, and :func:`~divi.pipeline.average_values`
+averages them in any result format.
 
 
 Custom QuantumProgram with ``evaluate``
@@ -541,86 +545,24 @@ data-binding stage when a feature batch is active.
 Stage-Author Toolkit
 --------------------
 
-``divi.pipeline`` exposes the reduction helpers the built-in stages use
-internally, so a custom stage can reduce results the same way. A ``reduce``
-takes and returns a mapping of result key → value.
-
-**Stage-authoring helpers** (use inside ``reduce``):
-
-- :func:`~divi.pipeline.group_by_base_key` — group child results by stripping one
-  axis from each key.  Works with any result format.  Pass ``indexed=True`` to
-  produce ``{base_key: {int: value}}`` instead of the default
-  ``{base_key: [values]}`` list form — the indexed form is required by
-  :func:`~divi.pipeline.reduce_postprocess_ordered`.
-- :func:`~divi.pipeline.strip_axis_from_label` — drop a single axis from one key.
-  Works with any result format.
-- :func:`~divi.pipeline.reduce_mean` — average grouped values.  **Works with any
-  result format**: scalars arithmetically, per-observable lists element-wise,
-  and probability or counts histograms over the union of their bitstrings.
-- :func:`~divi.pipeline.reduce_postprocess_ordered` — sort each group by axis
-  index, then apply a postprocessing function.  **Works with any result format**;
-  used by QEM and observable grouping stages.
-
-**Quick reference: helper → result format**
-
-.. list-table::
-   :header-rows: 1
-   :widths: 40 60
-
-   * - Helper
-     - Appropriate result format
-   * - ``reduce_mean``
-     - Any format (averages scalars, per-observable lists or histograms)
-   * - ``reduce_postprocess_ordered``
-     - Any format (sorts by axis index, applies a postprocessor)
-   * - ``group_by_base_key``, ``strip_axis_from_label``
-     - Any format (key manipulation only)
-
-Each stage names its own fan-out axis (returned from ``axis_name``).
-:func:`~divi.pipeline.extract_param_set_idx` parses the param-set index from a
-**result key** — a ``NodeKey`` tuple such as the keys in a raw
-:class:`~divi.pipeline.PipelineResult` (e.g. ``pipeline.run(...)``) that still
-carry the full axis chain.  It iterates the key as ``(axis, idx)`` pairs and
-returns the ``param_set`` index.
-
-Do **not** apply it to the output of ``evaluate()`` — that method already
-collapses the pipeline-internal keys and returns ``{param_set_idx: value}``,
-where each key is a plain ``int``.  The int *is* the param-set index;
-calling ``extract_param_set_idx`` on an int raises ``TypeError`` and is
-redundant.
+``reduce`` already receives one group, so a stage needs only to combine its
+results. :func:`~divi.pipeline.average_values` averages a group's values and **works with
+any result format**: scalars arithmetically, per-observable lists element-wise,
+and probability or counts histograms over the union of their bitstrings, as in
+the ``ReplicaBundleStage`` above.
 
 .. code-block:: python
 
-   from divi.pipeline import (
-       extract_param_set_idx,
-       group_by_base_key,
-       reduce_mean,
-       reduce_postprocess_ordered,
-   )
+   from divi.pipeline import average_values
 
-   # --- Non-indexed path (list form) — use with reduce_mean ---
-   results = {(("circ", 0), ("obs", 0)): 1.0, (("circ", 0), ("obs", 1)): 3.0}
-   grouped = group_by_base_key(results, "obs")
-   # grouped == {(('circ', 0),): [1.0, 3.0]}
-   averaged = reduce_mean(grouped)
-   assert averaged == {(("circ", 0),): 2.0}
+   assert average_values([1.0, 3.0]) == 2.0
 
-   # --- Indexed path — use with reduce_postprocess_ordered ---
-   # indexed=True produces {base_key: {int: value}} so the values can be
-   # ordered by axis index before the postprocess function is applied.
-   # This is exactly the input reduce_postprocess_ordered expects.
-   results2 = {(("circ", 0), ("qem", 0)): 0.8, (("circ", 0), ("qem", 1)): 1.2}
-   grouped_indexed = group_by_base_key(results2, "qem", indexed=True)
-   # grouped_indexed == {(('circ', 0),): {0: 0.8, 1: 1.2}}
-   # Postprocess: sorted by index [0.8, 1.2], then apply fn
-   extrapolated = reduce_postprocess_ordered(grouped_indexed, lambda xs: 2 * xs[-1] - xs[0])
-   # 2 * 1.2 - 0.8 = 1.6 (allow for floating-point rounding)
-   assert abs(extrapolated[(("circ", 0),)] - 1.6) < 1e-9
-
-   # extract_param_set_idx reads from a NodeKey tuple, not from evaluate() output.
-   # The key (("param_set", 2), ("obs", 0)) belongs to param-set index 2.
-   key = (("param_set", 2), ("obs", 0))
-   assert extract_param_set_idx(key) == 2
+Each stage names its own fan-out axis (returned from ``axis_name``). A finished
+:class:`~divi.pipeline.PipelineResult` is keyed by the axes left in each key;
+:meth:`~divi.pipeline.PipelineResult.group_by_param_set` reads one result per
+parameter set, in index order, and
+:meth:`~divi.pipeline.PipelineResult.group_by_branch_and_param_set` does the same when
+other axes were preserved.
 
 **Contributing dry-run metadata.** The per-stage ``metadata`` that
 :func:`~divi.pipeline.format_dry_run` renders under each stage comes from the
@@ -685,9 +627,6 @@ This example also reuses ``ReplicaBundleStage`` from
 
        def expand(self, batch: MetaCircuitBatch, env) -> StageOutput:
            return StageOutput(batch=batch)
-
-       def reduce(self, results, env, token):
-           return results
 
    # ReplicaBundleStage is defined in Writing a Custom BundleStage above.
    # Both pipelines below have a SpecStage first and one MeasurementStage,

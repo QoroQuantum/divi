@@ -29,12 +29,7 @@ from docplex.mp.model import Model
 from qiskit.circuit import ClassicalRegister, ParameterVector
 
 from divi.backends import CircuitRunner
-from divi.pipeline import (
-    CircuitPipeline,
-    PipelineEnv,
-    ResultFormat,
-    extract_param_set_idx,
-)
+from divi.pipeline import CircuitPipeline, PipelineEnv, ResultFormat
 from divi.pipeline.stages import (
     MeasurementStage,
     ParameterBindingStage,
@@ -322,12 +317,10 @@ def run_birkhoff(
             result = pipeline.run(initial_spec=circuit, env=env)
             state["circuit_count"] += env.artifacts.get("circuit_count", 0)
 
-            ordered = sorted(
-                result.items(), key=lambda kv: extract_param_set_idx(kv[0])
-            )
-            losses = np.empty(len(ordered), dtype=np.float64)
+            histograms = list(result.group_by_param_set().values())
+            losses = np.empty(len(histograms), dtype=np.float64)
             best_in_call: float = float("inf")
-            for i, (_, histogram) in enumerate(ordered):
+            for i, histogram in enumerate(histograms):
                 losses[i], _ = _compute_histogram_losses(
                     histogram, k, solve_cached, penalty_value, executor
                 )

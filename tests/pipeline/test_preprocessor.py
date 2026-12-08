@@ -120,7 +120,7 @@ def test_sample_pipeline_drops_a_measured_seeds_observable_groups(
 
     assert node.result_format is ResultFormat.PROBS
     assert node.measurement_groups == ()
-    assert [tag for tag, _ in node.measurement_qasms] == [(("meas", 0),)]
+    assert [tag for tag, _ in node.measurement_qasms] == [(("obs_group", 0),)]
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,7 @@ from divi.pipeline.stages import (
     PennyLaneSpecStage,
 )
 from tests._helpers import exact_match
+from tests.pipeline._helpers import reduce_by_group
 from tests.pipeline.stages._spec_stage_contracts import (
     verify_bell_probs,
     verify_expand_mapping,
@@ -295,7 +296,7 @@ def test_strip_circuit_axis(dummy_pipeline_env):
     stage = PennyLaneSpecStage()
     results = {(("circuit", 0), ("obs_group", 0)): 1.5}
 
-    reduced = stage.reduce(results, dummy_pipeline_env, token="single")
+    reduced = reduce_by_group(stage, results, dummy_pipeline_env, token="single")
 
     assert (("obs_group", 0),) in reduced
     assert reduced[(("obs_group", 0),)] == 1.5

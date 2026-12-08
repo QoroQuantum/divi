@@ -28,12 +28,7 @@ import numpy.typing as npt
 from qiskit.converters import circuit_to_dag
 
 from divi.circuits import MetaCircuit
-from divi.pipeline import (
-    CircuitPipeline,
-    CircuitPreprocessor,
-    ResultFormat,
-    extract_param_set_idx,
-)
+from divi.pipeline import CircuitPipeline, CircuitPreprocessor, ResultFormat
 from divi.pipeline.abc import Stage
 from divi.pipeline.stages import (
     DataBindingStage,
@@ -507,10 +502,10 @@ class DataBindingMixin(_MixinBase):
             param_sets=np.atleast_2d(param_sets),
             progress_emitter=discard_progress_event,
         )
-        indexed = {
-            extract_param_set_idx(key): float(value[0]) for key, value in result.items()
-        }
-        return np.asarray([indexed[i] for i in range(len(indexed))], dtype=np.float64)
+        return np.asarray(
+            [float(value[0]) for value in result.group_by_param_set().values()],
+            dtype=np.float64,
+        )
 
     def _build_prediction_preprocessor(self) -> CircuitPreprocessor:
         """The routine measuring each ``(data, weights)`` row's prediction."""

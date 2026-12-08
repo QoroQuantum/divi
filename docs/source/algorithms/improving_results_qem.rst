@@ -318,8 +318,7 @@ Protocol authors subclass :class:`~divi.circuits.qem.QEMProtocol` and provide:
 - ``expand(dag, observable)`` — circuit variants plus a
   ``QEMContext`` dictionary;
 - ``reduce(quantum_results, context)`` — one mitigated value per requested
-  observable; and
-- optionally ``post_reduce(contexts)`` for evaluation-wide diagnostics.
+  observable, emitting any diagnostics (for example warnings) itself.
 
 ``expand`` may consume its input DAG, so copy it explicitly when returning
 independent variants. A protocol that overrides measurements owns the remapping

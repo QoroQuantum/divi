@@ -12,6 +12,7 @@ from qiskit.converters import circuit_to_dag
 from divi.circuits import MetaCircuit
 from divi.pipeline.abc import PipelineEnv
 from divi.pipeline.stages import CircuitSpecStage
+from tests.pipeline._helpers import reduce_by_group
 
 
 def _make_meta(n_wires: int = 1) -> MetaCircuit:
@@ -148,27 +149,23 @@ class TestCircuitSpecStageReduce:
     def test_reduce_single_circuit(self, dummy_expval_backend):
         stage = CircuitSpecStage()
         env = PipelineEnv(backend=dummy_expval_backend)
-        results = {(("circuit", 0), ("meas", 0)): 1.5}
+        results = {(("circuit", 0), ("obs_group", 0)): 1.5}
 
-        reduced = stage.reduce(results, env, token="single")
+        reduced = reduce_by_group(stage, results, env, token="single")
 
-        assert (("meas", 0),) in reduced
-        assert reduced[(("meas", 0),)] == 1.5
+        assert reduced == {(("obs_group", 0),): 1.5}
 
     def test_reduce_multiple_circuits(self, dummy_expval_backend):
         stage = CircuitSpecStage()
         env = PipelineEnv(backend=dummy_expval_backend)
         results = {
-            (("circuit", "cost"), ("meas", 0)): 1.0,
-            (("circuit", "meas"), ("meas", 0)): 2.0,
+            (("circuit", "cost"), ("obs_group", 0)): 1.0,
+            (("circuit", "meas"), ("obs_group", 0)): 2.0,
         }
 
-        reduced = stage.reduce(results, env, token="mapping")
+        reduced = reduce_by_group(stage, results, env, token="mapping")
 
-        # Both circuits share the same downstream key ("meas", 0), so they
-        # are grouped under (("meas", 0),) as a list.
-        assert (("meas", 0),) in reduced
-        assert reduced[(("meas", 0),)] == [1.0, 2.0]
+        assert reduced == {(("obs_group", 0),): [1.0, 2.0]}
 
 
 def test_depth_and_depth_2q_in_metadata(dummy_expval_backend):

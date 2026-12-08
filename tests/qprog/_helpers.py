@@ -6,7 +6,7 @@
 
 import numpy as np
 
-from divi.pipeline import BundleStage, StageOutput, group_by_base_key, reduce_mean
+from divi.pipeline import BundleStage, StageOutput, average_values
 from divi.qprog.quantum_program import QuantumProgram
 from divi.reporting._events import ProgressEvent
 from divi.reporting._state import ProgressState
@@ -75,7 +75,7 @@ class ReplicaBundleStage(BundleStage):
         )
 
     def reduce(self, results, env, token):
-        return reduce_mean(group_by_base_key(results, self.axis_name, indexed=False))
+        return average_values(list(results.values()))
 
 
 class _RecordingSession:

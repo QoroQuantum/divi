@@ -6,22 +6,21 @@
 
 These turn shot counts (or expval-native dicts) into the value format the reduce
 chain expects — expectation values, probability distributions, or shot-noise
-variance. Operating on result *keys* (parsing, grouping, routing) lives in
-:mod:`divi.pipeline._result_keys_operations`.
+variance.
 """
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from itertools import chain, repeat
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
 from scipy.sparse import csr_matrix
 
 from divi.circuits import MetaCircuit
-from divi.pipeline._result_keys_operations import OBS_GROUP_AXIS, _find_batch_key
-from divi.pipeline.abc import ChildResults, CostVariance
+from divi.pipeline._compilation import _find_row_node
+from divi.pipeline.abc import OBS_GROUP_AXIS, ChildResults, CostVariance, NodeKey
 
 # ---------------------------------------------------------------------------
 # Expectation-value computation helpers
@@ -168,54 +167,45 @@ def _check_histogram(branch_key: tuple, counts: Any) -> Mapping[str, int]:
     )
 
 
-def _group_lookups(
+def _locate_group(
+    branch_key: NodeKey,
     batch: Mapping[Any, MetaCircuit],
-) -> tuple[set, dict[tuple, dict[int, tuple[object, ...]]], dict[tuple, int]]:
-    """Per-batch-key tables for resolving a branch key's measurement group."""
-    labels_by_bk: dict[tuple, dict[int, tuple[object, ...]]] = {}
-    nq_by_bk: dict[tuple, int] = {}
-    for bk, node in batch.items():
-        nq_by_bk[bk] = node.n_qubits
-        labels_by_bk[bk] = dict(enumerate(node.measurement_groups))
-    return set(batch.keys()), labels_by_bk, nq_by_bk
+    row_node: Mapping[NodeKey, NodeKey],
+) -> tuple[NodeKey, tuple[object, ...], int]:
+    """``(batch_key, group_labels, n_qubits)`` of one branch key's measurement."""
+    bk = _find_row_node(row_node, branch_key)
+    node = batch[bk]
+    obs_group_idx = cast(int, dict(branch_key)[OBS_GROUP_AXIS])
+    return bk, node.measurement_groups[obs_group_idx], node.n_qubits
 
 
-def _resolve_group(
-    branch_key: tuple,
-    batch_keys: set,
-    labels_by_bk: Mapping[tuple, dict[int, tuple[object, ...]]],
-    nq_by_bk: Mapping[tuple, int],
-) -> tuple[tuple, tuple[object, ...], int]:
-    """Return ``(batch_key, group_labels, n_qubits)`` for one branch key."""
-    bk = _find_batch_key(branch_key, batch_keys)
-    obs_group_idx = int(dict(branch_key)[OBS_GROUP_AXIS])
-    return bk, labels_by_bk[bk][obs_group_idx], nq_by_bk[bk]
+def _build_cost_key(branch_key: NodeKey) -> NodeKey:
+    """The key a branch's cost value is reported under: its branch key without the
+    ``obs_group`` axis."""
+    return tuple(label for label in branch_key if label[0] != OBS_GROUP_AXIS)
 
 
 def _counts_to_expvals(
     raw: ChildResults,
     batch: Mapping[Any, MetaCircuit],
+    row_node: Mapping[NodeKey, NodeKey],
 ) -> ChildResults:
     """Convert shot counts → numeric expectation values.
 
     Called between *execute* and *_reduce* when ``env.result_format`` is
     ``EXPVALS`` and the backend does not support expval natively.  Each
-    branch key is matched to its originating batch key (by subset match),
-    then the correct observable group and wire order are looked up from
-    the MetaCircuit to compute the expectation value.
+    branch key is routed to its node by ``row_node``, then the correct
+    observable group and wire order are looked up from the MetaCircuit to
+    compute the expectation value.
 
     Returns a ``{position: float}`` dict per branch key, one entry per term of
     the branch's measurement group.
     """
-    batch_keys, labels_by_bk, nq_by_bk = _group_lookups(batch)
-
     members_by_group: defaultdict[
         tuple[tuple[str, ...], int], list[tuple[tuple, Mapping[str, int]]]
     ] = defaultdict(list)
     for branch_key, counts in raw.items():
-        _bk, group_labels, n_qubits = _resolve_group(
-            branch_key, batch_keys, labels_by_bk, nq_by_bk
-        )
+        _bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
         group = (tuple(map(str, group_labels)), n_qubits)
         members_by_group[group].append(
             (branch_key, _check_histogram(branch_key, counts))
@@ -258,13 +248,14 @@ def _observable_coeff_map(
 def _counts_to_cost_variance(
     raw: ChildResults,
     batch: Mapping[Any, MetaCircuit],
-    term_factors_by_spec: (Mapping[tuple, Mapping[int, CostVariance]] | None) = None,
+    row_node: Mapping[NodeKey, NodeKey],
+    factors_by_row: Mapping[NodeKey, CostVariance] | None = None,
 ) -> dict[tuple, CostVariance]:
     """Estimate the shot-noise variance of each cost value from raw counts,
     for groups whose shot counts are fixed in advance.
 
-    Group ``g`` scales term ``P`` by its factor ``f_gP`` in
-    ``term_factors_by_spec`` (``1`` when absent), so the
+    A row's group scales term ``P`` by its factor ``f_gP`` in ``factors_by_row``
+    (``1`` when absent), so the
     cost is ``Σ_g mean_g(y)`` over the per-shot values
     ``y = Σ_{P∈g} c_P f_gP λ_P`` of ±1 eigenvalues ``λ_P``. Groups are
     independent, so the variance is ``Σ_g Var_g(y) / M_g`` for ``M_g`` shots,
@@ -273,13 +264,12 @@ def _counts_to_cost_variance(
     pools every group measuring ``P``, so a group of a single shot still
     contributes.
 
-    Returns ``{base_key: variance}``, where ``base_key`` is the branch key with
-    the ``obs_group`` axis stripped — matching the post-reduce cost keys. A spec
-    with several observables yields their covariance matrix, from
-    :func:`_counts_to_observable_covariance`; a group with no shots yields
-    ``nan``.
+    Returns ``{cost_key: variance}``, where ``cost_key`` is the branch key with
+    the ``obs_group`` axis stripped. A spec with several observables yields their
+    covariance matrix, from :func:`_counts_to_observable_covariance`; a group
+    with no shots yields ``nan``.
     """
-    batch_keys, labels_by_bk, nq_by_bk = _group_lookups(batch)
+    factors_by_row = factors_by_row or {}
     tuples = {
         bk
         for bk, node in batch.items()
@@ -288,27 +278,23 @@ def _counts_to_cost_variance(
     by_tuple = {
         branch_key: counts
         for branch_key, counts in raw.items()
-        if _find_batch_key(branch_key, batch_keys) in tuples
+        if row_node[branch_key] in tuples
     }
     raw = {key: counts for key, counts in raw.items() if key not in by_tuple}
     coeffs_by_bk = {bk: _observable_coeff_map(node) for bk, node in batch.items()}
-    factors_by_spec = term_factors_by_spec or {}
-    factor_keys = set(factors_by_spec)
 
     # Per cost key: each group's (labels, c·f, eigenvalues, counts, shots).
-    groups_by_base: defaultdict[tuple, list[tuple]] = defaultdict(list)
-    estimates_by_base: defaultdict[tuple, defaultdict[str, float]] = defaultdict(
+    groups_by_cost: defaultdict[tuple, list[tuple]] = defaultdict(list)
+    estimates_by_cost: defaultdict[tuple, defaultdict[str, float]] = defaultdict(
         lambda: defaultdict(float)
     )
     invalid_keys: set[tuple] = set()
     for branch_key, counts in raw.items():
-        bk, group_labels, n_qubits = _resolve_group(
-            branch_key, batch_keys, labels_by_bk, nq_by_bk
-        )
-        base_key = tuple(ax for ax in branch_key if ax[0] != OBS_GROUP_AXIS)
+        bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
+        cost_key = _build_cost_key(branch_key)
         coeff_map = coeffs_by_bk[bk]
         if coeff_map is None:
-            invalid_keys.add(base_key)
+            invalid_keys.add(cost_key)
             continue
 
         counts = _check_histogram(branch_key, counts)
@@ -316,50 +302,48 @@ def _counts_to_cost_variance(
         if shots <= 0:
             # A group with no shots invalidates the whole cost variance rather
             # than silently deflating the sum.
-            invalid_keys.add(base_key)
+            invalid_keys.add(cost_key)
             continue
 
         labels = [str(p) for p in group_labels]
         bitstrings = list(counts)
         eigenvalues = _compute_bitstring_eigenvalues(bitstrings, labels, n_qubits)
         frequencies = np.asarray([counts[b] for b in bitstrings], dtype=np.float64)
-        factors = np.ones(len(labels))
-        if factor_keys:
-            group_factors = factors_by_spec[_find_batch_key(base_key, factor_keys)]
-            factors = factors * group_factors.get(
-                int(dict(branch_key)[OBS_GROUP_AXIS]), 1.0
-            )
+        factors = np.ones(len(labels)) * factors_by_row.get(branch_key, 1.0)
 
-        estimates = estimates_by_base[base_key]
+        estimates = estimates_by_cost[cost_key]
         for label, factor, expval in zip(
             labels, factors, eigenvalues @ frequencies / shots, strict=True
         ):
             estimates[label] += factor * expval
         coefficients = np.asarray([coeff_map.get(label, 0.0) for label in labels])
-        groups_by_base[base_key].append(
+        groups_by_cost[cost_key].append(
             (labels, coefficients * factors, eigenvalues, frequencies, shots)
         )
 
     out: dict[tuple, CostVariance] = dict.fromkeys(invalid_keys, float("nan"))
-    for base_key, groups in groups_by_base.items():
-        if base_key in invalid_keys:
+    for cost_key, groups in groups_by_cost.items():
+        if cost_key in invalid_keys:
             continue
-        estimates = estimates_by_base[base_key]
+        estimates = estimates_by_cost[cost_key]
         variance = 0.0
         for labels, scaled, eigenvalues, frequencies, shots in groups:
             mean = scaled @ np.asarray([estimates[label] for label in labels])
             mean_square = frequencies @ (scaled @ eigenvalues) ** 2 / shots
             variance += (mean_square - mean**2) / shots
         # A pooled mean can exceed a group's own, so clamp the sum at zero.
-        out[base_key] = max(0.0, float(variance))
-    out.update(_counts_to_observable_covariance(by_tuple, batch, term_factors_by_spec))
+        out[cost_key] = max(0.0, float(variance))
+    out.update(
+        _counts_to_observable_covariance(by_tuple, batch, row_node, factors_by_row)
+    )
     return out
 
 
 def _counts_to_observable_covariance(
     raw: ChildResults,
     batch: Mapping[Any, MetaCircuit],
-    term_factors_by_spec: (Mapping[tuple, Mapping[int, CostVariance]] | None) = None,
+    row_node: Mapping[NodeKey, NodeKey],
+    factors_by_row: Mapping[NodeKey, CostVariance] | None = None,
 ) -> dict[tuple, npt.NDArray[np.float64]]:
     """Estimate the shot-noise covariance of each node's observables from counts.
 
@@ -369,37 +353,28 @@ def _counts_to_observable_covariance(
     :func:`_counts_to_cost_variance`. Identity terms carry no shot noise; a group
     with no shots makes its key's matrix ``nan``.
 
-    Returns ``{base_key: covariance}`` keyed like
+    Returns ``{cost_key: covariance}`` keyed like
     :func:`_counts_to_cost_variance`, one row and column per observable.
     """
-    batch_keys, labels_by_bk, nq_by_bk = _group_lookups(batch)
-    factors_by_spec = term_factors_by_spec or {}
-    factor_keys = set(factors_by_spec)
+    factors_by_row = factors_by_row or {}
     tables: dict[tuple, dict[str, npt.NDArray[np.float64]]] = {}
     out: dict[tuple, npt.NDArray[np.float64]] = {}
     for branch_key, counts in raw.items():
-        bk, group_labels, n_qubits = _resolve_group(
-            branch_key, batch_keys, labels_by_bk, nq_by_bk
-        )
+        bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
         if bk not in tables:
             tables[bk] = _build_coefficient_table(batch[bk])
         table = tables[bk]
         n_obs = len(batch[bk].observable or ())
-        base_key = tuple(ax for ax in branch_key if ax[0] != OBS_GROUP_AXIS)
+        cost_key = _build_cost_key(branch_key)
         counts = _check_histogram(branch_key, counts)
         shots = sum(counts.values())
         if shots <= 0:
-            out[base_key] = np.full((n_obs, n_obs), np.nan)
+            out[cost_key] = np.full((n_obs, n_obs), np.nan)
             continue
         labels = [str(p) for p in group_labels]
         bitstrings = list(counts)
         frequencies = np.asarray([counts[b] for b in bitstrings], dtype=np.float64)
-        factors = np.ones(len(labels))
-        if factor_keys:
-            group_factors = factors_by_spec[_find_batch_key(base_key, factor_keys)]
-            factors = factors * group_factors.get(
-                int(dict(branch_key)[OBS_GROUP_AXIS]), 1.0
-            )
+        factors = np.ones(len(labels)) * factors_by_row.get(branch_key, 1.0)
         coefficients = factors * np.stack(
             [table.get(label, np.zeros(n_obs)) for label in labels], axis=1
         )
@@ -410,9 +385,9 @@ def _counts_to_observable_covariance(
         covariance = (
             (values * frequencies) @ values.T / shots - np.outer(mean, mean)
         ) / shots
-        if base_key in out:
-            covariance = covariance + out[base_key]
-        out[base_key] = covariance
+        if cost_key in out:
+            covariance = covariance + out[cost_key]
+        out[cost_key] = covariance
     return out
 
 
@@ -446,75 +421,72 @@ def _welford_add(
 def _counts_to_wrs_cost_variance(
     raw: ChildResults,
     batch: Mapping[Any, MetaCircuit],
-    weights_by_spec: Mapping[tuple, Mapping[int, np.ndarray]],
-    empty_draws_by_spec: Mapping[tuple, int],
+    row_node: Mapping[NodeKey, NodeKey],
+    weights_by_row: Mapping[NodeKey, np.ndarray],
+    empty_draws_by_row: Mapping[NodeKey, int],
 ) -> dict[tuple, CostVariance]:
     """Estimate the variance of a weighted-random-sampling cost estimator.
 
     Each measured bitstring contributes ``Σ_P c_P w_P λ_P`` over the selected
-    group's terms, where ``w_P`` is the group's weight for term ``P`` (its
-    inverse inclusion probability) and ``λ_P`` the term's ±1 eigenvalue. The
-    sample variance of these weighted values includes both quantum measurement
-    noise and multinomial group-selection noise, including covariance between
-    terms measured from the same bitstring. Draws that measured no term
-    (``empty_draws_by_spec``) were never submitted and count as zero samples.
+    group's terms, where ``w_P`` is the row's group weight for term ``P`` (its
+    inverse inclusion probability, in ``weights_by_row``) and ``λ_P`` the term's
+    ±1 eigenvalue. The sample variance of these weighted values includes both
+    quantum measurement noise and multinomial group-selection noise, including
+    covariance between terms measured from the same bitstring. Draws that
+    measured no term (``empty_draws_by_row``) were never submitted and count as
+    zero samples.
     """
-    batch_keys, labels_by_bk, nq_by_bk = _group_lookups(batch)
     coeffs_by_bk = {bk: _observable_coeff_map(node) for bk, node in batch.items()}
-    weight_keys = set(weights_by_spec)
     # Per-result weighted Welford state: (sample count, mean, centered sum of
     # squares). Updating once per histogram bin avoids expanding individual
     # shots and avoids cancellation in ``sum(y²) - sum(y)² / n``.
     moments: dict[tuple, tuple[int, float, float]] = {}
+    empty_draws: dict[tuple, int] = {}
     invalid_keys: set[tuple] = set()
 
     for branch_key, counts in raw.items():
-        bk, group_labels, n_qubits = _resolve_group(
-            branch_key, batch_keys, labels_by_bk, nq_by_bk
-        )
-        base_key = tuple(ax for ax in branch_key if ax[0] != OBS_GROUP_AXIS)
+        bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
+        cost_key = _build_cost_key(branch_key)
         coeff_map = coeffs_by_bk[bk]
         if coeff_map is None:
-            invalid_keys.add(base_key)
+            invalid_keys.add(cost_key)
             continue
 
         counts = _check_histogram(branch_key, counts)
         if sum(counts.values()) <= 0:
-            invalid_keys.add(base_key)
+            invalid_keys.add(cost_key)
             continue
-        group_idx = next(value for axis, value in branch_key if axis == OBS_GROUP_AXIS)
-        weights = weights_by_spec[_find_batch_key(base_key, weight_keys)][group_idx]
+        empty_draws[cost_key] = empty_draws_by_row[branch_key]
 
         labels = [str(label) for label in group_labels]
-        coefficients = weights * np.asarray(
+        coefficients = weights_by_row[branch_key] * np.asarray(
             [coeff_map.get(label, 0.0) for label in labels], dtype=np.float64
         )
         bitstrings = list(counts)
         weighted_values = coefficients @ _compute_bitstring_eigenvalues(
             bitstrings, labels, n_qubits
         )
-        state = moments.get(base_key, (0, 0.0, 0.0))
+        state = moments.get(cost_key, (0, 0.0, 0.0))
         for bitstring, weighted_value in zip(
             bitstrings, weighted_values.tolist(), strict=True
         ):
             state = _welford_add(state, weighted_value, counts[bitstring])
-        moments[base_key] = state
+        moments[cost_key] = state
 
-    for base_key, state in moments.items():
-        empty_draws = empty_draws_by_spec[_find_batch_key(base_key, weight_keys)]
-        if empty_draws:
-            moments[base_key] = _welford_add(state, 0.0, empty_draws)
+    for cost_key, state in moments.items():
+        if empty_draws[cost_key]:
+            moments[cost_key] = _welford_add(state, 0.0, empty_draws[cost_key])
 
     out: dict[tuple, CostVariance] = {}
-    for base_key in moments.keys() | invalid_keys:
-        if base_key in invalid_keys:
-            out[base_key] = float("nan")
+    for cost_key in moments.keys() | invalid_keys:
+        if cost_key in invalid_keys:
+            out[cost_key] = float("nan")
             continue
-        n_shots, _mean_y, m2_y = moments[base_key]
+        n_shots, _mean_y, m2_y = moments[cost_key]
         if n_shots < 2:
-            out[base_key] = float("nan")
+            out[cost_key] = float("nan")
             continue
-        out[base_key] = max(0.0, m2_y) / (n_shots * (n_shots - 1))
+        out[cost_key] = max(0.0, m2_y) / (n_shots * (n_shots - 1))
 
     return out
 

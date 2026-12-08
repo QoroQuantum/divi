@@ -20,14 +20,18 @@ from divi.circuits import MetaCircuit
 from divi.circuits.qem import (
     QEMContext,
     QEMProtocol,
-    _NoMitigation,
 )
 from divi.circuits.quepp import QuEPP, _ObservableCPT
 from divi.circuits.zne import ZNE, LinearExtrapolator
-from divi.pipeline import CircuitPipeline, ContractViolation, DiviPerformanceWarning
+from divi.pipeline import (
+    CircuitPipeline,
+    ContractViolation,
+    DiviPerformanceWarning,
+    PipelineEnv,
+)
 from divi.pipeline._compilation import batch_lineage
-from divi.pipeline._result_keys_operations import FOREIGN_KEY_ATTR
 from divi.pipeline.stages import (
+    CircuitSpecStage,
     MeasurementStage,
     ParameterBindingStage,
     PauliTwirlStage,
@@ -39,6 +43,9 @@ from tests.pipeline._helpers import (
     assert_builds_without_performance_warning,
     fill_measurement_groups,
     ones_execute_fn,
+    param_set_execute_fn,
+    parametric_twirlable_meta,
+    reduce_by_group,
     two_group_meta,
 )
 
@@ -99,6 +106,7 @@ def parametric_meta() -> MetaCircuit:
 
 
 _BASE_KEY = (("spec", "circ"),)
+_SPEC_AXES = frozenset({"spec"})
 
 
 def _symbolic_quepp_context() -> dict:
@@ -206,7 +214,7 @@ def test_introspect_leaves_symbolic_weights_unbound(dummy_pipeline_env):
     }
 
 
-def test_reused_quepp_context_does_not_carry_eta_rejection_forward(
+def test_a_reused_quepp_context_warns_only_for_results_that_destroy_the_signal(
     dummy_pipeline_env,
 ):
     """A cached forward trace hands the same concrete contexts to every reduce."""
@@ -223,7 +231,13 @@ def test_reused_quepp_context_does_not_carry_eta_rejection_forward(
         results = {
             (*_BASE_KEY, (stage.axis_name, i)): value for i, value in enumerate(values)
         }
-        return stage.reduce(results, dummy_pipeline_env, token={_BASE_KEY: ctx})
+        return reduce_by_group(
+            stage,
+            results,
+            dummy_pipeline_env,
+            token={_BASE_KEY: ctx},
+            input_axes=_SPEC_AXES,
+        )
 
     with pytest.warns(UserWarning, match="signal destroyed"):
         run([0.3, 0.0, 0.0])
@@ -246,39 +260,54 @@ def test_reduce_grouped_zne_extrapolates_each_observable(
     }
     token = {group_key: {"effective_scales": (1.0, 2.0, 3.0)}}
 
-    reduced = stage.reduce(results, dummy_pipeline_env, token=token)
+    reduced = reduce_by_group(
+        stage,
+        results,
+        dummy_pipeline_env,
+        token=token,
+        input_axes=_SPEC_AXES | {"obs_group"},
+    )
 
     assert reduced == {group_key: {0: pytest.approx([1.0]), 1: pytest.approx([10.0])}}
 
 
 def test_reduce_single_variant_per_observable(dummy_pipeline_env):
-    stage = QEMStage(_NoMitigation())
-    results = {(*_BASE_KEY, ("qem_NoMitigation", 0)): {0: 1.5, 1: -0.5}}
-    assert stage.reduce(results, dummy_pipeline_env, token=None) == {
-        _BASE_KEY: {0: [1.5], 1: [-0.5]}
-    }
+    stage = QEMStage(_DummyQEMProtocol())
+    results = {(*_BASE_KEY, (stage.axis_name, 0)): {0: 1.5, 1: -0.5}}
+    assert reduce_by_group(
+        stage,
+        results,
+        dummy_pipeline_env,
+        token={_BASE_KEY: {}},
+        input_axes=_SPEC_AXES,
+    ) == {_BASE_KEY: {0: [1.5], 1: [-0.5]}}
 
 
 def test_reduce_empty_results(dummy_pipeline_env):
-    assert QEMStage(_NoMitigation()).reduce({}, dummy_pipeline_env, token=None) == {}
+    assert (
+        reduce_by_group(QEMStage(_DummyQEMProtocol()), {}, dummy_pipeline_env, token={})
+        == {}
+    )
 
 
-@pytest.mark.parametrize("use_zne", [True, False], ids=["zne", "no-mitigation"])
-def test_reduce_rejects_probability_dicts(
-    use_zne, default_zne_protocol, dummy_pipeline_env
-):
-    protocol = default_zne_protocol if use_zne else _NoMitigation()
-    stage = QEMStage(protocol)
+def test_reduce_rejects_probability_dicts(default_zne_protocol, dummy_pipeline_env):
+    stage = QEMStage(default_zne_protocol)
     results = {(*_BASE_KEY, (stage.axis_name, 0)): {"00": 0.5, "11": 0.5}}
     with pytest.raises(
         TypeError,
         match=exact_match(
             "QEMStage expects scalar expectation values, but received probability "
-            f"dicts. {type(protocol).__name__} is not supported for "
+            "dicts. ZNE is not supported for "
             "probability-based measurements."
         ),
     ):
-        stage.reduce(results, dummy_pipeline_env, token=None)
+        reduce_by_group(
+            stage,
+            results,
+            dummy_pipeline_env,
+            token={_BASE_KEY: {}},
+            input_axes=_SPEC_AXES,
+        )
 
 
 class TestObservableOverrideAgreement:
@@ -322,10 +351,6 @@ class TestObservableOverrideAgreement:
 class TestQEMStage:
     """Spec: QEMStage expand applies protocol to body QASMs (fan-out); reduce postprocesses."""
 
-    def test_no_mitigation_declares_no_dag_consumption(self):
-        stage = QEMStage(protocol=_NoMitigation())
-        assert stage.consumes_dag_bodies is False
-
     def test_active_protocol_declares_dag_consumption(self, default_zne_protocol):
         assert QEMStage(protocol=default_zne_protocol).consumes_dag_bodies is True
 
@@ -362,6 +387,29 @@ class TestQEMStage:
         assert len(reduced) == 1
         assert list(reduced.values())[0] == pytest.approx([3.9])
 
+    @pytest.mark.usefixtures("suppress_pipeline_perf_warnings")
+    def test_binding_before_qem_reduces_every_parameter_set(
+        self, dummy_expval_backend, default_zne_protocol
+    ):
+        """Constant values per row extrapolate to themselves: 0.9 + 0.4 times the
+        row's value, whichever way the bound bodies are carried."""
+        env = PipelineEnv(backend=dummy_expval_backend, param_sets=np.full((2, 2), 0.3))
+        pipeline = CircuitPipeline(
+            stages=[
+                DummySpecStage(meta=parametric_twirlable_meta()),
+                ParameterBindingStage(),
+                QEMStage(default_zne_protocol),
+                MeasurementStage(),
+            ]
+        )
+
+        result = pipeline.run("ignored", env, execute_fn=param_set_execute_fn)
+
+        assert result == {
+            (("spec", "circ"), ("param_set", i)): pytest.approx([1.3 * (1 + i)])
+            for i in (0, 1)
+        }
+
     @pytest.mark.parametrize("dry, method", [(False, "expand"), (True, "dry_expand")])
     def test_protocol_draws_from_the_program_generator(
         self, mocker, dummy_pipeline_env, dry, method
@@ -385,33 +433,87 @@ class TestQEMStage:
             call.kwargs["rng"] is dummy_pipeline_env.rng for call in spy.call_args_list
         )
 
-    def test_reduce_binds_symbolic_weights_from_param_set_foreign_key(
-        self, dummy_pipeline_env
+    @pytest.mark.usefixtures(
+        "suppress_pipeline_perf_warnings", "suppress_quepp_warnings"
+    )
+    def test_symbolic_quepp_binds_each_parameter_sets_own_row(
+        self, default_test_simulator, mocker
     ):
-        stage = QEMStage(protocol=QuEPP(truncation_order=1, n_twirls=0))
-        base_key = (("spec", "circ"),)
-        bound_key = (("spec", "bound"),)
-        contexts = {
-            base_key: _symbolic_quepp_context(),
-            bound_key: {"n_rotations": 0},
-            FOREIGN_KEY_ATTR: (("param_set", 1),),
+        """Mitigating before binding (symbolic weights) hands each parameter set the
+        weights of its own angle (here the one path's sin theta), and gives the
+        value mitigating after binding it does."""
+        theta = Parameter("theta")
+        qc = QuantumCircuit(1)
+        qc.h(0)
+        qc.ry(theta, 0)
+        meta = MetaCircuit(
+            circuit_bodies=(((), circuit_to_dag(qc)),),
+            parameters=(theta,),
+            observable=SparsePauliOp("Z"),
+        )
+        angles = np.array([0.3, 1.1, 2.0])
+        env = PipelineEnv(backend=default_test_simulator, param_sets=angles[:, None])
+        reduce_spy = mocker.spy(QuEPP, "reduce")
+
+        def run(stages):
+            return CircuitPipeline(stages=[CircuitSpecStage(), *stages]).run(meta, env)
+
+        symbolic = run(
+            [
+                QEMStage(QuEPP(truncation_order=1, n_twirls=0)),
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ]
+        )
+        bound_weights = [
+            call.args[-1]["per_obs"][0].weights for call in reduce_spy.call_args_list
+        ]
+        concrete = run(
+            [
+                ParameterBindingStage(),
+                QEMStage(QuEPP(sampling="exhaustive", truncation_order=1, n_twirls=0)),
+                MeasurementStage(),
+            ]
+        )
+
+        np.testing.assert_allclose(
+            np.concatenate(bound_weights), np.sin(angles), atol=1e-12
+        )
+        assert set(symbolic) == {(("param_set", i),) for i in range(3)}
+        for key, value in concrete.items():
+            np.testing.assert_allclose(symbolic[key], value, atol=1e-9)
+
+    def test_only_the_group_with_a_destroyed_signal_warns(self, dummy_pipeline_env):
+        stage = QEMStage(QuEPP(truncation_order=1, n_twirls=0))
+        keys = [(("spec", name),) for name in ("a", "b")]
+        token = {
+            key: {
+                "per_obs": [_observable_cpt([0.5, 0.5], [1.0, 0.5])],
+                "target_idx": 0,
+                "ensemble_start": 1,
+                "n_rotations": 1,
+                "n_paths": 2,
+            }
+            for key in keys
         }
-        env = dummy_pipeline_env
-        env.param_sets = np.array([[np.pi / 2], [0.0]])
         results = {
-            (("spec", "circ"), ("qem_quepp", 0)): 0.5,
-            (("spec", "circ"), ("qem_quepp", 1)): 1.0,
-            (("spec", "circ"), ("qem_quepp", 2)): 0.0,
+            (*key, (stage.axis_name, i)): value
+            for key, values in zip(keys, ([0.3, 0.0, 0.0], [0.3, 1.0, 0.5]))
+            for i, value in enumerate(values)
         }
 
-        reduced = stage.reduce(results, env, token=contexts)
+        with pytest.warns(UserWarning, match="signal destroyed") as warned:
+            reduced = reduce_by_group(
+                stage,
+                results,
+                dummy_pipeline_env,
+                token=token,
+                input_axes=_SPEC_AXES,
+            )
 
-        assert reduced[base_key] == pytest.approx([0.5])
-        assert contexts[base_key]["symbolic"] is False
-        bound_weights = contexts[base_key]["per_obs"][0].weights
-        assert bound_weights[0] == pytest.approx(1.0)
-        assert bound_weights[1] == pytest.approx(0.0)
-        assert contexts[bound_key] == {"n_rotations": 0}
+        assert set(reduced) == set(keys)
+        assert reduced[keys[1]] == pytest.approx([0.3])
+        assert len(warned) == 1
 
 
 def test_symbolic_weights_bind_by_parameter_identity_not_name_order(
@@ -421,7 +523,7 @@ def test_symbolic_weights_bind_by_parameter_identity_not_name_order(
     alphabetical order of the symbol names."""
     first, second = Parameter("b"), Parameter("a")
     key = (("spec", "circ"),)
-    contexts = {
+    contexts: dict = {
         key: {
             "per_obs": [
                 _ObservableCPT(
@@ -438,12 +540,28 @@ def test_symbolic_weights_bind_by_parameter_identity_not_name_order(
         }
     }
     dummy_pipeline_env.param_sets = np.array([[10.0, 20.0]])
+    dummy_pipeline_env.param_set_index = 0
 
-    QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_weights(
-        contexts, (("param_set", 0),), dummy_pipeline_env
+    bound = QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_context(
+        contexts[key], dummy_pipeline_env
     )
 
-    np.testing.assert_allclose(contexts[key]["per_obs"][0].weights, [20.0, 10.0])
+    np.testing.assert_allclose(bound["per_obs"][0].weights, [20.0, 10.0])
+    assert bound["symbolic"] is False
+
+
+def test_symbolic_weights_without_a_parameter_set_are_refused(dummy_pipeline_env):
+    with pytest.raises(
+        ContractViolation,
+        match=exact_match(
+            "Symbolic QuEPP weights need the parameter set of the group being "
+            "reduced, but it belongs to none. Run ParameterBindingStage in the "
+            "pipeline so each result carries its parameter set."
+        ),
+    ):
+        QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_context(
+            {"symbolic": True}, dummy_pipeline_env
+        )
 
 
 @pytest.mark.usefixtures("suppress_quepp_warnings")
@@ -485,14 +603,14 @@ class TestPipelineOutputMetaCircuitWithQEM:
         # lower bound.
         assert len(meta.circuit_bodies) == len(default_zne_protocol.scale_factors)
 
-    def test_no_mitigation_single_body_per_key(
+    def test_single_variant_protocol_keeps_one_body_per_key(
         self, parametric_meta, dummy_pipeline_env
     ):
         pipeline = CircuitPipeline(
             stages=[
                 DummySpecStage(meta=parametric_meta),
                 MeasurementStage(),
-                QEMStage(protocol=_NoMitigation()),
+                QEMStage(protocol=_DummyQEMProtocol()),
             ],
         )
         trace = pipeline.run_forward_pass(42, dummy_pipeline_env)
@@ -534,8 +652,6 @@ class TestQuEPPLocalEffectiveness:
     @staticmethod
     def _find_context_for_branch(branch_key, contexts):
         for key, ctx in contexts.items():
-            if key == FOREIGN_KEY_ATTR:
-                continue
             if tuple(branch_key[: len(key)]) == key:
                 return ctx
         raise AssertionError(f"No QEM context for branch key {branch_key!r}")
@@ -682,15 +798,6 @@ class TestQuEPPLocalEffectiveness:
                 DummySpecStage(meta=two_group_meta()),
                 MeasurementStage(),
                 QEMStage(protocol=_DummyQEMProtocol()),
-            ]
-        )
-
-    def test_no_mitigation_after_measurement_passes(self):
-        CircuitPipeline(
-            stages=[
-                DummySpecStage(meta=two_group_meta()),
-                MeasurementStage(),
-                QEMStage(protocol=_NoMitigation()),
             ]
         )
 

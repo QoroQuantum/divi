@@ -44,18 +44,19 @@ from divi.pipeline import (
     ResultFormat,
     SpecStage,
     StageOutput,
+    average_values,
     cost_preprocessor,
-    extract_param_set_idx,
     format_pipeline_tree,
 )
 from divi.pipeline._compilation import (
     _batch_has_free_parameters,
+    _collapse_to_parent_results,
     _compile_batch,
     _insert_unmeasured_rows,
     batch_lineage,
     reject_colliding_body_tags,
 )
-from divi.pipeline._core import _scope_token
+from divi.pipeline._core import _build_coordinates, _group_rows
 from divi.pipeline._execution import (
     _build_shot_groups,
     _default_execute_fn,
@@ -93,6 +94,8 @@ from ._helpers import (
     fill_measurement_groups,
     meta_from_circuit,
     ones_execute_fn,
+    parametric_twirlable_meta,
+    reduce_table,
     run_binding_pipeline,
     two_group_meta,
     two_group_pipeline_stages,
@@ -119,7 +122,7 @@ def test_pipeline_env_keeps_progress_transport_out_of_public_constructor(
 
 def _compile_bound(batch):
     """Lower an already-bound batch to ``{label: qasm}`` plus its lineage map."""
-    payloads, lineage_by_label = _compile_batch(batch, [[]])
+    payloads, lineage_by_label, _ = _compile_batch(batch, [[]])
     return flatten_bound_payloads(payloads), lineage_by_label
 
 
@@ -137,78 +140,309 @@ def _parametric_meta_one_body():
     )
 
 
-class TestScopeToken:
-    """Spec: _scope_token filters dict tokens by foreign-key group for axis isolation."""
+class _AxisStage(BundleStage):
+    """Stage on one axis that passes its results through (it defines no reduce)."""
 
-    def test_non_dict_token_returned_unchanged(self):
-        assert _scope_token(None, (("obs", 0),), {"obs"}) is None
-        assert _scope_token("hello", (("obs", 0),), {"obs"}) == "hello"
+    def __init__(self, axis: str = "x") -> None:
+        super().__init__(name=axis)
+        self._axis = axis
 
-    def test_dict_with_non_tuple_keys_returned_unchanged(self):
-        token = {"a": 1, "b": 2}
-        assert _scope_token(token, (("obs", 0),), {"obs"}) is token
+    @property
+    def axis_name(self) -> str:
+        return self._axis
 
-    @pytest.mark.parametrize(
-        "token, foreign_key, foreign_axes, expected",
-        [
-            pytest.param(
-                {
-                    (("circuit", 0), ("obs_group", 0)): "ctx0",
-                    (("circuit", 0), ("obs_group", 1)): "ctx1",
-                },
-                (("obs_group", 0),),
-                {"obs_group"},
-                {(("circuit", 0),): "ctx0"},
-                id="exact_foreign_match_strips_axes",
-            ),
-            pytest.param(
-                {
-                    (("circuit", 0), ("param_set", 0)): "ctx_p0",
-                    (("circuit", 0), ("param_set", 1)): "ctx_p1",
-                },
-                (("param_set", 0), ("obs_group", 0)),
-                {"param_set", "obs_group"},
-                {(("circuit", 0),): "ctx_p0"},
-                id="subset_match_with_fewer_foreign_axes",
-            ),
-            pytest.param(
-                {(("circuit", 0),): "ctx"},
-                (("obs_group", 0),),
-                {"obs_group"},
-                {(("circuit", 0),): "ctx"},
-                id="no_foreign_axes_matches_all",
-            ),
-        ],
-    )
-    def test_matching_entries_are_scoped(
-        self, token, foreign_key, foreign_axes, expected
-    ):
-        """Matching entries have their foreign axes stripped; non-matching values are dropped."""
-        assert _scope_token(token, foreign_key, foreign_axes) == expected
+    def expand(self, batch, env):
+        return StageOutput(batch=batch)
 
-    def test_empty_token_raises(self):
-        with pytest.raises(KeyError, match="no token entries matched"):
-            _scope_token({}, (("obs", 0),), {"obs"})
 
-    def test_no_match_raises(self):
-        """When no entry matches the foreign_key, raise a descriptive KeyError."""
-        token = {(("circuit", 0), ("param_set", 5)): "ctx"}
-        with pytest.raises(KeyError, match="no token entries matched"):
-            _scope_token(token, (("param_set", 0),), {"param_set"})
+class _SummingStage(_AxisStage):
+    """Sums each group and records what its ``reduce`` was handed."""
 
-    def test_multi_foreign_axes(self):
-        """Both param_set and obs_group in token key, both foreign."""
-        token = {
-            (("circuit", 0), ("obs_group", 0), ("param_set", 0)): "ctx_00",
-            (("circuit", 0), ("obs_group", 0), ("param_set", 1)): "ctx_01",
-            (("circuit", 0), ("obs_group", 1), ("param_set", 0)): "ctx_10",
-        }
-        scoped = _scope_token(
-            token,
-            (("obs_group", 0), ("param_set", 1)),
-            {"obs_group", "param_set"},
+    def __init__(self, axis: str = "x") -> None:
+        super().__init__(axis)
+        self.calls: list[tuple[dict, object, list]] = []
+        self.param_set_indices: list[int | None] = []
+
+    def reduce(self, results, env, token):
+        self.calls.append((dict(results), token, np.asarray(env.param_sets).tolist()))
+        self.param_set_indices.append(env.param_set_index)
+        return sum(results.values())
+
+
+class _ItemTokenStage(_SummingStage):
+    tokens_by_item = True
+
+    def expand(self, batch, env):
+        return StageOutput(batch=batch, token={})
+
+
+class _KeyFanoutStage(FanoutAndSumStage):
+    """Fans out the node key, then averages the fan-out."""
+
+    def reduce(self, results, env, token):
+        return average_values(list(results.values()))
+
+
+_SPEC = ("spec", 0)
+
+
+@pytest.fixture
+def two_param_set_env(dummy_expval_backend):
+    return PipelineEnv(backend=dummy_expval_backend, param_sets=[[0.1], [0.2]])
+
+
+class TestReduceStage:
+    """Spec: a stage's groups are the results differing only on its own axis; each
+    gets its token entry and its own parameter-set row."""
+
+    def test_item_token_stage_gets_the_entry_of_its_input_item(self, two_param_set_env):
+        """The item is the group's labels on the input batch's axes, whichever
+        order the key lists them in; the stage's own and later axes do not name it."""
+        keys = [
+            (_SPEC, ("param_set", ps), ("early", 4), ("x", child), ("y", 0))
+            for ps in (0, 1)
+            for child in (0, 1)
+        ]
+        stage = _ItemTokenStage()
+
+        reduced = reduce_table(
+            stage,
+            dict.fromkeys(keys, 1.0),
+            two_param_set_env,
+            {(_SPEC, ("early", 4)): "entry"},
+            {"early", "param_set", "y"},
+            frozenset({"spec", "early"}),
         )
-        assert scoped == {(("circuit", 0),): "ctx_01"}
+
+        assert [token for _, token, _ in stage.calls] == ["entry", "entry"]
+        assert reduced == {
+            (_SPEC, ("param_set", 0), ("early", 4), ("y", 0)): 2.0,
+            (_SPEC, ("param_set", 1), ("early", 4), ("y", 0)): 2.0,
+        }
+
+    def test_a_missing_item_entry_raises(self, two_param_set_env):
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "_ItemTokenStage has no token entry for input item "
+                "(('spec', 0), ('early', 4)); known items: [(('spec', 0),)]."
+            ),
+        ):
+            reduce_table(
+                _ItemTokenStage(),
+                {(_SPEC, ("early", 4), ("x", 0)): 1.0},
+                two_param_set_env,
+                {(_SPEC,): "entry"},
+                {"early"},
+                frozenset({"spec", "early"}),
+            )
+
+    def test_stage_without_item_tokens_gets_its_whole_token(self, two_param_set_env):
+        token = {(_SPEC,): "entry"}
+        stage = _SummingStage()
+
+        reduce_table(
+            stage,
+            {(_SPEC, ("x", 0)): 1.0, (_SPEC, ("x", 1)): 2.0},
+            two_param_set_env,
+            token,
+            frozenset(),
+            frozenset(),
+        )
+
+        assert [seen for _, seen, _ in stage.calls] == [token]
+
+    def test_each_group_sees_only_its_own_param_set_row(self, two_param_set_env):
+        stage = _SummingStage()
+        keys = [(_SPEC, ("x", 0), ("param_set", ps)) for ps in (1, 0)]
+
+        reduce_table(
+            stage,
+            dict.fromkeys(keys, 1.0),
+            two_param_set_env,
+            None,
+            {"param_set"},
+            frozenset(),
+        )
+
+        assert [rows for _, _, rows in stage.calls] == [[[0.2]], [[0.1]]]
+        assert stage.param_set_indices == [1, 0]
+        assert two_param_set_env.param_sets == [[0.1], [0.2]]
+        assert two_param_set_env.param_set_index is None
+
+    def test_a_group_without_a_param_set_sees_the_full_env(self, two_param_set_env):
+        stage = _SummingStage()
+
+        reduce_table(
+            stage,
+            {(_SPEC, ("x", 0)): 1.0},
+            two_param_set_env,
+            None,
+            {"param_set"},
+            frozenset(),
+        )
+
+        assert [rows for _, _, rows in stage.calls] == [[[0.1], [0.2]]]
+        assert stage.param_set_indices == [None]
+
+    def test_the_param_set_stage_sees_every_row(self, two_param_set_env):
+        stage = _SummingStage("param_set")
+        keys = [(_SPEC, ("param_set", ps)) for ps in (0, 1)]
+
+        reduce_table(
+            stage,
+            dict.fromkeys(keys, 1.0),
+            two_param_set_env,
+            None,
+            frozenset(),
+            frozenset(),
+        )
+
+        assert [rows for _, _, rows in stage.calls] == [[[0.1], [0.2]]]
+        assert stage.param_set_indices == [None]
+
+    def test_groups_follow_their_foreign_labels_then_their_own(self, two_param_set_env):
+        keys = [
+            (_SPEC, ("x", 0), ("param_set", 0)),
+            (_SPEC, ("x", 0), ("param_set", 1)),
+            (("spec", 1), ("x", 0), ("param_set", 0)),
+            (_SPEC, ("x", 1), ("param_set", 1)),
+        ]
+
+        reduced = reduce_table(
+            _SummingStage(),
+            dict(zip(keys, [1.0, 2.0, 3.0, 4.0])),
+            two_param_set_env,
+            None,
+            {"param_set"},
+            frozenset(),
+        )
+
+        assert list(reduced.items()) == [
+            ((_SPEC, ("param_set", 0)), 1.0),
+            ((("spec", 1), ("param_set", 0)), 3.0),
+            ((_SPEC, ("param_set", 1)), 6.0),
+        ]
+
+    def test_a_group_without_the_axis_is_its_own_group(self, two_param_set_env):
+        stage = _SummingStage()
+
+        reduced = reduce_table(
+            stage,
+            {(_SPEC, ("x", 0)): 1.0, (("spec", 1),): 5.0},
+            two_param_set_env,
+            None,
+            frozenset(),
+            frozenset(),
+        )
+
+        assert reduced == {(_SPEC,): 1.0, (("spec", 1),): 5.0}
+        assert [results for results, _, _ in stage.calls] == [{0: 1.0}, {None: 5.0}]
+
+    @pytest.mark.parametrize("preserved", [False, True], ids=["no-reduce", "preserved"])
+    def test_passed_through_values_move_foreign_labels_last(
+        self, two_param_set_env, preserved
+    ):
+        stage = _SummingStage() if preserved else _AxisStage()
+        if preserved:
+            two_param_set_env.axes_to_preserve = ("x",)
+
+        reduced = reduce_table(
+            stage,
+            {(_SPEC, ("param_set", 1), ("x", 0)): "kept"},
+            two_param_set_env,
+            None,
+            {"param_set"},
+            frozenset(),
+        )
+
+        assert reduced == {(_SPEC, ("x", 0), ("param_set", 1)): "kept"}
+        if preserved:
+            assert stage.calls == []
+
+    def test_no_values_reduce_to_nothing(self, two_param_set_env):
+        assert (
+            reduce_table(
+                _SummingStage(), {}, two_param_set_env, None, frozenset(), frozenset()
+            )
+            == {}
+        )
+
+
+class TestItemTokensThroughRun:
+    """Spec: a stage with item tokens finds its entry however binding and key
+    fan-outs sit before it."""
+
+    @staticmethod
+    def _run(stages, backend):
+        env = PipelineEnv(backend=backend, param_sets=np.full((2, 2), 0.3))
+        return CircuitPipeline(
+            stages=[DummySpecStage(meta=parametric_twirlable_meta()), *stages]
+        ).run("ignored", env)
+
+    def test_deferred_binding_before_the_measurement(self):
+        stages = [ParameterBindingStage(), MeasurementStage()]
+
+        deferred = self._run(
+            stages, FakeBackend(resolves_parameters=True, strict=False)
+        )
+        bound = self._run(stages, FakeBackend(strict=False))
+
+        assert set(deferred) == {(("spec", "circ"), ("param_set", i)) for i in (0, 1)}
+        assert set(bound) == set(deferred)
+        for key, value in bound.items():
+            np.testing.assert_allclose(deferred[key], value)
+
+    def test_a_node_key_fanned_out_after_binding(self):
+        reference = self._run(
+            [ParameterBindingStage(), MeasurementStage()], FakeBackend(strict=False)
+        )
+
+        fanned_out = self._run(
+            [ParameterBindingStage(), _KeyFanoutStage("x", 2), MeasurementStage()],
+            FakeBackend(strict=False),
+        )
+
+        assert set(fanned_out) == set(reference)
+        for key, value in reference.items():
+            np.testing.assert_allclose(fanned_out[key], value)
+
+    def test_a_missing_entry_names_the_stage_and_its_items(self, dummy_pipeline_env):
+        pipeline = CircuitPipeline(
+            stages=[
+                DummySpecStage(meta=two_group_meta()),
+                _ItemTokenStage(),
+                MeasurementStage(),
+            ]
+        )
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "_ItemTokenStage has no token entry for input item "
+                "(('spec', 'circ'),); known items: []."
+            ),
+        ):
+            pipeline.run("ignored", dummy_pipeline_env, execute_fn=ones_execute_fn)
+
+
+@pytest.mark.parametrize("n_axes", [2, 8], ids=["dense", "overflowing-range"])
+def test_group_rows_groups_rows_sharing_every_column(n_axes):
+    """Rows with 300 values on each of ``n_axes`` axes: eight of them overflow the
+    int64 an encoded row fits in."""
+    rng = np.random.default_rng(0)
+    rows = rng.integers(0, 300, size=(1500, n_axes))
+    keys = [tuple((f"a{j}", int(v)) for j, v in enumerate(row)) for row in rows]
+    keys += keys[:400]
+    first_seen: dict[tuple, int] = {}
+    expected = [first_seen.setdefault(key, len(first_seen)) for key in keys]
+
+    group_ids, first_rows = _group_rows(
+        list(_build_coordinates(keys)[0].values()), len(keys)
+    )
+
+    assert group_ids.tolist() == expected
+    assert [keys[row] for row in first_rows] == list(first_seen)
 
 
 _SPEC_ORDER_ERROR = (
@@ -256,7 +490,7 @@ def _spec_stage():
                 FanoutAndSumStage("x", 3),
                 MeasurementStage(),
             ],
-            "Duplicate stage axis names are not allowed: FanoutAndSumStage:x",
+            "Duplicate stage axis names are not allowed: x",
         ),
         (
             lambda: [_spec_stage(), MeasurementStage(), MeasurementStage()],
@@ -538,7 +772,7 @@ class TestCompileBoundBatch:
         [((), (("obs_group", 0),)), ((("param_set", 0),), ())],
         ids=["no-param-set", "no-obs-group"],
     )
-    def test_param_group_shots_need_param_set_and_obs_group_tags(
+    def test_per_set_allocations_need_param_set_and_obs_group_tags(
         self, dummy_pipeline_env, body_tag, meas_tag
     ):
         pipeline = CircuitPipeline(stages=two_group_pipeline_stages())
@@ -547,10 +781,16 @@ class TestCompileBoundBatch:
         node = (
             node.set_qasm_bodies(((body_tag, "h q[0];\n"),))
             .set_measurement_bodies(((meas_tag, "measure q[0] -> c[0];\n"),))
-            .set_param_group_shots({0: {0: 5}})
+            .set_group_shots([{0: 5}, {0: 5}])
         )
 
-        with pytest.raises(ValueError, match="require bound param_set body tags"):
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Per-parameter-set group shots require bound param_set body tags "
+                "and obs_group measurement tags."
+            ),
+        ):
             _compile_batch({key: node}, [[]])
 
 
@@ -590,7 +830,7 @@ class TestCompileQasmPayloadBatch:
         trace = _run_pipeline_with_deferred_binding(
             _parametric_meta_one_body(), self.PARAM_SETS
         )
-        entries, _ = _compile_batch(trace.final_batch, self.PARAM_SETS)
+        entries, _, _ = _compile_batch(trace.final_batch, self.PARAM_SETS)
         # Single body, single measurement (backend expval) → one entry.
         assert len(entries) == 1
         entry = entries[0]
@@ -601,12 +841,12 @@ class TestCompileQasmPayloadBatch:
         assert len(entry.parameter_sets) == len(self.PARAM_SETS)
 
     def test_labels_match_bound_path_lineage(self):
-        """Each templated parameter_set label maps to the same BranchKey as
+        """Each templated parameter_set label maps to the same NodeKey as
         the bound path would produce for the equivalent (body, param_set, meas)."""
         trace = _run_pipeline_with_deferred_binding(
             _parametric_meta_one_body(), self.PARAM_SETS
         )
-        entries, lineage = _compile_batch(trace.final_batch, self.PARAM_SETS)
+        entries, lineage, _ = _compile_batch(trace.final_batch, self.PARAM_SETS)
 
         all_labels = [label for entry in entries for label, _ in entry.parameter_sets]
         assert len(all_labels) == len(set(all_labels))  # uniqueness
@@ -621,7 +861,7 @@ class TestCompileQasmPayloadBatch:
         trace = _run_pipeline_with_deferred_binding(
             _parametric_meta_one_body(), self.PARAM_SETS
         )
-        entries, _ = _compile_batch(trace.final_batch, self.PARAM_SETS)
+        entries, _, _ = _compile_batch(trace.final_batch, self.PARAM_SETS)
         passed = [list(values) for _, values in entries[0].parameter_sets]
         assert passed == self.PARAM_SETS
 
@@ -632,7 +872,7 @@ class TestCompileQasmPayloadBatch:
         param_sets = [[1.5, 9.0, 2.7], [3.0, 9.0, 4.0]]
         trace = _run_pipeline_with_deferred_binding(meta, param_sets)
 
-        (entry,), _ = _compile_batch(trace.final_batch, param_sets)
+        (entry,), _, _ = _compile_batch(trace.final_batch, param_sets)
 
         assert entry.parameter_names == ("theta", "phi")
         assert [values for _, values in entry.parameter_sets] == [
@@ -651,7 +891,7 @@ class TestCompileQasmPayloadBatch:
         param_sets = [[1.5, 2.7], [3.0, 4.0]]
         trace = _run_pipeline_with_deferred_binding(meta, param_sets)
 
-        (entry,), _ = _compile_batch(trace.final_batch, param_sets)
+        (entry,), _, _ = _compile_batch(trace.final_batch, param_sets)
 
         assert entry.parameters == ()
         assert [values for _, values in entry.parameter_sets] == [(), ()]
@@ -686,18 +926,56 @@ class TestCompileQasmPayloadBatch:
             param_sets=param_sets,
         )
         key, node = next(iter(trace.final_batch.items()))
-        node = node.set_param_group_shots({0: {0: 2}, 1: {1: 8}})
+        node = node.set_group_shots([{0: 2}, {1: 8}])
 
-        entries, lineage = _compile_batch({key: node}, param_sets)
+        entries, lineage, shots = _compile_batch({key: node}, param_sets)
 
         assert len(entries) == 2
         assert {
-            tuple(axis for axis in branch if axis[0] in {"param_set", "obs_group"})
-            for branch in lineage.values()
+            tuple(
+                axis for axis in lineage[label] if axis[0] in {"param_set", "obs_group"}
+            ): n
+            for label, n in shots.items()
         } == {
-            (("param_set", 0), ("obs_group", 0)),
-            (("param_set", 1), ("obs_group", 1)),
+            (("param_set", 0), ("obs_group", 0)): 2,
+            (("param_set", 1), ("obs_group", 1)): 8,
         }
+
+    def test_compile_gives_every_parameter_set_a_shared_allocation(self):
+        param_sets = [[0.1, 0.2], [0.3, 0.4]]
+        trace = run_binding_pipeline(
+            _multi_pauli_parametric_meta(),
+            backend=FakeBackend(supports_expval=False),
+            param_sets=param_sets,
+        )
+        key, node = next(iter(trace.final_batch.items()))
+        node = node.set_group_shots([{0: 5, 1: 7}])
+
+        _, lineage, shots = _compile_batch({key: node}, param_sets)
+
+        assert sorted(
+            (dict(lineage[label])["param_set"], dict(lineage[label])["obs_group"], n)
+            for label, n in shots.items()
+        ) == [(0, 0, 5), (0, 1, 7), (1, 0, 5), (1, 1, 7)]
+
+    def test_compile_refuses_a_parameter_set_without_an_allocation(self):
+        param_sets = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]
+        trace = run_binding_pipeline(
+            _multi_pauli_parametric_meta(),
+            backend=FakeBackend(supports_expval=False),
+            param_sets=param_sets,
+        )
+        key, node = next(iter(trace.final_batch.items()))
+        node = node.set_group_shots([{0: 2}, {1: 8}])
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "The circuit of parameter set 2 has no shot allocation: its node "
+                "allocates shots for 2 parameter sets."
+            ),
+        ):
+            _compile_batch({key: node}, param_sets)
 
     def test_execute_rejects_unbound_batch_when_backend_cannot_resolve(self):
         """Reaching execute with free parameters still present (e.g. no
@@ -768,7 +1046,7 @@ class TestCompileQasmPayloadBatch:
         node = node.set_qasm_bodies(body_variants).set_measurement_bodies(meas_variants)
         batch = {next(iter(trace.final_batch.keys())): node}
 
-        entries, lineage = _compile_batch(batch, self.PARAM_SETS)
+        entries, lineage, _ = _compile_batch(batch, self.PARAM_SETS)
         assert len(entries) == 4  # 2 bodies × 2 measurements
         # Total labels = bodies × measurements × param_sets, all unique.
         all_labels = [label for entry in entries for label, _ in entry.parameter_sets]
@@ -839,7 +1117,7 @@ class TestBoundVersusTemplatedNumericalEquivalence:
             param_sets=self.ROUND_TRIP_PARAMS,
         )
         trace = pipeline.run_forward_pass("x", env)
-        entries, _ = _compile_batch(trace.final_batch, self.ROUND_TRIP_PARAMS)
+        entries, _, _ = _compile_batch(trace.final_batch, self.ROUND_TRIP_PARAMS)
         resolved: dict[str, str] = {}
         for entry in entries:
             resolved.update(self._resolve_template_locally(entry))
@@ -938,7 +1216,7 @@ class TestMultiMeasurementDeferredBindingEndToEnd:
         assert _batch_has_free_parameters(trace.final_batch)
         assert len(node.qasm_bodies) == 1
 
-        entries, lineage = _compile_batch(trace.final_batch, self.PARAM_SETS)
+        entries, lineage, _ = _compile_batch(trace.final_batch, self.PARAM_SETS)
         # 1 body × 2 measurement groups → 2 payloads.
         assert len(entries) == 2
         all_labels = [label for entry in entries for label, _ in entry.parameter_sets]
@@ -952,7 +1230,7 @@ class TestMultiMeasurementDeferredBindingEndToEnd:
         payload_trace = self._run_pipeline(
             FakeBackend(resolves_parameters=True, supports_expval=False)
         )
-        payload_entries, payload_lineage = _compile_batch(
+        payload_entries, payload_lineage, _ = _compile_batch(
             payload_trace.final_batch, self.PARAM_SETS
         )
 
@@ -965,6 +1243,27 @@ class TestMultiMeasurementDeferredBindingEndToEnd:
         assert payload_labels == set(bound_circuits.keys())
         for label in payload_labels:
             assert payload_lineage[label] == bound_lineage[label]
+
+
+class TestCollapseToParentResults:
+    """Spec: _collapse_to_parent_results maps backend labels back to NodeKeys."""
+
+    def test_maps_labels_to_branch_keys(self):
+        spec_circ = ("spec", "circ")
+        lineage = {
+            "a/obs_group:0": (spec_circ, ("obs_group", 0)),
+            "b/obs_group:1": (spec_circ, ("obs_group", 1)),
+        }
+        raw = {"a/obs_group:0": 1.0, "b/obs_group:1": 2.0}
+        out = _collapse_to_parent_results(raw, lineage)
+        assert out[(spec_circ, ("obs_group", 0))] == 1.0
+        assert out[(spec_circ, ("obs_group", 1))] == 2.0
+
+    def test_ignores_unknown_labels(self):
+        lineage = {"only": (("spec", "k"),), "later": (("spec", "j"),)}
+        raw = {"only": 1, "unknown": 2, "later": 3}
+        out = _collapse_to_parent_results(raw, lineage)
+        assert out == {(("spec", "k"),): 1, (("spec", "j"),): 3}
 
 
 def test_dispatch_submits_one_parametric_payload_per_variant():
@@ -1202,7 +1501,8 @@ class _TokenSpecStage(DummySpecStage):
 
     def reduce(self, results, env, token):
         self.reduce_tokens.append(token)
-        return results
+        (value,) = results.values()
+        return value
 
 
 class _EnvRecordingMeasurementStage(MeasurementStage):
@@ -1220,7 +1520,7 @@ class _EnvRecordingMeasurementStage(MeasurementStage):
 class _VarianceFreeMeasurementStage(MeasurementStage):
     """Measurement stage that leaves cost variance to the pipeline's default."""
 
-    def _estimate_cost_variance(self, raw, batch, token):
+    def _estimate_cost_variance(self, raw, batch, row_node, row_plans):
         return None
 
 
@@ -1237,6 +1537,16 @@ def test_run_hands_each_stage_its_own_token_and_the_env(dummy_pipeline_env):
     assert spec.reduce_tokens == [_SPEC_TOKEN]
     assert len(measurement.reduce_envs) == 1
     assert measurement.reduce_envs[0] is dummy_pipeline_env
+
+
+def test_a_preserved_axis_passes_through_its_stage(dummy_pipeline_env):
+    dummy_pipeline_env.axes_to_preserve = ("x",)
+
+    result = CircuitPipeline(stages=two_group_pipeline_stages(fanout=("x", 2))).run(
+        "x", dummy_pipeline_env, execute_fn=ones_execute_fn
+    )
+
+    assert sorted(dict(key)["x"] for key in result) == [0, 1]
 
 
 def test_run_spec_stage_reuses_the_cached_spec_output(dummy_pipeline_env):
@@ -1693,117 +2003,46 @@ def test_pipeline_result_value_squeeze(value, squeeze, expected):
 
 
 class TestBuildShotGroupsPure:
-    """Spec: _build_shot_groups maps lineage + per-spec shot dicts to ranges."""
+    """Spec: _build_shot_groups turns per-label shots into backend shot ranges."""
+
+    def test_returns_none_when_no_circuit_has_an_allocation(self):
+        assert _build_shot_groups({"a": "qasm", "b": "qasm"}, {}) is None
 
     @pytest.mark.parametrize(
-        "lineage",
-        [
-            {
-                "a": (("circuit", 0), ("obs_group", 0)),
-                "b": (("circuit", 0), ("obs_group", 1)),
-            },
-            {"a": (("circuit", 0),), "b": (("circuit", 1),)},
-        ],
-        ids=["measured", "no-obs-group-axis"],
-    )
-    def test_returns_none_when_no_circuits_match(self, lineage):
-        circuits = {"a": "qasm", "b": "qasm"}
-        per_group = {(("other", 0),): {0: 100, 1: 200}}
-        assert _build_shot_groups(circuits, lineage, per_group) is None
-
-    @pytest.mark.parametrize(
-        "lineage, per_group, expected",
+        "shots, expected",
         [
             pytest.param(
-                {
-                    "a": (("circuit", 0), ("obs_group", 0)),
-                    "b": (("circuit", 0), ("obs_group", 1)),
-                    "c": (("circuit", 0), ("obs_group", 2)),
-                },
-                {(("circuit", 0),): {0: 50, 1: 50, 2: 200}},
+                {"a": 50, "b": 50, "c": 200},
                 [[0, 2, 50], [2, 3, 200]],
-                id="single_spec_consecutive_groups_collapsed",
+                id="consecutive-equal-shots-collapse",
             ),
             pytest.param(
-                {
-                    "a": (("circuit", 0), ("obs_group", 0)),
-                    "b": (("circuit", 0), ("obs_group", 1)),
-                    "c": (("circuit", 0), ("obs_group", 2)),
-                },
-                {(("circuit", 0),): {0: 100, 1: 200, 2: 300}},
+                {"a": 100, "b": 200, "c": 300},
                 [[0, 1, 100], [1, 2, 200], [2, 3, 300]],
-                id="distinct_shots_create_separate_ranges",
+                id="distinct-shots-separate-ranges",
             ),
             pytest.param(
-                {
-                    "a": (("circuit", 0), ("obs_group", 0)),
-                    "b": (("circuit", 0), ("obs_group", 1)),
-                    "c": (("circuit", 1), ("obs_group", 0)),
-                    "d": (("circuit", 1), ("obs_group", 1)),
-                },
-                {
-                    (("circuit", 0),): {0: 100, 1: 200},
-                    (("circuit", 1),): {0: 300, 1: 400},
-                },
-                [[0, 1, 100], [1, 2, 200], [2, 3, 300], [3, 4, 400]],
-                id="two_specs_independent_allocations",
+                {"a": 100, "b": 200, "c": 100},
+                [[0, 1, 100], [1, 2, 200], [2, 3, 100]],
+                id="ranges-follow-circuit-order",
             ),
         ],
     )
-    def test_builds_shot_ranges(self, lineage, per_group, expected):
-        circuits = dict.fromkeys(lineage, "x")
-        assert _build_shot_groups(circuits, lineage, per_group) == expected
+    def test_builds_shot_ranges_in_circuit_order(self, shots, expected):
+        circuits = dict.fromkeys(shots, "x")
+        assert _build_shot_groups(circuits, shots) == expected
 
     def test_numpy_shot_counts_become_plain_ints(self):
-        circuits = {"a": "x", "b": "x"}
-        lineage = {
-            "a": (("circuit", 0), ("obs_group", 0)),
-            "b": (("circuit", 0), ("obs_group", 1)),
-        }
-        per_group = {(("circuit", 0),): {0: np.int64(100), 1: np.int64(200)}}
-
-        shot_groups = _build_shot_groups(circuits, lineage, per_group)
+        shot_groups = _build_shot_groups(
+            {"a": "x", "b": "x"}, {"a": np.int64(100), "b": np.int64(200)}
+        )
 
         assert shot_groups == [[0, 1, 100], [1, 2, 200]]
         assert all(type(value) is int for group in shot_groups for value in group)
 
-    def test_missing_obs_group_for_a_circuit_raises(self):
-        circuits = {"a": "x", "b": "x"}
-        lineage = {
-            "a": (("circuit", 0), ("obs_group", 0)),
-            "b": (("circuit", 0), ("obs_group", 1)),
-        }
-        per_group = {(("circuit", 0),): {0: 100}}
+    def test_a_circuit_without_an_allocation_among_allocated_ones_raises(self):
         with pytest.raises(ValueError, match="no per-group shot allocation"):
-            _build_shot_groups(circuits, lineage, per_group)
-
-    def test_extra_axes_in_branch_key_dont_break_matching(self):
-        circuits = {"a": "x", "b": "x"}
-        lineage = {
-            "a": (("circuit", 0), ("param_set", 5), ("obs_group", 0)),
-            "b": (("circuit", 0), ("param_set", 5), ("obs_group", 1)),
-        }
-        per_group = {(("circuit", 0),): {0: 100, 1: 200}}
-        assert _build_shot_groups(circuits, lineage, per_group) == [
-            [0, 1, 100],
-            [1, 2, 200],
-        ]
-
-    def test_parameter_sets_can_have_independent_group_allocations(self):
-        circuits = {"a": "x", "b": "x", "c": "x"}
-        lineage = {
-            "a": (("circuit", 0), ("param_set", 0), ("obs_group", 0)),
-            "b": (("circuit", 0), ("param_set", 1), ("obs_group", 0)),
-            "c": (("circuit", 0), ("param_set", 1), ("obs_group", 1)),
-        }
-        per_param_group = {(("circuit", 0),): {0: {0: 2}, 1: {0: 3, 1: 5}}}
-
-        assert _build_shot_groups(
-            circuits,
-            lineage,
-            per_group_shots={},
-            per_param_group_shots=per_param_group,
-        ) == [[0, 1, 2], [1, 2, 3], [2, 3, 5]]
+            _build_shot_groups({"a": "x", "b": "x"}, {"a": 100})
 
 
 def test_pauli_twirl_without_qem_stage():
@@ -1834,9 +2073,6 @@ class _PerfWarningStage(BundleStage):
 
     def expand(self, batch, env):
         return StageOutput(batch=batch)
-
-    def reduce(self, results, env, token):
-        return results
 
 
 def _perf_warning_stages(category: type[Warning] = DiviPerformanceWarning):
@@ -1905,15 +2141,8 @@ def _cost_pipeline(measurement: MeasurementStage | None = None) -> CircuitPipeli
     )
 
 
-def _by_param_set(result) -> np.ndarray:
-    return np.array(
-        [
-            value
-            for _key, value in sorted(
-                result.items(), key=lambda item: extract_param_set_idx(item[0])
-            )
-        ]
-    )
+def _stack_by_param_set(result) -> np.ndarray:
+    return np.array(list(result.group_by_param_set().values()))
 
 
 class TestCircuitPipelineRunVJP:
@@ -1977,7 +2206,7 @@ class TestCircuitPipelineRunVJP:
         )
 
         assert backend.calls == []
-        np.testing.assert_array_equal(_by_param_set(values), [[2.0, -0.5]] * 2)
+        np.testing.assert_array_equal(_stack_by_param_set(values), [[2.0, -0.5]] * 2)
         for idx in range(len(_VJP_PARAM_SETS)):
             np.testing.assert_array_equal(vjps[idx], np.zeros(3))
 
@@ -2133,7 +2362,7 @@ class TestCircuitPipelineRunVJP:
             _vjp_meta(), PipelineEnv(backend=default_test_simulator, param_sets=params)
         )
         shifts = np.pi / 2 * np.eye(3)
-        shifted = _by_param_set(
+        shifted = _stack_by_param_set(
             pipeline.run(
                 _vjp_meta(),
                 PipelineEnv(
@@ -2145,7 +2374,10 @@ class TestCircuitPipelineRunVJP:
         jacobian = (shifted[:3] - shifted[3:]) / 2
 
         np.testing.assert_allclose(
-            _by_param_set(values), _by_param_set(expected), rtol=0, atol=1e-12
+            _stack_by_param_set(values),
+            _stack_by_param_set(expected),
+            rtol=0,
+            atol=1e-12,
         )
         np.testing.assert_allclose(
             vjps[0], jacobian @ _COTANGENTS[0], rtol=0, atol=1e-7
@@ -2378,7 +2610,12 @@ class TestCircuitPipelineUnmeasuredNodes:
             for branch in branches[key]
         }
 
-        rows = _insert_unmeasured_rows(measured, final_batch, n_param_sets)
+        rows = _insert_unmeasured_rows(
+            measured,
+            final_batch,
+            {branch: key for key, keys in branches.items() for branch in keys},
+            n_param_sets,
+        )
 
         assert list(rows) == [branch for keys in branches.values() for branch in keys]
         unmeasured = [

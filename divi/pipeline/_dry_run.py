@@ -21,7 +21,7 @@ from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
-from divi.pipeline._compilation import _effective_bodies
+from divi.pipeline._compilation import _effective_bodies, _resolve_shots
 from divi.pipeline._preprocessor import PipelineCadence
 from divi.pipeline.abc import (
     BundleStage,
@@ -328,8 +328,8 @@ def _submitted_count(mc: MetaCircuit) -> int:
 def _total_shots(batch: MetaCircuitBatch, env: PipelineEnv) -> int:
     """Total shots across the final batch.
 
-    A ``shot_distribution`` allocates per-group shot budgets (``group_shots``),
-    so those circuits sum their own allocation; otherwise every circuit runs at
+    A circuit with a shot allocation (``shot_distribution`` or estimator samples)
+    runs its allocated shots, as compilation submits it; any other circuit runs at
     the backend's configured shots.
     """
     backend_shots = (
@@ -337,12 +337,18 @@ def _total_shots(batch: MetaCircuitBatch, env: PipelineEnv) -> int:
     )
     total = 0
     for mc in batch.values():
-        if mc.group_shots:
-            # Distinct tags, matching total_circuits: a collapsed body is never
-            # submitted, so it is never billed shots either.
-            total += _distinct_body_tags(mc) * sum(mc.group_shots.values())
-        else:
+        allocations = mc.group_shots
+        if allocations is None:
             total += _submitted_count(mc) * backend_shots
+            continue
+        # Distinct tags, matching total_circuits: a collapsed body is never
+        # submitted, so it is never billed shots either.
+        tags = dict.fromkeys(tag for tag, _ in _effective_bodies(mc))
+        total += sum(
+            _resolve_shots(allocations, tag, meas_tag)
+            for tag in tags
+            for meas_tag, _ in mc.measurement_qasms
+        )
     return total
 
 

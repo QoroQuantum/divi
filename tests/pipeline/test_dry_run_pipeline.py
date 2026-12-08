@@ -17,8 +17,8 @@ from qiskit.quantum_info import SparsePauliOp
 import divi.circuits.quepp as _quepp_mod
 import divi.pipeline.stages._pauli_twirl_stage as _pauli_twirl_mod
 from divi.circuits import MetaCircuit
-from divi.circuits.qem import _NoMitigation
 from divi.circuits.quepp import QuEPP
+from divi.circuits.zne import ZNE, LinearExtrapolator
 from divi.pipeline import (
     CircuitPipeline,
     CircuitPreprocessor,
@@ -35,14 +35,13 @@ from divi.pipeline._dry_run import (
 from divi.pipeline._preprocessor import sample_preprocessor
 from divi.pipeline.abc import (
     BundleStage,
-    ChildResults,
     ContractViolation,
     DiviPerformanceWarning,
     MetaCircuitBatch,
     PipelineEnv,
     ResultFormat,
     StageOutput,
-    StageToken,
+    _EstimatorSamplePlan,
 )
 from divi.pipeline.stages import (
     CircuitSpecStage,
@@ -56,6 +55,7 @@ from tests._helpers import exact_match
 from tests.pipeline._helpers import (
     DummySpecStage,
     FanoutAndSumStage,
+    RecordingBackend,
     assert_same_fanout,
     dry_run_stages,
     meta_with_observable,
@@ -138,7 +138,11 @@ class TestDryRunPipeline:
             [
                 DummySpecStage(meta=two_group_meta()),
                 MeasurementStage(),
-                QEMStage(protocol=_NoMitigation()),
+                QEMStage(
+                    protocol=ZNE(
+                        scale_factors=[1, 3], extrapolator=LinearExtrapolator()
+                    )
+                ),
             ],
             dummy_pipeline_env,
             dry=False,
@@ -228,6 +232,38 @@ class TestDryRunPipeline:
         assert report.total_shots == sum(
             sum(groups.values()) for groups in allocations.values()
         )
+
+    @pytest.mark.parametrize("dry", [True, False], ids=["dry", "real"])
+    def test_total_shots_sums_each_parameter_sets_estimator_allocation(self, dry):
+        """Estimator samples bill each parameter set's circuits the shots drawn for
+        it, not the backend's shots per circuit."""
+        backend = RecordingBackend(shots=1000)
+        env = PipelineEnv(
+            backend=backend,
+            param_sets=np.full((2, 2), 0.3),
+            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            rng=np.random.default_rng(4),
+        )
+
+        trace, report = dry_run_stages(
+            [
+                DummySpecStage(meta=parametric_twirlable_meta()),
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ],
+            env,
+            dry=dry,
+        )
+
+        allocations = trace.env_artifacts["per_param_group_shots"]
+        expected = sum(
+            sum(groups.values())
+            for per_param in allocations.values()
+            for groups in per_param.values()
+        )
+        assert expected > 0
+        assert report.total_shots == expected
+        assert report.total_shots < report.total_circuits * backend.shots
 
     def test_spec_stage_introspects_with_its_own_token_and_the_env(
         self, dummy_pipeline_env
@@ -902,11 +938,6 @@ class _NonDryDagConsumerStage(BundleStage):
         self, batch: MetaCircuitBatch, env: PipelineEnv
     ) -> StageOutput[MetaCircuitBatch]:
         return StageOutput(batch=dict(batch))
-
-    def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        return results
 
 
 class _SecondNonDryDagConsumerStage(_NonDryDagConsumerStage):

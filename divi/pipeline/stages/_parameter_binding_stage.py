@@ -19,10 +19,9 @@ from divi.circuits._conversions import (
     _real_float_array,
 )
 from divi.circuits._qasm_template import _template_cached
-from divi.pipeline._result_keys_operations import PARAM_SET_AXIS
 from divi.pipeline.abc import (
+    PARAM_SET_AXIS,
     BundleStage,
-    ChildResults,
     DiviPerformanceWarning,
     MetaCircuitBatch,
     PipelineEnv,
@@ -256,9 +255,7 @@ class ParameterBindingStage(BundleStage):
             isinstance(s, BundleStage) and not s.consumes_dag_bodies for s in after
         )
 
-        if any(
-            isinstance(s, QEMStage) and s.protocol.name != "NoMitigation" for s in after
-        ):
+        if any(isinstance(s, QEMStage) for s in after):
             warnings.warn(
                 "ParameterBindingStage is placed before QEMStage. This "
                 "forces QEM to re-expand on every bound parameter variant "
@@ -296,9 +293,7 @@ class ParameterBindingStage(BundleStage):
         return (
             env.backend.resolves_parameters
             and self._fast_path
-            and not any(
-                meta.group_shots or meta.param_group_shots for meta in batch.values()
-            )
+            and not any(meta.group_shots for meta in batch.values())
         )
 
     def _run_fast(
@@ -416,8 +411,3 @@ class ParameterBindingStage(BundleStage):
             "fast_path": self._fast_path,
             "deferred_binding": self._defers_binding(batch, env),
         }
-
-    def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        return results

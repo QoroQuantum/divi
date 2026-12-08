@@ -13,9 +13,8 @@ import numpy.typing as npt
 
 from divi.circuits import MetaCircuit
 from divi.pipeline._dry_run import _two_qubit_depth
-from divi.pipeline._result_keys_operations import group_by_base_key
 from divi.pipeline.abc import (
-    ChildResults,
+    GroupResults,
     MetaCircuitBatch,
     PipelineEnv,
     SpecStage,
@@ -113,13 +112,11 @@ class CircuitSpecStage(SpecStage[CircuitSpec]):
         }
 
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        """Strip the ``'circuit'`` axis from result keys."""
-        if self.axis_name in env.axes_to_preserve:
-            return results
-        grouped = group_by_base_key(results, self.axis_name, indexed=False)
-        return {
-            key: values[0] if len(values) == 1 else values
-            for key, values in grouped.items()
-        }
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: StageToken,
+    ) -> Any:
+        """The one circuit's value, or every circuit's in order."""
+        values = list(results.values())
+        return values[0] if len(values) == 1 else values

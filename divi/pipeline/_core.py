@@ -3,15 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import math
 import warnings
-from collections import Counter, defaultdict
-from collections.abc import Callable, Hashable, Sequence
+from collections import Counter
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from copy import copy
 from dataclasses import replace
 from functools import partial
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 from qiskit import QuantumCircuit
 
 from divi.backends._cancellation import _funnel_sigint_to
@@ -22,6 +25,8 @@ from divi.reporting._events import ShowEvent
 
 from ._compilation import (
     _insert_unmeasured_rows,
+    _list_item_labels,
+    _map_rows_to_nodes,
     batch_lineage,
     reject_colliding_body_tags,
 )
@@ -33,24 +38,23 @@ from ._execution import (
     _record_no_submission,
 )
 from ._postprocessing import (
+    _build_cost_key,
     _check_histogram,
     _counts_to_cost_variance,
     _counts_to_expvals,
     _counts_to_probs,
     _expval_dicts_to_indexed,
 )
-from ._result_keys_operations import (
-    FOREIGN_KEY_ATTR,
-    OBS_GROUP_AXIS,
-    strip_axis_from_label,
-)
 from .abc import (
+    PARAM_SET_AXIS,
     BundleStage,
     ChildResults,
+    ContractViolation,
     CostVariance,
     DiviPerformanceWarning,
     ExpansionResult,
     MetaCircuitBatch,
+    NodeKey,
     PipelineEnv,
     PipelineResult,
     PipelineTrace,
@@ -59,7 +63,6 @@ from .abc import (
     Stage,
     StageOutput,
     StageToken,
-    _ScopedStageToken,
 )
 from .stages import (
     CircuitSpecStage,
@@ -185,39 +188,62 @@ def _validate_stage_order(stages: Sequence[Stage]) -> None:
         )
 
 
-def _measurement_cost_variance(
-    stages: Sequence[Stage], raw: ChildResults, trace: PipelineTrace
+def _build_cost_variance(
+    stages: Sequence[Stage],
+    raw: ChildResults,
+    plan: PipelineTrace,
+    row_node: Mapping[NodeKey, NodeKey],
+    n_param_sets: int,
 ) -> dict[tuple, CostVariance]:
-    """Delegate variance semantics to the pipeline's measurement stage."""
-    measurement_idx, measurement_stage = next(
+    """Shot-noise variance of every cost value, zero for unmeasured constants.
+
+    Delegates the variance semantics to the pipeline's measurement stage, handing
+    it the plan each raw row was measured under.
+    """
+    idx, stage = next(
         (idx, stage)
         for idx, stage in enumerate(stages)
         if isinstance(stage, BundleStage) and stage.handles_measurement
     )
-    cost_variance = measurement_stage._estimate_cost_variance(
-        raw, trace.final_batch, trace.stage_tokens[measurement_idx]
-    )
-    return (
-        cost_variance
-        if cost_variance is not None
-        else _counts_to_cost_variance(raw, trace.final_batch)
-    )
-
-
-def _collect_cost_variance(
-    stages: Sequence[Stage],
-    raw: ChildResults,
-    env: PipelineEnv,
-    plan: PipelineTrace,
-    unmeasured: MetaCircuitBatch,
-) -> dict[tuple, CostVariance]:
-    """Shot-noise variance of every cost value, zero for unmeasured constants."""
+    row_plans = {}
+    if stage.tokens_by_item:
+        input_axes = _list_input_axes(_select_input_batch(plan, idx))
+        for branch_key in raw:
+            entry = _select_item_entry(
+                stage, plan.stage_tokens[idx], branch_key, input_axes
+            )
+            row_plans[branch_key] = entry.select_plan(
+                dict(branch_key).get(PARAM_SET_AXIS)
+            )
+    variance = stage._estimate_cost_variance(raw, plan.final_batch, row_node, row_plans)
+    if variance is None:
+        variance = _counts_to_cost_variance(raw, plan.final_batch, row_node)
     constants = {
-        strip_axis_from_label(branch_key, OBS_GROUP_AXIS): _build_zero_variance(node)
-        for key, node in unmeasured.items()
-        for branch_key in batch_lineage({key: node}, len(env.param_sets)).values()
+        _build_cost_key(branch_key): _build_zero_variance(node)
+        for key, node in plan.final_batch.items()
+        if node.is_unmeasured
+        for branch_key in batch_lineage({key: node}, n_param_sets).values()
     }
-    return _measurement_cost_variance(stages, raw, plan) | constants
+    return variance | constants
+
+
+def _select_input_batch(plan: PipelineTrace, idx: int) -> MetaCircuitBatch:
+    """The batch the bundle stage at position ``idx`` of the pipeline received."""
+    return plan.initial_batch if idx == 1 else plan.stage_expansions[idx - 2].batch
+
+
+def _select_item_entry(
+    stage: Stage, token: StageToken, labels: NodeKey, input_axes: AbstractSet[str]
+) -> Any:
+    """``token``'s entry for the input item of ``stage`` that a result with
+    ``labels`` descends from: those of its labels on the stage's input axes."""
+    item = tuple(label for label in labels if label[0] in input_axes)
+    if item not in token:
+        raise ContractViolation(
+            f"{type(stage).__name__} has no token entry for input item "
+            f"{item!r}; known items: {list(token)!r}."
+        )
+    return token[item]
 
 
 def _build_zero_variance(node: MetaCircuit) -> CostVariance:
@@ -303,7 +329,7 @@ class CircuitPipeline:
         2. Run ``expand`` on each bundle stage: each takes a MetaCircuit batch, modifies body/measurement, returns MetaCircuit batch.
         3. Execute: ``execute_fn(meta_circuit_batch, env)`` (or default: param substitution + backend run) → raw results.
         4. Convert raw results according to the result format recorded on the circuits.
-        5. Run ``reduce`` on each stage in reverse order.
+        5. Reduce each stage's groups with its ``reduce``, in reverse order.
 
         Args:
             initial_spec: Input for the spec stage (typically a Hamiltonian).
@@ -443,6 +469,12 @@ class CircuitPipeline:
             None,
         )
         ham_ops = plan.env_artifacts.get("ham_ops")
+        counts_to_expvals = result_format is ResultFormat.EXPVALS and ham_ops is None
+        row_node = (
+            _map_rows_to_nodes(plan.final_batch, len(env.param_sets))
+            if counts_to_expvals or unmeasured
+            else {}
+        )
         match result_format:
             case ResultFormat.PROBS:
                 raw = _counts_to_probs(raw, env.backend.shots)
@@ -454,14 +486,16 @@ class CircuitPipeline:
                 raw = _expval_dicts_to_indexed(raw, ham_ops)
             case ResultFormat.EXPVALS:
                 if env.collect_variance:
-                    env.artifacts["cost_variance"] = _collect_cost_variance(
-                        self._stages, raw, env, plan, unmeasured
+                    env.artifacts["cost_variance"] = _build_cost_variance(
+                        self._stages, raw, plan, row_node, len(env.param_sets)
                     )
-                raw = _counts_to_expvals(raw, plan.final_batch)
+                raw = _counts_to_expvals(raw, plan.final_batch, row_node)
         if unmeasured:
-            raw = _insert_unmeasured_rows(raw, plan.final_batch, len(env.param_sets))
+            raw = _insert_unmeasured_rows(
+                raw, plan.final_batch, row_node, len(env.param_sets)
+            )
 
-        result = PipelineResult(self._reduce(raw, env, plan.stage_tokens))
+        result = PipelineResult(self._reduce(raw, env, plan))
         if any(meta._was_multi_obs for meta in plan.initial_batch.values()):
             result._squeeze = False
         return result
@@ -561,10 +595,7 @@ class CircuitPipeline:
         if recompute_from_idx is None:
             return cached
 
-        if recompute_from_idx == 1:
-            data = cached.initial_batch
-        else:
-            data = cached.stage_expansions[recompute_from_idx - 2].batch
+        data = _select_input_batch(cached, recompute_from_idx)
 
         final_batch, rerun_tokens, rerun_expansions = run_bundle_stages(
             data, plan[recompute_from_idx:]
@@ -645,110 +676,229 @@ class CircuitPipeline:
         self,
         raw_results: ChildResults,
         env: PipelineEnv,
-        tokens: Sequence[StageToken],
-    ) -> Any:
-        reduced: ChildResults = raw_results
-        bundle_stages = list(self._stages[1:])
-        bundle_tokens = list(tokens[1:])
+        plan: PipelineTrace,
+    ) -> ChildResults:
+        """``raw_results`` reduced through every stage: bundle stages bottom-up,
+        then the spec stage."""
+        tokens = plan.stage_tokens
+        axes = {stage.axis_name for stage in self._stages[1:]}
+        table = _ResultTable(raw_results, env)
+        for idx in range(len(self._stages) - 1, 0, -1):
+            stage = self._stages[idx]
+            table.reduce(
+                stage,
+                tokens[idx],
+                axes - {stage.axis_name},
+                (
+                    _list_input_axes(_select_input_batch(plan, idx))
+                    if stage.tokens_by_item
+                    else frozenset()
+                ),
+            )
+        table.reduce(self._stages[0], tokens[0], frozenset(), frozenset())
+        return table.to_results()
 
-        # Collect axis names for all bundle stages (in expand order).
-        all_bundle_axes = {
-            s.axis_name for s in bundle_stages if s.axis_name is not None
+
+def _list_input_axes(batch: MetaCircuitBatch) -> frozenset[str]:
+    """The axes of the labels of ``batch``'s bodies."""
+    return frozenset(
+        axis
+        for key, meta in batch.items()
+        for label in _list_item_labels(key, meta)
+        for axis, _ in label
+    )
+
+
+def _build_coordinates(
+    keys: Sequence[tuple],
+) -> tuple[dict[str, np.ndarray], dict[str, list]]:
+    """Each axis' integer coordinate of every key, ``0`` where a key lacks it, and
+    each axis' label values by coordinate (``values[axis][c - 1]`` for ``c > 0``)."""
+    interned: dict[str, dict[Any, int]] = {}
+    columns: dict[str, np.ndarray] = {}
+    for row, key in enumerate(keys):
+        for axis, value in key:
+            if axis not in columns:
+                columns[axis] = np.zeros(len(keys), dtype=np.int64)
+                interned[axis] = {}
+            codes = interned[axis]
+            columns[axis][row] = codes.setdefault(value, len(codes) + 1)
+    return columns, {axis: list(codes) for axis, codes in interned.items()}
+
+
+def _group_rows(
+    columns: Sequence[np.ndarray], n_rows: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's group id, rows sharing every column forming a group, and each
+    group's first row. Ids follow the groups' first appearance."""
+    if not columns:
+        return np.zeros(n_rows, dtype=np.intp), np.zeros(1, dtype=np.intp)
+    dims = [int(column.max()) + 1 for column in columns]
+    if math.prod(dims) < np.iinfo(np.int64).max:
+        _, first, inverse = np.unique(
+            np.ravel_multi_index(tuple(columns), dims),
+            return_index=True,
+            return_inverse=True,
+        )
+    else:
+        order = np.lexsort(columns[::-1])
+        stacked = np.stack(columns)[:, order]
+        starts = np.concatenate(([True], (stacked[:, 1:] != stacked[:, :-1]).any(0)))
+        first = order[starts]
+        inverse = np.empty(n_rows, dtype=np.intp)
+        inverse[order] = np.cumsum(starts) - 1
+    by_appearance = np.argsort(first)
+    relabel = np.empty_like(by_appearance)
+    relabel[by_appearance] = np.arange(len(first))
+    return relabel[inverse.reshape(-1)], first[by_appearance]
+
+
+class _ResultTable:
+    """Pipeline results as rows: each row's value, its integer coordinate on every
+    axis (``0`` where it has none) and the order its axes take in its key.
+
+    Interned once from the raw keys; each stage's reduction regroups the rows by
+    dropping its own axis column and keeps one row per group, so keys are built
+    only when :meth:`to_results` reads the table out.
+    """
+
+    def __init__(self, results: Mapping[NodeKey, Any], env: PipelineEnv) -> None:
+        keys = list(results)
+        self.values: list[Any] = list(results.values())
+        self.coordinates, self.labels = _build_coordinates(keys)
+        self.layouts: list[tuple[str, ...]] = [
+            tuple(axis for axis, _ in key) for key in keys
+        ]
+        self._env = env
+        self._narrowed_envs: dict[int, PipelineEnv] = {}
+
+    def to_results(self) -> ChildResults:
+        """The rows keyed by their ``(axis, value)`` labels, in each row's order."""
+        return {self._build_key(row): value for row, value in enumerate(self.values)}
+
+    def _build_key(self, row: int) -> NodeKey:
+        """The row's ``(axis, value)`` labels, in its order."""
+        return tuple((axis, self._read_label(axis, row)) for axis in self.layouts[row])
+
+    def _read_label(self, axis: str, row: int) -> Any:
+        """The row's value on ``axis``, ``None`` where it has none."""
+        column = self.coordinates.get(axis)
+        code = 0 if column is None else column[row]
+        return self.labels[axis][code - 1] if code else None
+
+    def reduce(
+        self,
+        stage: Stage,
+        token: StageToken,
+        foreign_axes: AbstractSet[str],
+        input_axes: AbstractSet[str],
+    ) -> None:
+        """Reduce the rows through ``stage``.
+
+        Rows sharing every coordinate but the stage's own form a group; its
+        ``reduce`` gets the group's values by own-axis value, and one row, keyed by
+        the group's own labels then its foreign ones, replaces it. A stage with no
+        ``reduce``, or whose axis is preserved, passes each row through with its
+        foreign labels moved to the end of its key. Groups follow their foreign
+        labels' first appearance, then their own.
+
+        Args:
+            foreign_axes: Axes of the pipeline's other bundle stages.
+            input_axes: Axes of the labels in the stage's input batch. For a stage
+                with ``tokens_by_item``, a row's labels on them name the input
+                item whose token entry the stage gets.
+
+        Raises:
+            ContractViolation: If a stage with ``tokens_by_item`` has no entry for a
+                group's input item.
+        """
+        if not self.values:
+            return
+        reduces = (
+            type(stage).reduce is not Stage.reduce
+            and stage.axis_name not in self._env.axes_to_preserve
+        )
+        own_axis = stage.axis_name if reduces else None
+        group_order, first, members = self._group(own_axis, foreign_axes)
+        self.values = [
+            self._reduce_group(
+                stage, token, stage.axis_name, members[group], input_axes
+            )
+            if reduces
+            else self.values[first[group]]
+            for group in group_order
+        ]
+        self._keep_rows(first[group_order], own_axis, foreign_axes)
+
+    def _group(
+        self, own_axis: str | None, foreign_axes: AbstractSet[str]
+    ) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp], list[npt.NDArray[np.intp]]]:
+        """The groups in reduce order, each group's first row, and its rows."""
+        n_rows = len(self.values)
+        foreign_ids, _ = _group_rows(
+            [c for axis, c in self.coordinates.items() if axis in foreign_axes], n_rows
+        )
+        group_ids, first = _group_rows(
+            [c for axis, c in self.coordinates.items() if axis != own_axis], n_rows
+        )
+        members = np.split(
+            np.argsort(group_ids, kind="stable"),
+            np.cumsum(np.bincount(group_ids))[:-1],
+        )
+        return np.lexsort((first, foreign_ids[first])), first, members
+
+    def _reduce_group(
+        self,
+        stage: Stage,
+        token: StageToken,
+        own_axis: str,
+        rows: npt.NDArray[np.intp],
+        input_axes: AbstractSet[str],
+    ) -> Any:
+        """``stage``'s reduction of one group's rows."""
+        results = {self._read_label(own_axis, row): self.values[row] for row in rows}
+        row = rows[0]
+        if stage.tokens_by_item:
+            token = _select_item_entry(stage, token, self._build_key(row), input_axes)
+        return stage.reduce(results, self._narrow_env(own_axis, row), token)
+
+    def _keep_rows(
+        self,
+        rows: npt.NDArray[np.intp],
+        own_axis: str | None,
+        foreign_axes: AbstractSet[str],
+    ) -> None:
+        """Keep ``rows``, in order, without ``own_axis`` and with their foreign
+        labels last."""
+        self.layouts = [
+            tuple(
+                axis
+                for axis in self.layouts[row]
+                if axis not in foreign_axes and axis != own_axis
+            )
+            + tuple(axis for axis in self.layouts[row] if axis in foreign_axes)
+            for row in rows
+        ]
+        self.coordinates = {
+            axis: column[rows]
+            for axis, column in self.coordinates.items()
+            if axis != own_axis
         }
 
-        # Reduce in reverse expand order (bottom-up).
-        for stage, token in reversed(list(zip(bundle_stages, bundle_tokens))):
-            # Axes from ALL OTHER bundle stages — both upstream and downstream.
-            # Branch keys include tag axes from _compile_batch that may come from
-            # stages on either side of this one.
-            other_axes = all_bundle_axes - {stage.axis_name}
-
-            if not other_axes:
-                reduced = stage.reduce(reduced, env, token)
-            else:
-                reduced = _reduce_with_isolated_axes(
-                    stage, reduced, env, token, other_axes
-                )
-
-        # Spec stage reduce (outermost).
-        reduced = self._stages[0].reduce(reduced, env, tokens[0])
-        return reduced
-
-
-def _scope_token(
-    token: StageToken,
-    foreign_key: tuple,
-    foreign_axes: AbstractSet[str],
-) -> StageToken:
-    """Scope a dict token to match a specific foreign-key group.
-
-    When a stage token is a dict keyed by pipeline label tuples (e.g.
-    QEMStage contexts), entries whose foreign-axis components are a
-    subset of *foreign_key* are retained with those axes stripped from
-    the keys.  Non-dict tokens are returned as-is.
-
-    Subset matching is needed because a stage's token may not contain
-    axes from other body-level sources (e.g. QEMStage tokens carry
-    circuit-body axes like ``param_set`` but not measurement-body axes
-    like ``obs_group``).
-    """
-    if isinstance(token, _ScopedStageToken):
-        return token.scoped_to(foreign_key, foreign_axes)
-    if not isinstance(token, dict):
-        return token
-
-    scoped: dict = {}
-    foreign_set = set(foreign_key)
-    for key, value in token.items():
-        if not isinstance(key, tuple):
-            return token  # not a label-keyed dict — return unchanged
-
-        kf = tuple(ax for ax in key if isinstance(ax, tuple) and ax[0] in foreign_axes)
-        if set(kf) <= foreign_set:
-            ko = tuple(
-                ax
-                for ax in key
-                if not (isinstance(ax, tuple) and ax[0] in foreign_axes)
-            )
-            scoped[ko] = value
-
-    if not scoped:
-        raise KeyError(
-            f"_scope_token: no token entries matched foreign_key={foreign_key!r}. "
-            f"Token keys: {list(token.keys())!r}, foreign_axes: {foreign_axes!r}"
+    def _narrow_env(self, own_axis: str | None, row: int) -> PipelineEnv:
+        """The env with ``param_sets`` cut to the one row ``row`` belongs to and
+        ``param_set_index`` naming it, or the env itself when the row names no
+        parameter set or the stage reduces them."""
+        index = (
+            None
+            if own_axis == PARAM_SET_AXIS
+            else self._read_label(PARAM_SET_AXIS, row)
         )
-    return scoped
-
-
-def _reduce_with_isolated_axes(
-    stage: Stage,
-    results: ChildResults,
-    env: PipelineEnv,
-    token: StageToken,
-    foreign_axes: AbstractSet[str],
-) -> ChildResults:
-    """Group results by foreign axes, reduce each group, and re-attach foreign keys.
-
-    This ensures the stage's reduce only sees keys from its own axis and the spec axis,
-    never axes from other stages. After reduce, foreign key parts are re-attached
-    so they survive to the final output.
-    """
-    groups: dict[tuple, ChildResults] = defaultdict(dict)
-
-    for full_key, value in results.items():
-        own_key = tuple(ax for ax in full_key if ax[0] not in foreign_axes)
-        foreign_key = tuple(ax for ax in full_key if ax[0] in foreign_axes)
-        groups[foreign_key][own_key] = value
-
-    out: ChildResults = {}
-    for foreign_key, group_results in groups.items():
-        scoped_token = _scope_token(token, foreign_key, foreign_axes)
-        if isinstance(scoped_token, dict):
-            # Inject the foreign_key so the stage can identify which
-            # foreign-axis group (e.g. param_set index) is being reduced.
-            scoped_token = {**scoped_token, FOREIGN_KEY_ATTR: foreign_key}
-        group_reduced = stage.reduce(group_results, env, scoped_token)
-        for own_key, value in group_reduced.items():
-            out[own_key + foreign_key] = value
-
-    return out
+        if index is None:
+            return self._env
+        if index not in self._narrowed_envs:
+            narrowed = copy(self._env)
+            narrowed.param_sets = self._env.param_sets[index : index + 1]
+            narrowed.param_set_index = index
+            self._narrowed_envs[index] = narrowed
+        return self._narrowed_envs[index]

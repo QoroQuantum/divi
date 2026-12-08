@@ -258,10 +258,6 @@ class _ObservableCPT:
     target_slots: list[int]
     constant: float = 0.0
     """Sum of the identity terms' coefficients, added exactly after mitigation."""
-    eta_rejection: str | None = None
-    """Why η was unusable, from :meth:`QuEPP.compute_eta`; ``None`` if it was."""
-    eta_amplifying: float | None = None
-    """``1/η`` when it exceeds :data:`_ETA_AMPLIFICATION_LIMIT`."""
 
     def __post_init__(self) -> None:
         n_entries = len(self.weights)
@@ -1601,7 +1597,8 @@ class QuEPP(QEMProtocol):
         observable's own terms (``target_slots``). The context's ``per_obs``
         list still carries one entry per *requested* observable, and this
         still returns one value per requested observable. Identity terms are
-        added exactly, after mitigation.
+        added exactly, after mitigation. Warns when η was unusable or
+        amplified the noise of any observable.
         """
         if context.get("symbolic"):
             raise ValueError(
@@ -1622,13 +1619,19 @@ class QuEPP(QEMProtocol):
 
         results = np.asarray(quantum_results, dtype=float)
 
-        return [
-            self._mitigate_entry(
+        values: list[float] = []
+        rejections: set[str] = set()
+        amplified = False
+        for entry in per_obs:
+            value, rejection, amplifying = self._mitigate_entry(
                 entry, results, target_idx, ensemble_start, n_rotations
             )
-            + entry.constant
-            for entry in per_obs
-        ]
+            values.append(value + entry.constant)
+            if rejection is not None:
+                rejections.add(rejection)
+            amplified = amplified or amplifying
+        self._warn_eta_diagnostics(rejections, amplified)
+        return values
 
     def _mitigate_entry(
         self,
@@ -1637,13 +1640,11 @@ class QuEPP(QEMProtocol):
         target_idx: int,
         ensemble_start: int,
         n_rotations: int,
-    ) -> float:
-        """Return the mitigated value of ``entry``'s non-identity terms."""
-        # Cached traces reuse entries, so clear the previous evaluation's flags.
-        entry.eta_rejection = None
-        entry.eta_amplifying = None
+    ) -> tuple[float, str | None, bool]:
+        """Return the mitigated value of ``entry``'s non-identity terms, why η was
+        unusable (``None`` if it was usable), and whether η amplified the noise."""
         if not entry.target_slots:
-            return 0.0
+            return 0.0, None, False
         dag_indices = entry.dag_indices
         target_slots = np.asarray(entry.target_slots, dtype=np.intp)
         target_rows = np.full(len(target_slots), dag_indices[target_idx])
@@ -1655,33 +1656,22 @@ class QuEPP(QEMProtocol):
         )
         classical_est = float(entry.weights @ entry.classical_values)
         if n_rotations == 0:
-            return classical_est
+            return classical_est, None, False
 
         eta, rejection = self.compute_eta(entry.classical_values, ensemble_noisy)
         if eta is None:
-            entry.eta_rejection = rejection
-            return float(target_noisy)
+            return float(target_noisy), rejection, False
 
-        if 1.0 / eta > _ETA_AMPLIFICATION_LIMIT:
-            entry.eta_amplifying = float(1.0 / eta)
         noisy_est = float(entry.weights @ ensemble_noisy)
-        return classical_est + (target_noisy - noisy_est) / eta
+        mitigated = classical_est + (target_noisy - noisy_est) / eta
+        return mitigated, None, 1.0 / eta > _ETA_AMPLIFICATION_LIMIT
 
-    def post_reduce(self, contexts: Sequence[QEMContext]) -> None:
-        reasons: set[str] = set()
-        amplified = False
-        for ctx in contexts:
-            for entry in ctx.get("per_obs") or []:
-                if entry.eta_rejection is not None:
-                    reasons.add(entry.eta_rejection)
-                if entry.eta_amplifying is not None:
-                    amplified = True
-
-        # Messages carry no per-call counts on purpose: post_reduce runs once
-        # per evaluation, and Python deduplicates warnings by message text, so
-        # an interpolated count that drifts between optimizer iterations would
+    def _warn_eta_diagnostics(self, rejections: set[str], amplified: bool) -> None:
+        # Messages carry no per-call counts on purpose: reduce runs for every
+        # group, and Python deduplicates warnings by message text, so an
+        # interpolated count that drifts between optimizer iterations would
         # defeat the dedup and emit one warning per iteration.
-        if "no_signal" in reasons:
+        if "no_signal" in rejections:
             warnings.warn(
                 "QuEPP: an observable had no Pauli path with a non-negligible "
                 "classical expectation value, so η is undefined and the raw "
@@ -1693,14 +1683,14 @@ class QuEPP(QEMProtocol):
                 "surfacing at reduction time.",
                 stacklevel=3,
             )
-        if "below_floor" in reasons:
+        if "below_floor" in rejections:
             warnings.warn(
                 "QuEPP: signal destroyed — η fell below the safety threshold "
                 "and mitigation fell back to the raw noisy value. "
                 "Consider increasing shots or reducing noise.",
                 stacklevel=3,
             )
-        if "negative" in reasons:
+        if "negative" in rejections:
             warnings.warn(
                 "QuEPP: an observable produced a negative η — the noisy "
                 "Clifford ensemble came back with the opposite sign to the "

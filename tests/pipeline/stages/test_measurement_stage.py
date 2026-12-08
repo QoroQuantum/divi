@@ -26,6 +26,8 @@ from divi.pipeline._compilation import batch_lineage
 from divi.pipeline._grouping import BACKEND_EXPVAL, _compute_measurement_groups
 from divi.pipeline._postprocessing import _counts_to_expvals
 from divi.pipeline.abc import (
+    OBS_GROUP_AXIS,
+    PARAM_SET_AXIS,
     ChildResults,
     ContractViolation,
     MetaCircuitBatch,
@@ -39,10 +41,10 @@ from divi.pipeline.stages import (
     ParameterBindingStage,
 )
 from divi.pipeline.stages._measurement_stage import (
-    OBS_GROUP_AXIS,
     MeasurementToken,
     _apply_group_shot_plan,
     _GroupShotPlan,
+    _MeasuredItem,
     _plan_group_shots,
 )
 from divi.qprog.algorithms import VQE, HartreeFockAnsatz
@@ -52,6 +54,7 @@ from tests._helpers import exact_match
 from tests.pipeline._helpers import (
     DummySpecStage,
     ExpvalBackendSpy,
+    ParityBackend,
     RecordingBackend,
     ShotsBackendSpy,
     build_measurement_pipeline,
@@ -60,6 +63,8 @@ from tests.pipeline._helpers import (
     meta_from_circuit,
     meta_with_observable,
     ones_execute_fn,
+    param_set_execute_fn,
+    reduce_by_group,
     two_group_meta,
     two_group_pipeline_stages,
 )
@@ -77,6 +82,11 @@ def make_seeded_sampler(make_maestro_simulator):
         )
 
     return _make
+
+
+def _shot_plans(token) -> tuple[_GroupShotPlan, ...]:
+    """The plans of the first item of a measurement ``token``."""
+    return next(iter(token.values())).shot_plans
 
 
 def read_cost_variance(env) -> float:
@@ -103,6 +113,18 @@ def _parametric_identity_offset_meta() -> MetaCircuit:
         parameters=(theta,),
         observable=SparsePauliOp.from_list([("I", 2.0), ("Z", 1.0)]),
     )
+
+
+def _build_binding_stages(
+    binding_first: bool, meta: MetaCircuit | None = None, **measurement_kw
+) -> list:
+    """``meta``, by default the identity-offset spec, with binding on either side
+    of measurement."""
+    stages = [MeasurementStage(**measurement_kw), ParameterBindingStage()]
+    return [
+        DummySpecStage(meta=meta or _parametric_identity_offset_meta()),
+        *(stages[::-1] if binding_first else stages),
+    ]
 
 
 def test_fanout_and_regroup(dummy_pipeline_env):
@@ -158,7 +180,7 @@ class TestMeasurementStageExpvalBackendReduce:
 
         assert "ham_ops" in trace.env_artifacts
 
-    def test_reduce_indexed_dicts_from_expval_backend(self):
+    def test_reduce_indexed_dicts_from_expval_backend(self, dummy_expval_backend):
         """_reduce_expval handles {int: float} dicts (normalised by _core.py).
 
         After _expval_dicts_to_indexed normalises backend results, reduce
@@ -175,14 +197,12 @@ class TestMeasurementStageExpvalBackendReduce:
         def _postprocess(values):
             return [sum(sum(group.values()) for group in values)]
 
-        token = MeasurementToken(
-            postprocess_fn_by_spec={base_key: _postprocess},
-            constant_offsets_by_spec={base_key: (0.0,)},
+        token = MeasurementToken({base_key: _MeasuredItem(_postprocess, (0.0,))})
+        env = PipelineEnv(backend=dummy_expval_backend)
+
+        reduced = reduce_by_group(
+            stage, results, env, token, input_axes=frozenset({"spec"})
         )
-
-        env = PipelineEnv.__new__(PipelineEnv)
-
-        reduced = stage.reduce(results, env, token)
 
         assert base_key in reduced
         # 0.5 + (-0.3) + 0.2 = 0.4
@@ -212,6 +232,27 @@ class TestMeasurementStageExpvalBackendReduce:
         # Postprocessing applies coefficients: 0.9 * 1.0 + 0.4 * 1.0 = 1.3
         assert list(reduced.values())[0] == pytest.approx([1.3])
 
+    @pytest.mark.parametrize(
+        "binding_first", [True, False], ids=["early-binding", "late-binding"]
+    )
+    def test_every_parameter_set_reduces_whichever_side_binding_runs(
+        self, dummy_expval_backend, binding_first
+    ):
+        """Each set's result carries its own row's values: 2 from the identity term
+        plus the row's <Z>, which the backend makes 1, then 2."""
+        env = PipelineEnv(
+            backend=dummy_expval_backend, param_sets=np.array([[0.1], [0.2]])
+        )
+
+        result = CircuitPipeline(stages=_build_binding_stages(binding_first)).run(
+            initial_spec="ignored", env=env, execute_fn=param_set_execute_fn
+        )
+
+        assert result == {
+            (("spec", "circ"), ("param_set", i)): pytest.approx([3.0 + i])
+            for i in (0, 1)
+        }
+
 
 class TestMeasurementStageResultFormatOverride:
     """Tests for result_format_override on MeasurementStage."""
@@ -233,26 +274,22 @@ class TestMeasurementStageResultFormatOverride:
             for meta in trace.final_batch.values()
         )
 
-    def test_reduce_returns_raw_for_counts_override(self):
+    def test_reduce_returns_the_histogram_for_counts_override(
+        self, dummy_expval_backend
+    ):
         """With COUNTS override, reduce strips obs_group axis without postprocessing."""
         stage = MeasurementStage(result_format_override=ResultFormat.COUNTS)
-
         base_key = (("spec", "circ"),)
-        results: ChildResults = {
-            base_key + ((OBS_GROUP_AXIS, 0),): {"00": 50, "11": 50},
-        }
+        token = MeasurementToken({base_key: _MeasuredItem(None, (0.0,))})
 
-        # Token with postprocess_fn that should NOT be called
-        token = MeasurementToken(
-            postprocess_fn_by_spec={base_key: lambda _: 999.0},
+        reduced = reduce_by_group(
+            stage,
+            {base_key + ((OBS_GROUP_AXIS, 0),): {"00": 50, "11": 50}},
+            PipelineEnv(backend=dummy_expval_backend),
+            token,
+            input_axes=frozenset({"spec"}),
         )
 
-        env = PipelineEnv.__new__(PipelineEnv)
-        env.result_format = ResultFormat.COUNTS
-
-        reduced = stage.reduce(results, env, token)
-
-        # Raw results: obs_group axis stripped, values passed through as-is.
         assert reduced == {base_key: {"00": 50, "11": 50}}
 
     def test_counts_override_refuses_several_measurement_bases(self, dummy_simulator):
@@ -332,7 +369,7 @@ def test_no_shot_distribution_skips_per_group_allocation(dummy_simulator):
     assert "per_group_shots" not in trace.env_artifacts
     meas_token = trace.stage_tokens[1]
     assert isinstance(meas_token, MeasurementToken)
-    plan = next(iter(meas_token.group_shot_plans_by_spec.values()))
+    (plan,) = _shot_plans(meas_token)
     assert plan.missing_group_results == {}
     assert plan.scales_by_group == {}
     assert plan.term_weights_by_group == {}
@@ -505,11 +542,10 @@ class TestMeasurementStageShotDistributionDropZeroGroups:
 
         meas_token = trace.stage_tokens[1]
         spec_key = (("spec", "circ"),)
-        assert spec_key in meas_token.group_shot_plans_by_spec
+        assert spec_key in meas_token
         # Group 2 has a single observable -> zero-fill dict size 1.
-        assert meas_token.group_shot_plans_by_spec[spec_key].missing_group_results == {
-            2: {0: 0.0}
-        }
+        (plan,) = meas_token[spec_key].shot_plans
+        assert plan.missing_group_results == {2: {0: 0.0}}
 
     def test_dropped_groups_skip_qasms_but_stay_in_measurement_groups(
         self, make_sampling_env
@@ -655,6 +691,39 @@ class TestMeasurementStageShotDistributionReducePath:
         # Their sample variance divided by two is 11.1² = 123.21.
         assert read_cost_variance(env) == pytest.approx(123.21)
 
+    @pytest.mark.parametrize(
+        "binding_first", [True, False], ids=["early-binding", "late-binding"]
+    )
+    def test_weighted_random_reduces_each_parameter_set_from_its_own_draws(
+        self, binding_first
+    ):
+        """Every draw of 1.0·Z + 0.5·X reads +1.5 at parameter set 0 and -1.5 at
+        set 1, whichever group it selects, so the identity offset of 2 gives
+        3.5 and 0.5."""
+        theta = Parameter("theta")
+        qc = QuantumCircuit(1)
+        qc.ry(theta, 0)
+        meta = MetaCircuit(
+            circuit_bodies=(((), circuit_to_dag(qc)),),
+            parameters=(theta,),
+            observable=SparsePauliOp.from_list([("I", 2.0), ("Z", 1.0), ("X", 0.5)]),
+        )
+        env = PipelineEnv(
+            backend=ParityBackend(shots=100),
+            param_sets=np.array([[0.0], [np.pi]]),
+            rng=np.random.default_rng(5),
+        )
+        stages = _build_binding_stages(
+            binding_first, meta, shot_distribution="weighted_random"
+        )
+
+        result = CircuitPipeline(stages=stages).run("ignored", env)
+
+        assert result == {
+            (("spec", "circ"), ("param_set", 0)): pytest.approx([3.5]),
+            (("spec", "circ"), ("param_set", 1)): pytest.approx([0.5]),
+        }
+
 
 @pytest.mark.filterwarnings("ignore:shot_distribution is set but backend")
 def test_weighted_wires_e2e_yields_finite_energy(default_test_simulator):
@@ -763,8 +832,9 @@ class TestMeasureAllQubits:
         restricted = {(("spec", "circ"), (OBS_GROUP_AXIS, 0)): {"101": 100}}
         full_register = {(("spec", "circ"), (OBS_GROUP_AXIS, 0)): {"111": 100}}
 
-        e_restricted = _counts_to_expvals(restricted, batch)
-        e_full = _counts_to_expvals(full_register, batch)
+        row_node = dict.fromkeys([*restricted, *full_register], (("spec", "circ"),))
+        e_restricted = _counts_to_expvals(restricted, batch, row_node)
+        e_full = _counts_to_expvals(full_register, batch, row_node)
         assert list(e_restricted.values()) == list(e_full.values())
 
     @pytest.mark.parametrize(
@@ -843,8 +913,7 @@ def _introspect(stage, meta, backend, **run_kwargs):
     env = PipelineEnv(backend=backend)
     pipeline = CircuitPipeline(stages=[DummySpecStage(meta=meta), stage])
     trace = pipeline.run_forward_pass(initial_spec="ignored", env=env, **run_kwargs)
-    token = trace.stage_tokens[-1] if trace.stage_tokens else None
-    return stage.introspect(trace.final_batch, env, token=token)
+    return stage.introspect(trace.final_batch, env, token=trace.stage_tokens[-1])
 
 
 class TestMeasurementStageIntrospect:
@@ -1143,9 +1212,6 @@ def test_two_specs_both_get_their_own_allocations(make_sampling_env):
                 (("spec", "b"),): meta_b,
             }
             return StageOutput(batch=batch)
-
-        def reduce(self, results, env, token):
-            return results
 
     env = make_sampling_env(1000)
     pipeline = CircuitPipeline(
@@ -1460,23 +1526,6 @@ class TestMeasurementStageTupleObservable:
         assert trace.stage_tokens[1].effective_strategy == "wires"
         assert "ham_ops" not in trace.env_artifacts
 
-    def test_introspect_recognizes_backend_expval_without_the_token(
-        self, dummy_expval_backend
-    ):
-        """The strategy is resolved inside ``expand`` and reaches ``introspect``
-        only via the token. Without it, the sentinel empty group would be read as a
-        real one and reported as a zero-term, zero-qubit observable."""
-        env = PipelineEnv(backend=dummy_expval_backend)
-        stage = MeasurementStage()
-        pipeline = CircuitPipeline(
-            stages=[DummySpecStage(meta=_tuple_observable_meta()), stage],
-        )
-        trace = pipeline.run_forward_pass(initial_spec="ignored", env=env)
-        info = stage.introspect(trace.final_batch, env, token=None)
-        assert info["n_groups"] == 1
-        assert "n_pauli_terms" not in info
-        assert "largest_group_width" not in info
-
     def test_shot_distribution_with_tuple_works(self, make_sampling_env):
         """Adaptive shot allocation operates on the union L1 norm and is
         well-defined for any tuple length."""
@@ -1660,6 +1709,99 @@ class TestMeasurementStageEstimatorSamples:
             (("spec", "circ"), ("param_set", 1)): pytest.approx(0.0),
         }
 
+    @pytest.mark.parametrize(
+        "binding_first", [True, False], ids=["early-binding", "late-binding"]
+    )
+    def test_each_parameter_set_reduces_from_its_own_budgeted_row(self, binding_first):
+        """The backend reads <Z> as +1 at parameter set 0 and -1 elsewhere, so the
+        identity offset of 2 gives 3 and 1, however the budgets were drawn."""
+        env = PipelineEnv(
+            backend=ParityBackend(shots=100),
+            param_sets=np.array([[0.0], [np.pi]]),
+            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            rng=np.random.default_rng(4),
+        )
+
+        result = CircuitPipeline(stages=_build_binding_stages(binding_first)).run(
+            "ignored", env
+        )
+
+        assert result == {
+            (("spec", "circ"), ("param_set", 0)): pytest.approx([3.0]),
+            (("spec", "circ"), ("param_set", 1)): pytest.approx([1.0]),
+        }
+
+    @pytest.mark.parametrize(
+        "binding_first", [True, False], ids=["early-binding", "late-binding"]
+    )
+    def test_each_parameter_set_variance_comes_from_its_own_samples(
+        self, binding_first
+    ):
+        """Balanced Z outcomes over each set's 2 and 8 samples give the sample
+        variance over the sample count: 2/2 and (8/7)/8."""
+
+        def balanced_counts(trace, env):
+            return {
+                branch_key: dict.fromkeys(
+                    ("0", "1"), (1, 4)[dict(branch_key)[PARAM_SET_AXIS]]
+                )
+                for branch_key in batch_lineage(trace.final_batch, 2).values()
+            }
+
+        env = PipelineEnv(
+            backend=RecordingBackend(shots=100),
+            param_sets=np.array([[0.0], [np.pi]]),
+            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            rng=np.random.default_rng(4),
+            collect_variance=True,
+        )
+
+        CircuitPipeline(stages=_build_binding_stages(binding_first)).run(
+            "ignored", env, execute_fn=balanced_counts
+        )
+
+        assert env.artifacts["cost_variance"] == {
+            (("spec", "circ"), ("param_set", 0)): pytest.approx(1.0),
+            (("spec", "circ"), ("param_set", 1)): pytest.approx(1 / 7),
+        }
+
+    def test_reduce_picks_the_plan_of_the_groups_parameter_set(
+        self, dummy_expval_backend
+    ):
+        plans = tuple(
+            _GroupShotPlan(
+                surviving_indices=[0],
+                shots_by_group={0: 1},
+                scales_by_group={0: scale},
+            )
+            for scale in (0.5, 2.0)
+        )
+        entry = _MeasuredItem(lambda groups: [groups[0][0]], (0.0,), plans)
+        env = PipelineEnv(backend=dummy_expval_backend)
+
+        values = []
+        for index in (0, 1):
+            env.param_set_index = index
+            values.append(MeasurementStage().reduce({0: {0: 1.0}}, env, entry))
+
+        assert values == [[0.5], [2.0]]
+
+    def test_reduce_without_a_parameter_set_refuses_per_set_plans(
+        self, dummy_expval_backend
+    ):
+        entry = _MeasuredItem(lambda groups: [0.0], (0.0,), (None, None))
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "Estimator budgets draw one plan per parameter set, but the group "
+                "being reduced belongs to none."
+            ),
+        ):
+            MeasurementStage().reduce(
+                {0: {0: 1.0}}, PipelineEnv(backend=dummy_expval_backend), entry
+            )
+
     def test_a_plain_run_after_estimator_sampling_measures_afresh(self):
         """The sampled plan is cached too; a plain run on the same pipeline must
         not reuse it and spend the sampled budget instead of the backend's shots."""
@@ -1780,9 +1922,9 @@ class TestMeasurementStageEstimatorSamples:
 
         trace = pipeline.run_forward_pass(initial_spec="ignored", env=env)
         node = get_first_node(trace)
-        allocation = node.param_group_shots
+        allocation = node.group_shots
 
-        assert allocation is not None
+        assert allocation is not None and len(allocation) == 2
         expected_groups = set(allocation[0]) | set(allocation[1])
         assert {
             value
@@ -1866,13 +2008,14 @@ class TestMeasurementStageShadows:
         trace = pipeline.run_forward_pass(initial_spec="ignored", env=env)
         token = trace.stage_tokens[1]
         node = get_first_node(trace)
-        plan = next(iter(token.group_shot_plans_by_spec.values()))
+        (plan,) = _shot_plans(token)
         info = stage.introspect(trace.final_batch, env, token)
 
         assert stage.is_volatile_for(env)
-        assert sum(node.group_shots.values()) + plan.empty_draws == 300
+        (allocation,) = node.group_shots
+        assert sum(allocation.values()) + plan.empty_draws == 300
         assert plan.is_selection_random
-        assert next(iter(token.constant_offsets_by_spec.values())) == (1.5, -0.2)
+        assert next(iter(token.values())).constant_offsets == (1.5, -0.2)
         labels = {label for group in node.measurement_groups for label in group}
         assert "III" not in labels
         assert info["n_pauli_terms"] == len(labels)
@@ -1977,13 +2120,14 @@ class TestMeasurementStageShadows:
             for seed in (0, 1)
         ]
         nodes = [get_first_node(trace) for trace in traces]
-        plan = next(iter(traces[0].stage_tokens[1].group_shot_plans_by_spec.values()))
+        (plan,) = _shot_plans(traces[0].stage_tokens[1])
 
         assert not stage.volatile
         assert not plan.is_selection_random
         assert nodes[0].measurement_groups == nodes[1].measurement_groups
         assert nodes[0].group_shots == nodes[1].group_shots
-        assert sum(nodes[0].group_shots.values()) == 60
+        (allocation,) = nodes[0].group_shots
+        assert sum(allocation.values()) == 60
         # Each term's group factors sum to one: the mean over its covering bases.
         factor_sums: dict[str, float] = {}
         for idx, group in enumerate(nodes[0].measurement_groups):
@@ -2034,11 +2178,11 @@ class TestMeasurementStageShadows:
             meta, grouping_strategy=strategy
         ).run_forward_pass("ignored", env)
         node = get_first_node(trace)
-        plans = trace.stage_tokens[1].group_shot_plans_by_spec
+        plans = _shot_plans(trace.stage_tokens[1])
 
         for param_idx, budget in enumerate((5, 40)):
-            plan = plans[(("spec", "circ"), ("param_set", param_idx))]
-            drawn = node.param_group_shots[param_idx]
+            plan = plans[param_idx]
+            drawn = node.group_shots[param_idx]
             assert sum(drawn.values()) + plan.empty_draws == budget
             assert set(plan.missing_group_results) == (
                 set(range(len(node.measurement_groups))) - set(drawn)
@@ -2057,7 +2201,7 @@ class TestMeasurementStageShadows:
         trace = build_measurement_pipeline(
             meta, grouping_strategy=strategy
         ).run_forward_pass("ignored", env)
-        plans = trace.stage_tokens[1].group_shot_plans_by_spec.values()
+        plans = _shot_plans(trace.stage_tokens[1])
 
         assert any(not plan.term_weights_by_group[0].any() for plan in plans)
         for plan in plans:
@@ -2127,7 +2271,7 @@ class TestMeasurementStageShadows:
         pipeline = build_measurement_pipeline(meta, grouping_strategy="shadows")
 
         trace = pipeline.run_forward_pass("ignored", make_env())
-        plan = next(iter(trace.stage_tokens[1].group_shot_plans_by_spec.values()))
+        (plan,) = _shot_plans(trace.stage_tokens[1])
         result = pipeline.run("ignored", make_env())
 
         assert not plan.term_weights_by_group[0].any()

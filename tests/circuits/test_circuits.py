@@ -118,11 +118,23 @@ class TestMetaCircuit:
         check = mocker.spy(_core, "_assert_hermitian_spo")
         obs = SparsePauliOp.from_list([("IZ", 1.0), ("ZI", -1.0)])
         meta = MetaCircuit(circuit_bodies=(((), plain_dag),), observable=obs)
-        copied = meta.set_measurement_bodies(()).set_qasm_bodies(()).set_group_shots({})
+        copied = (
+            meta.set_measurement_bodies(())
+            .set_qasm_bodies(())
+            .set_group_shots([{0: 10}])
+        )
         assert check.call_count == 1
         assert copied.observable is meta.observable
         copied.set_observable(obs)
         assert check.call_count == 2
+
+    def test_set_group_shots_refuses_an_empty_allocation_list(self, plain_dag):
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
+        with pytest.raises(
+            ValueError,
+            match=exact_match("group_shots needs at least one allocation."),
+        ):
+            meta.set_group_shots([])
 
     def test_set_observable_rechecks_the_observable_it_already_holds(self, plain_dag):
         meta = MetaCircuit(

@@ -19,7 +19,6 @@ from qiskit.quantum_info import SparsePauliOp
 from divi.circuits import MetaCircuit
 from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import CircuitPreprocessor
-from divi.pipeline._result_keys_operations import average_by_param_set
 from divi.pipeline.abc import ContractViolation
 from divi.qprog import StopReason, VariationalQuantumAlgorithm
 from divi.qprog.algorithms import (
@@ -483,7 +482,7 @@ def test_pullback_metric_with_all_zero_coefficients_is_zero(
 def test_pullback_with_constant_slopes_measures_only_the_shifted_points(
     toy_vqe, mocker
 ):
-    evaluate = mocker.spy(toy_vqe, "evaluate")
+    evaluate = mocker.spy(toy_vqe, "evaluate_by_branch")
     theta = np.full(toy_vqe.n_params, 0.4)
 
     PullbackMetricEstimator().bind(toy_vqe)["jac"](theta)
@@ -563,12 +562,8 @@ def test_metric_pipeline_terms_sum_to_energy(toy_vqe):
             meta, observable=tuple(terms), _was_multi_obs=True
         ),
     )
-    result = toy_vqe.evaluate(params, preprocessor, preserve_keys=True)
-    indexed = average_by_param_set(
-        result,
-        lambda value: np.asarray(value, dtype=np.float64).reshape(-1),
-    )
-    reconstructed = float(indexed[0] @ coeffs)
+    indexed = toy_vqe.evaluate(params, preprocessor)
+    reconstructed = float(np.asarray(indexed[0], dtype=np.float64) @ coeffs)
 
     energy = toy_vqe._evaluate_cost_param_sets(params)[0]
     assert reconstructed == pytest.approx(energy, abs=1e-10)

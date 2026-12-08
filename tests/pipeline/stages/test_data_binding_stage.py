@@ -27,6 +27,7 @@ from divi.pipeline.stages import (
 )
 from divi.pipeline.stages._data_binding_stage import DATA_AXIS
 from tests._helpers import exact_match
+from tests.pipeline._helpers import reduce_by_group
 
 
 def _make_circuit():
@@ -187,7 +188,9 @@ def test_supervised_pairs_label_by_axis_index_not_arrival_order(composed):
         ((DATA_AXIS, 0), ("param_set", 0)): [0.0],
         ((DATA_AXIS, 1), ("param_set", 0)): [1.0],
     }
-    reduced = stage.reduce(results, env=_env(labels=[0.0, 10.0, 20.0]), token=None)
+    reduced = reduce_by_group(
+        stage, results, env=_env(labels=[0.0, 10.0, 20.0]), token=None
+    )
     # By axis index: preds=[0,1,2]; labels=[0,10,20];
     # errors=[0, 81, 324]; sum=405. Pairing by arrival order would give 465.
     assert reduced[(("param_set", 0),)] == [pytest.approx(405.0)]
@@ -250,7 +253,7 @@ def test_reduce_applies_reduction_to_each_observable(composed, reduction, expect
         ((DATA_AXIS, 1), ("param_set", 0)): [2.0],
         ((DATA_AXIS, 2), ("param_set", 0)): [3.0],
     }
-    reduced = stage.reduce(results, env=_env(), token=None)
+    reduced = reduce_by_group(stage, results, env=_env(), token=None)
     assert list(reduced.keys()) == [(("param_set", 0),)]
     assert reduced[(("param_set", 0),)] == [expected]
 
@@ -265,7 +268,7 @@ def test_reduce_handles_multiple_observables(composed):
         ((DATA_AXIS, 1), ("param_set", 0)): [2.0, 20.0],
         ((DATA_AXIS, 2), ("param_set", 0)): [3.0, 30.0],
     }
-    reduced = stage.reduce(results, env=_env(), token=None)
+    reduced = reduce_by_group(stage, results, env=_env(), token=None)
     # mean of [1, 2, 3] = 2.0; mean of [10, 20, 30] = 20.0.
     assert reduced[(("param_set", 0),)] == [pytest.approx(2.0), pytest.approx(20.0)]
 
@@ -287,7 +290,9 @@ def test_reduce_applies_supervised_sample_loss_before_reduction(composed):
         ((DATA_AXIS, 1), ("param_set", 0)): [2.0],
         ((DATA_AXIS, 2), ("param_set", 0)): [3.0],
     }
-    reduced = stage.reduce(results, env=_env(labels=[1.0, 0.0, 0.0]), token=None)
+    reduced = reduce_by_group(
+        stage, results, env=_env(labels=[1.0, 0.0, 0.0]), token=None
+    )
     # errors = [(1-1)^2, (2-0)^2, (3-0)^2] = [0, 4, 9]; mean = 13/3.
     assert reduced[(("param_set", 0),)] == [pytest.approx(13.0 / 3.0)]
 
@@ -305,7 +310,9 @@ def test_supervised_scalar_input_branch(composed):
         ((DATA_AXIS, 1), ("param_set", 0)): 2.0,
         ((DATA_AXIS, 2), ("param_set", 0)): 3.0,
     }
-    reduced = stage.reduce(results, env=_env(labels=[1.0, 0.0, 0.0]), token=None)
+    reduced = reduce_by_group(
+        stage, results, env=_env(labels=[1.0, 0.0, 0.0]), token=None
+    )
     # sum of [0, 4, 9] = 13.
     assert reduced[(("param_set", 0),)] == pytest.approx(13.0)
 
@@ -329,7 +336,7 @@ def test_supervised_rejects_multiple_observables(composed):
             "has one prediction; got 2 observables."
         ),
     ):
-        stage.reduce(results, env=_env(labels=[1.0, 0.0]), token=None)
+        reduce_by_group(stage, results, env=_env(labels=[1.0, 0.0]), token=None)
 
 
 def test_reduce_rejects_label_count_mismatch(composed):
@@ -348,7 +355,7 @@ def test_reduce_rejects_label_count_mismatch(composed):
     with pytest.raises(
         ValueError, match=exact_match("got 3 per-sample predictions but 2 labels.")
     ):
-        stage.reduce(results, env=_env(labels=[1.0, 0.0]), token=None)
+        reduce_by_group(stage, results, env=_env(labels=[1.0, 0.0]), token=None)
 
 
 def test_fit_bias_shifts_each_param_set_by_its_own_optimal_bias(composed):
@@ -371,7 +378,9 @@ def test_fit_bias_shifts_each_param_set_by_its_own_optimal_bias(composed):
         ((DATA_AXIS, 1), ("param_set", 1)): [3.0],
         ((DATA_AXIS, 2), ("param_set", 1)): [4.0],
     }
-    reduced = stage.reduce(results, env=_env(labels=[1.0, 0.0, 0.0]), token=None)
+    reduced = reduce_by_group(
+        stage, results, env=_env(labels=[1.0, 0.0, 0.0]), token=None
+    )
     # residuals preds - labels = [0, 2, 3] (set 0) and [1, 3, 4] (set 1); both
     # have variance 14/9, which is the MSE at the fitted bias.
     assert reduced[(("param_set", 0),)] == [pytest.approx(14.0 / 9.0)]
@@ -419,7 +428,7 @@ def test_reduce_rejects_fit_bias_without_labels(composed):
     with pytest.raises(
         ValueError, match=exact_match("fit_bias requires env.labels to be set.")
     ):
-        stage.reduce(results, env=_env(), token=None)
+        reduce_by_group(stage, results, env=_env(), token=None)
 
 
 def test_reduce_rejects_labels_without_sample_loss(composed):
@@ -434,7 +443,7 @@ def test_reduce_rejects_labels_without_sample_loss(composed):
         ValueError,
         match=exact_match("env.labels were provided but the stage has no sample_loss."),
     ):
-        stage.reduce(results, env=_env(labels=[1.0, 0.0]), token=None)
+        reduce_by_group(stage, results, env=_env(labels=[1.0, 0.0]), token=None)
 
 
 @pytest.mark.parametrize(
@@ -659,15 +668,6 @@ def test_validate_picks_template_path_when_only_pb_downstream(composed):
     qc, data_params, weight_params = composed
     stage = DataBindingStage(data_params=data_params, loss_reduction=_mean)
     stage.validate(before=(), after=(ParameterBindingStage(),))
-    assert _reported_path(stage) == "template"
-
-
-def test_validate_treats_no_mitigation_qem_as_transparent(composed):
-    """``QEMStage(_NoMitigation())`` is structurally a pass-through, so
-    DataBindingStage stays on the template path."""
-    qc, data_params, weight_params = composed
-    stage = DataBindingStage(data_params=data_params, loss_reduction=_mean)
-    stage.validate(before=(), after=(QEMStage(), ParameterBindingStage()))
     assert _reported_path(stage) == "template"
 
 

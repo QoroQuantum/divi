@@ -21,7 +21,7 @@ from qiskit.quantum_info import SparsePauliOp
 
 from divi.backends import MaestroConfig
 from divi.circuits import MetaCircuit, quepp
-from divi.circuits.qem import OBSERVABLE_OVERRIDE, _NoMitigation
+from divi.circuits.qem import OBSERVABLE_OVERRIDE
 from divi.circuits.quepp import (
     QuEPP,
     SymbolicAngleWarning,
@@ -1028,8 +1028,8 @@ class TestQuEPPProtocol:
         obs = SparsePauliOp.from_list([("Z", 1.0), ("I", 2.5)])
         p = QuEPP(truncation_order=1, sampling="exhaustive", n_twirls=0)
         _, ctx = p.expand(circuit_to_dag(_rx_qc(0.5)), obs)
-        result = p.reduce([0.3, *[0.0] * ctx["n_paths"]], ctx)
-        assert ctx["per_obs"][0].eta_rejection == "below_floor"
+        with pytest.warns(UserWarning, match="signal destroyed"):
+            result = p.reduce([0.3, *[0.0] * ctx["n_paths"]], ctx)
         assert result == pytest.approx([2.8])
 
     @pytest.mark.usefixtures("suppress_quepp_warnings")
@@ -1090,14 +1090,6 @@ def _reduce_entry(classical_values, weights) -> _ObservableCPT:
     )
 
 
-def _flagged_entry(*, eta_rejection=None, eta_amplifying=None) -> _ObservableCPT:
-    """A pathless entry carrying only the η diagnostics ``post_reduce`` reads."""
-    entry = _reduce_entry(np.array([]), np.array([]))
-    entry.eta_rejection = eta_rejection
-    entry.eta_amplifying = eta_amplifying
-    return entry
-
-
 def _reduce_ctx(per_obs, *, n_paths, n_rotations=1) -> dict:
     """A minimal QuEPP reduce context wrapping *per_obs*."""
     return {
@@ -1111,57 +1103,47 @@ def _reduce_ctx(per_obs, *, n_paths, n_rotations=1) -> dict:
 
 def test_low_eta_triggers_fallback():
     """When noisy/classical ratio falls below min_eta, reduce returns
-    the raw target and records the rejection so post_reduce can warn.
+    the raw target and warns.
     """
     # Non-zero classical values (so "valid" mask has entries) but the
     # ensemble_noisy values are ~0 ⇒ η ≈ 0 < min_eta (0.1) ⇒ fallback.
     per_obs = [_reduce_entry(np.array([1.0, 0.5]), np.array([0.5, 0.5]))]
     ctx = _reduce_ctx(per_obs, n_paths=2)
     p = QuEPP(n_twirls=0)
-    result = p.reduce([0.3, 0.0, 0.0], ctx)
+    with pytest.warns(UserWarning, match="signal destroyed"):
+        result = p.reduce([0.3, 0.0, 0.0], ctx)
     assert result == pytest.approx([0.3])
-    assert per_obs[0].eta_rejection == "below_floor"
 
 
-def test_negative_eta_is_distinguished_from_a_small_one():
-    """A sign-inverted noisy ensemble is a different failure than a decayed one.
-
-    Rescaling cannot repair an inverted sign, so it must not be reported as
-    merely-weak signal.
-    """
+def test_negative_eta_returns_the_raw_target():
+    """A sign-inverted noisy ensemble is a different failure than a decayed one."""
     per_obs = [_reduce_entry(np.array([1.0, 0.5]), np.array([0.5, 0.5]))]
     ctx = _reduce_ctx(per_obs, n_paths=2)
-    result = QuEPP(n_twirls=0).reduce([0.3, -0.9, -0.45], ctx)
+    with pytest.warns(UserWarning, match="negative η"):
+        result = QuEPP(n_twirls=0).reduce([0.3, -0.9, -0.45], ctx)
     assert result == pytest.approx([0.3])
-    assert per_obs[0].eta_rejection == "negative"
 
 
-def test_no_classical_signal_is_distinguished_from_a_small_eta():
+def test_no_classical_signal_returns_the_raw_target():
     """All-negligible classical values leave η undefined, not merely small."""
     per_obs = [_reduce_entry(np.array([0.0, 0.0]), np.array([0.5, 0.5]))]
     ctx = _reduce_ctx(per_obs, n_paths=2)
-    result = QuEPP(n_twirls=0).reduce([0.3, 0.2, 0.2], ctx)
+    with pytest.warns(UserWarning, match="no Pauli path"):
+        result = QuEPP(n_twirls=0).reduce([0.3, 0.2, 0.2], ctx)
     assert result == pytest.approx([0.3])
-    assert per_obs[0].eta_rejection == "no_signal"
-
-
-def test_small_but_accepted_eta_records_amplification():
-    """η above the floor still amplifies (T - N); that has to be visible."""
-    # eta = median(0.15/1.0, 0.075/0.5) = 0.15 -> 1/eta = 6.7 > 5.
-    per_obs = [_reduce_entry(np.array([1.0, 0.5]), np.array([0.5, 0.5]))]
-    ctx = _reduce_ctx(per_obs, n_paths=2)
-    QuEPP(n_twirls=0).reduce([0.3, 0.15, 0.075], ctx)
-    assert per_obs[0].eta_amplifying == pytest.approx(1 / 0.15, rel=1e-9)
 
 
 @pytest.mark.parametrize(
     "ensemble_noisy", [[0.3, 0.15], [0.2, 0.1]], ids=["eta_0.3", "eta_0.2_at_limit"]
 )
-def test_eta_within_the_amplification_limit_is_not_flagged(ensemble_noisy):
+def test_eta_within_the_amplification_limit_does_not_warn(ensemble_noisy):
     """``1/η`` of at most 5 is reported as no amplification."""
     per_obs = [_reduce_entry([1.0, 0.5], [0.5, 0.5])]
-    QuEPP(n_twirls=0).reduce([0.3, *ensemble_noisy], _reduce_ctx(per_obs, n_paths=2))
-    assert per_obs[0].eta_amplifying is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        QuEPP(n_twirls=0).reduce(
+            [0.3, *ensemble_noisy], _reduce_ctx(per_obs, n_paths=2)
+        )
 
 
 def test_reduce_rescales_the_noisy_residual_by_eta():
@@ -1642,7 +1624,7 @@ class TestQuEPPRoundTrip:
 
 
 class TestQuEPPSignalDestructionExtended:
-    """Additional signal-destruction detection and post_reduce tests."""
+    """Spec: reduce warns, once per call, about an unusable or amplifying η."""
 
     @staticmethod
     def _make_context(classical_values, weights=None):
@@ -1650,25 +1632,19 @@ class TestQuEPPSignalDestructionExtended:
         w = np.array(weights) if weights is not None else np.ones(len(cv)) / len(cv)
         return _reduce_ctx([_reduce_entry(cv, w)], n_paths=len(cv), n_rotations=len(cv))
 
-    def test_eta_not_rejected_when_valid(self):
-        """reduce() does NOT flag when eta is above threshold."""
+    def test_no_warning_when_eta_is_valid(self):
         ctx = self._make_context([0.5, 0.3])
         # Ensemble noisy close to classical → eta ≈ 1.0
-        quantum_results = [0.5, 0.48, 0.29]
-        QuEPP(truncation_order=1, n_twirls=0).reduce(quantum_results, ctx)
-        assert ctx["per_obs"][0].eta_rejection is None
-
-    def test_post_reduce_warns_on_noise_amplification(self):
-        """A small-but-accepted η amplifies (T - N); post_reduce reports it."""
-        protocol = QuEPP(truncation_order=1, n_twirls=0)
-        with pytest.warns(UserWarning, match=r"amplify the noisy residual"):
-            protocol.post_reduce([{"per_obs": [_flagged_entry(eta_amplifying=8.0)]}])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            QuEPP(truncation_order=1, n_twirls=0).reduce([0.5, 0.48, 0.29], ctx)
 
     @pytest.mark.parametrize(
-        "rejection, message",
+        "classical_values, quantum_results, message",
         [
             (
-                "no_signal",
+                [0.0, 0.0],
+                [0.3, 0.2, 0.2],
                 "QuEPP: an observable had no Pauli path with a non-negligible "
                 "classical expectation value, so η is undefined and the raw noisy "
                 "value was returned unmitigated. Check that the observable's "
@@ -1678,13 +1654,15 @@ class TestQuEPPSignalDestructionExtended:
                 "surfacing at reduction time.",
             ),
             (
-                "below_floor",
+                [1.0, 0.5],
+                [0.3, 0.0, 0.0],
                 "QuEPP: signal destroyed — η fell below the safety threshold and "
                 "mitigation fell back to the raw noisy value. Consider increasing "
                 "shots or reducing noise.",
             ),
             (
-                "negative",
+                [1.0, 0.5],
+                [0.3, -0.9, -0.45],
                 "QuEPP: an observable produced a negative η — the noisy Clifford "
                 "ensemble came back with the opposite sign to the exact one, which "
                 "rescaling cannot repair, so the raw noisy value was returned. "
@@ -1692,32 +1670,34 @@ class TestQuEPPSignalDestructionExtended:
                 "statistical. If it persists, the noise is past this protocol's "
                 "usable range — use ZNE instead.",
             ),
+            (
+                [1.0, 0.5],
+                [0.3, 0.15, 0.075],
+                "QuEPP: η was small enough to amplify the noisy residual (T - N) "
+                "by more than 5x. That residual is where the shot noise lives, so "
+                "the mitigated value is correspondingly noisier than the "
+                "unmitigated one. Increase shots, or reduce noise so η moves "
+                "closer to 1.",
+            ),
         ],
-        ids=["no_signal", "below_floor", "negative"],
+        ids=["no_signal", "below_floor", "negative", "amplifying"],
     )
-    def test_post_reduce_rejection_warning_text(self, rejection, message):
+    def test_reduce_warning_text(self, classical_values, quantum_results, message):
+        ctx = _reduce_ctx([_reduce_entry(classical_values, [0.5, 0.5])], n_paths=2)
+
         with pytest.warns(UserWarning) as record:
-            QuEPP(n_twirls=0).post_reduce(
-                [
-                    {"per_obs": [_flagged_entry(eta_rejection=rejection)]},
-                    {"per_obs": [_flagged_entry()]},
-                ]
-            )
+            QuEPP(n_twirls=0).reduce(quantum_results, ctx)
+
         assert [str(w.message) for w in record] == [message]
 
-    def test_post_reduce_silent_when_no_destruction(self):
-        """post_reduce() does not warn when all groups are healthy."""
-        protocol = QuEPP(truncation_order=1, n_twirls=0)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            protocol.post_reduce([{"per_obs": [_flagged_entry()]}] * 2)
+    def test_a_rejection_shared_by_several_observables_warns_once(self):
+        entries = [_reduce_entry([1.0, 0.5], [0.5, 0.5]) for _ in range(2)]
+        ctx = _reduce_ctx(entries, n_paths=2)
 
-    def test_post_reduce_default_noop_on_base_class(self):
-        """QEMProtocol.post_reduce() is a no-op that does not raise."""
-        ctx = {"per_obs": [_flagged_entry(eta_rejection="below_floor")]}
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            _NoMitigation().post_reduce([ctx])
+        with pytest.warns(UserWarning, match="signal destroyed") as record:
+            QuEPP(n_twirls=0).reduce([0.3, 0.0, 0.0], ctx)
+
+        assert len(record) == 1
 
 
 class TestComputeEta:
@@ -2242,6 +2222,7 @@ class TestQuEPPMultiObservable:
         indices = [entry.dag_indices for entry in ctx_multi["per_obs"]]
         assert indices == [indices[0]] * n_copies
 
+    @pytest.mark.usefixtures("suppress_quepp_warnings")
     def test_reduce_returns_list_for_multi_obs_context(self, qc_two_rotations):
         obs1 = SparsePauliOp.from_list([("IZ", 1.0)])
         obs2 = SparsePauliOp.from_list([("ZZ", 1.0)])
@@ -2255,6 +2236,7 @@ class TestQuEPPMultiObservable:
         assert len(out) == 2
         assert all(isinstance(v, float) for v in out)
 
+    @pytest.mark.usefixtures("suppress_quepp_warnings")
     def test_reduce_per_observable_matches_independent_runs(self, qc_two_rotations):
         obs1 = SparsePauliOp.from_list([("IZ", 1.0)])
         obs2 = SparsePauliOp.from_list([("ZZ", 1.0)])

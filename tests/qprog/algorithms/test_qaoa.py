@@ -476,19 +476,16 @@ class TestQAOAQDriftMultiSample:
             backend=default_test_simulator,
             optimizer=ScipyOptimizer(method=ScipyMethod.NELDER_MEAD),
         )
-        spy = mocker.spy(_trotter_spec_stage, "reduce_mean")
+        spy = mocker.spy(_trotter_spec_stage, "average_values")
 
         qaoa.run()
 
         assert any(
             isinstance(value, dict)
             for call in spy.call_args_list
-            for values in call.args[0].values()
-            for value in values
+            for value in call.args[0]
         )
-        for call in spy.call_args_list:
-            grouped = call.args[0]
-            assert all(len(values) == n_hamiltonians for values in grouped.values())
+        assert all(len(call.args[0]) == n_hamiltonians for call in spy.call_args_list)
 
         probs = next(iter(qaoa.best_probs.values()))
         assert np.isclose(sum(probs.values()), 1.0)

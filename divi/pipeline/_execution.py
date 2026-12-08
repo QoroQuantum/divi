@@ -33,12 +33,11 @@ from divi.exceptions import (
 )
 from divi.reporting._events import build_polling_event
 
-from ._compilation import _batch_has_free_parameters, _build_preamble, _compile_batch
-from ._result_keys_operations import (
-    OBS_GROUP_AXIS,
-    PARAM_SET_AXIS,
+from ._compilation import (
+    _batch_has_free_parameters,
+    _build_preamble,
     _collapse_to_parent_results,
-    extract_param_set_idx,
+    _compile_batch,
 )
 from .abc import (
     ChildResults,
@@ -47,6 +46,7 @@ from .abc import (
     PipelineEnv,
     PipelineTrace,
     ResultFormat,
+    _read_param_set_index,
 )
 from .stages import ParameterBindingStage
 
@@ -92,59 +92,24 @@ def _wait_for_async_result(
     return backend.get_job_results(execution_result)
 
 
-def _resolve_branch_shot_count(
-    branch_key: tuple,
-    spec_keys: Sequence[tuple],
-    per_group_shots: Mapping[tuple, dict[int, int]],
-    per_param_group_shots: Mapping[tuple, dict[int, dict[int, int]]],
-) -> int | None:
-    """Resolve one compiled branch to its measurement-stage shot allocation."""
-    branch_axes = set(branch_key)
-    spec_match = next(
-        (spec_key for spec_key in spec_keys if set(spec_key) <= branch_axes), None
-    )
-    if spec_match is None:
-        return None
-
-    obs_group = next(value for axis, value in branch_key if axis == OBS_GROUP_AXIS)
-    if spec_match not in per_param_group_shots:
-        return per_group_shots[spec_match].get(obs_group)
-
-    param_set = next(value for axis, value in branch_key if axis == PARAM_SET_AXIS)
-    return per_param_group_shots[spec_match].get(param_set, {}).get(obs_group)
-
-
 def _build_shot_groups(
-    circuits: Mapping[str, str],
-    lineage_by_label: Mapping[str, tuple],
-    per_group_shots: Mapping[tuple, dict[int, int]] | None = None,
-    per_param_group_shots: Mapping[tuple, dict[int, dict[int, int]]] | None = None,
+    circuits: Mapping[str, str], shots_by_label: Mapping[str, int]
 ) -> list[list[int]] | None:
-    """Translate measurement allocations into backend ``shot_groups``.
+    """Translate per-circuit shot allocations into backend ``shot_groups``.
 
     The backend interface accepts ``shot_groups`` as a list of
     ``[start, end, shots]`` triples covering the iteration order of
     ``circuits``. Consecutive circuits with identical shot counts are
-    collapsed into a single range. Returns ``None`` if no per-group
-    allocation applies (every circuit's spec is unmapped).
-    """
-    per_group_shots = per_group_shots or {}
-    per_param_group_shots = per_param_group_shots or {}
-    spec_keys = list(dict.fromkeys((*per_param_group_shots, *per_group_shots)))
-    per_circuit_shots = [
-        _resolve_branch_shot_count(
-            lineage_by_label[label],
-            spec_keys,
-            per_group_shots,
-            per_param_group_shots,
-        )
-        for label in circuits
-    ]
+    collapsed into a single range. Returns ``None`` if no circuit has an
+    allocation.
 
+    Raises:
+        ValueError: If only some circuits have an allocation.
+    """
+    per_circuit_shots = [shots_by_label.get(label) for label in circuits]
     if all(s is None for s in per_circuit_shots):
         return None
 
-    # Collapse consecutive identical shot counts into [start, end, shots] ranges.
     shot_groups: list[list[int]] = []
     for shots, run in groupby(enumerate(per_circuit_shots), key=itemgetter(1)):
         positions = [i for i, _ in run]
@@ -163,18 +128,21 @@ def _measurement_artifacts(batch: MetaCircuitBatch) -> dict[str, Any]:
 
     The measurement stage records these on each :class:`MetaCircuit`; this
     gathers them back into the artifact shape used for backend submission and
-    dry-run reporting.
+    dry-run reporting: ``per_group_shots`` for nodes sharing one allocation,
+    ``per_param_group_shots`` for nodes with one per parameter set.
     """
     artifacts: dict[str, Any] = {}
     per_group_shots = {
-        key: meta.group_shots for key, meta in batch.items() if meta.group_shots
+        key: meta.group_shots[0]
+        for key, meta in batch.items()
+        if meta.group_shots and len(meta.group_shots) == 1
     }
     if per_group_shots:
         artifacts["per_group_shots"] = per_group_shots
     per_param_group_shots = {
-        key: meta.param_group_shots
+        key: dict(enumerate(meta.group_shots))
         for key, meta in batch.items()
-        if meta.param_group_shots
+        if meta.group_shots and len(meta.group_shots) > 1
     }
     if per_param_group_shots:
         artifacts["per_param_group_shots"] = per_param_group_shots
@@ -267,7 +235,7 @@ def _execute_vjp(
         raise VJPUnavailableError(
             "Vector-Jacobian products need the backend to compute expectation values."
         )
-    if artifacts.get("per_group_shots") or artifacts.get("per_param_group_shots"):
+    if any(node.group_shots for node in measured.values()):
         raise VJPUnavailableError(
             "Vector-Jacobian products cannot follow per-group shot allocations."
         )
@@ -280,7 +248,7 @@ def _execute_vjp(
         binding._run_qasm_payloads(measured), env, artifacts
     )
     param_set_of = {
-        label: extract_param_set_idx(branch)
+        label: _read_param_set_index(branch)
         for label, branch in lineage_by_label.items()
     }
     if sorted(param_set_of.values()) != list(range(len(cotangents))):
@@ -395,7 +363,7 @@ def _lower_batch(
     Raises:
         ExecutionCancelledError: If the run was cancelled before dispatch.
     """
-    payloads, lineage_by_label = _compile_batch(batch, env.param_sets)
+    payloads, lineage_by_label, shots_by_label = _compile_batch(batch, env.param_sets)
     env.artifacts["circuit_count"] = sum(
         len(payload.parameter_sets) for payload in payloads
     )
@@ -405,10 +373,8 @@ def _lower_batch(
     if ham_ops is not None:
         submit_kwargs["ham_ops"] = ham_ops
 
-    per_group_shots = artifacts.get("per_group_shots")
-    per_param_group_shots = artifacts.get("per_param_group_shots")
     shot_groups = None
-    if per_group_shots or per_param_group_shots:
+    if shots_by_label:
         if not is_bound(payloads):
             raise ValueError(
                 "Per-group shot allocation needs bound circuits, but the batch "
@@ -417,10 +383,7 @@ def _lower_batch(
                 "circuit is bound before its group's shots are applied."
             )
         shot_groups = _build_shot_groups(
-            flatten_bound_payloads(payloads),
-            lineage_by_label,
-            per_group_shots,
-            per_param_group_shots,
+            flatten_bound_payloads(payloads), shots_by_label
         )
         if shot_groups is not None:
             submit_kwargs["shot_groups"] = shot_groups

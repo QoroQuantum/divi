@@ -29,10 +29,6 @@ from qiskit.quantum_info import PauliList, SparsePauliOp
 
 from divi.circuits import MetaCircuit, build_overlap_meta
 from divi.pipeline import CircuitPreprocessor, ResultFormat
-from divi.pipeline._result_keys_operations import (
-    average_by_param_set,
-    group_by_branch_and_param_set,
-)
 from divi.pipeline.abc import ContractViolation
 from divi.qprog.mixins import DataBindingMixin
 
@@ -65,16 +61,16 @@ def _run_metric_by_branch(
     param_sets: npt.NDArray[np.float64],
 ) -> dict[tuple, dict[int, npt.NDArray[np.float64]]]:
     """Run a metric preprocessor and keep selected source branches separate."""
-    result = program.evaluate(
-        np.atleast_2d(param_sets),
-        preprocessor,
-        preserve_keys=True,
-        axes_to_preserve=_METRIC_BRANCH_AXES,
+    by_branch = program.evaluate_by_branch(
+        np.atleast_2d(param_sets), preprocessor, _METRIC_BRANCH_AXES
     )
-    return group_by_branch_and_param_set(
-        result,
-        lambda value: np.asarray(value, dtype=np.float64).reshape(-1),
-    )
+    return {
+        branch: {
+            idx: np.asarray(value, dtype=np.float64).reshape(-1)
+            for idx, value in per_set.items()
+        }
+        for branch, per_set in by_branch.items()
+    }
 
 
 #: Cap on distinct ansatz structures held by one :func:`_memoize_by_ansatz` cache.
@@ -148,15 +144,16 @@ def _run_overlap(
     param_sets: npt.NDArray[np.float64],
     zeros: str,
 ) -> dict[int, float]:
-    """Run an overlap preprocessor and return averaged all-zero probabilities."""
-    result = program.evaluate(
-        np.atleast_2d(param_sets), preprocessor, preserve_keys=True
-    )
-    averaged = average_by_param_set(
-        result,
-        lambda value: np.asarray([_zeros_probability(value, zeros)], dtype=np.float64),
-    )
-    return {idx: float(value[0]) for idx, value in averaged.items()}
+    """Run an overlap preprocessor and return each parameter set's all-zero
+    probability.
+
+    Raises:
+        RuntimeError: If the pipeline returns no results.
+    """
+    values = program.evaluate(np.atleast_2d(param_sets), preprocessor)
+    if not values:
+        raise RuntimeError("Pipeline returned no results.")
+    return {idx: _zeros_probability(value, zeros) for idx, value in values.items()}
 
 
 def _zeros_probability(
@@ -608,7 +605,7 @@ class StochasticFidelityMetricEstimator(MetricEstimator):
             """Fidelities ``F(theta, theta + p)`` for each ``p`` in ``perturbations``.
 
             The overlap circuit is produced from each member of the post-spec
-            ansatz cohort, and overlaps are averaged across preserved cohort axes.
+            ansatz cohort, and the pipeline averages the overlaps over the cohort.
             """
             theta = np.asarray(theta, dtype=np.float64).reshape(-1)
             rows = np.vstack(

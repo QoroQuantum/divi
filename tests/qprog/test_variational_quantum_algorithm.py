@@ -21,7 +21,12 @@ from divi.backends import MaestroConfig
 from divi.circuits import MetaCircuit
 from divi.exceptions import ExecutionCancelledError
 from divi.hamiltonians.trotterization import QDrift
-from divi.pipeline import CircuitPreprocessor, ContractViolation, CostEstimate
+from divi.pipeline import (
+    CircuitPreprocessor,
+    ContractViolation,
+    CostEstimate,
+    PipelineResult,
+)
 from divi.qprog import EarlyStopping, ParameterSpace, StopReason
 from divi.qprog._program_checkpoint import VQACheckpoint, VQAIterationCheckpoint
 from divi.qprog.algorithms import (
@@ -265,10 +270,12 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         execute = mocker.patch.object(
             program,
             "_execute",
-            return_value={
-                (("param_set", 1),): [2.0],
-                (("param_set", 0),): [1.0],
-            },
+            return_value=PipelineResult(
+                {
+                    (("param_set", 1),): [2.0],
+                    (("param_set", 0),): [1.0],
+                }
+            ),
         )
 
         param_sets = np.array([[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]])
@@ -307,7 +314,9 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         program = self._create_sample_program(mocker)
         mocker.patch.object(program, "_initial_spec", return_value="hook_spec")
         execute = mocker.patch.object(
-            program, "_execute", return_value={(("param_set", 0),): [1.0]}
+            program,
+            "_execute",
+            return_value=PipelineResult({(("param_set", 0),): [1.0]}),
         )
 
         params = np.array([[0.1, 0.2, 0.3, 0.4]])
@@ -319,7 +328,9 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
     def test_evaluate_shots_override_threads_to_execute(self, mocker):
         program = self._create_sample_program(mocker)
         execute = mocker.patch.object(
-            program, "_execute", return_value={(("param_set", 0),): [1.0]}
+            program,
+            "_execute",
+            return_value=PipelineResult({(("param_set", 0),): [1.0]}),
         )
 
         program.evaluate(np.zeros((1, 4)), program.cost_preprocessor(), shots=512)
@@ -332,7 +343,9 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
     ):
         program = self._create_sample_program(mocker)
         execute = mocker.patch.object(
-            program, "_execute", return_value={(("param_set", 0),): [1.0]}
+            program,
+            "_execute",
+            return_value=PipelineResult({(("param_set", 0),): [1.0]}),
         )
 
         program.evaluate(
@@ -350,10 +363,12 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         execute = mocker.patch.object(
             program,
             "_execute",
-            return_value={
-                (("param_set", 0),): [1.0],
-                (("param_set", 1),): [1.0],
-            },
+            return_value=PipelineResult(
+                {
+                    (("param_set", 0),): [1.0],
+                    (("param_set", 1),): [1.0],
+                }
+            ),
         )
 
         program.evaluate(
@@ -369,7 +384,7 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         mocker.patch.object(
             program,
             "_execute",
-            return_value={(("param_set", 0),): [1.25]},
+            return_value=PipelineResult({(("param_set", 0),): [1.25]}),
         )
         program._last_cost_variance = {(("param_set", 0),): 0.125}
 
@@ -470,7 +485,9 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
     def test_evaluate_return_variance_returns_values_and_variances(self, mocker):
         program = self._create_sample_program(mocker)
         mocker.patch.object(
-            program, "_execute", return_value={(("param_set", 0),): [0.5]}
+            program,
+            "_execute",
+            return_value=PipelineResult({(("param_set", 0),): [0.5]}),
         )
         program._last_cost_variance = {(("param_set", 0),): 0.01}
 
@@ -483,30 +500,56 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         assert values == {0: [0.5]}
         assert variances == {0: 0.01}
 
-    def test_evaluate_preserve_keys_returns_raw_pipeline_result(self, mocker):
+    def test_evaluate_by_branch_keeps_the_named_axes_apart(self, mocker):
         program = self._create_sample_program(mocker)
-        raw = {
-            (("ham", 0), ("param_set", 0)): [0.5],
-            (("ham", 1), ("param_set", 0)): [0.7],
-        }
-        mocker.patch.object(program, "_execute", return_value=raw)
-
-        out = program.evaluate(
-            np.zeros((1, 4)), program.cost_preprocessor(), preserve_keys=True
+        execute = mocker.patch.object(
+            program,
+            "_execute",
+            return_value=PipelineResult(
+                {
+                    (("ham", 0), ("param_set", 1)): [0.9],
+                    (("ham", 0), ("param_set", 0)): [0.5],
+                    (("ham", 1), ("param_set", 0)): [0.7],
+                }
+            ),
         )
 
-        assert out is raw
+        out = program.evaluate_by_branch(
+            np.zeros((2, 4)), program.cost_preprocessor(), ("ham",)
+        )
 
-    def test_evaluate_preserve_keys_rejects_variance(self, mocker):
+        assert execute.call_args.kwargs["axes_to_preserve"] == ("ham",)
+        assert out == {
+            (("ham", 0),): {0: [0.5], 1: [0.9]},
+            (("ham", 1),): {0: [0.7]},
+        }
+
+    def test_evaluate_by_branch_refuses_an_empty_pipeline_result(self, mocker):
         program = self._create_sample_program(mocker)
+        mocker.patch.object(program, "_execute", return_value=PipelineResult({}))
 
-        with pytest.raises(ValueError, match="preserve_keys"):
-            program.evaluate(
-                np.zeros((1, 4)),
-                program.cost_preprocessor(),
-                preserve_keys=True,
-                return_variance=True,
+        with pytest.raises(
+            RuntimeError, match=exact_match("Pipeline returned no results.")
+        ):
+            program.evaluate_by_branch(
+                np.zeros((1, 4)), program.cost_preprocessor(), ("ham",)
             )
+
+    def test_evaluate_refuses_results_that_share_a_parameter_set(self, mocker):
+        program = self._create_sample_program(mocker)
+        mocker.patch.object(
+            program,
+            "_execute",
+            return_value=PipelineResult(
+                {
+                    (("ham", 0), ("param_set", 0)): [0.5],
+                    (("ham", 1), ("param_set", 0)): [0.7],
+                }
+            ),
+        )
+
+        with pytest.raises(ContractViolation, match="parameter set 0"):
+            program.evaluate(np.zeros((1, 4)), program.cost_preprocessor())
 
     def test_build_preprocessor_pipeline_memoizes_per_cache_key(self, mocker):
         """A keyed preprocessor returns the cached pipeline (keyed by its

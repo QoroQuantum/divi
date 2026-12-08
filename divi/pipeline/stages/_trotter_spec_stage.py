@@ -11,14 +11,14 @@ import numpy as np
 from divi.circuits import MetaCircuit
 from divi.hamiltonians._term_ops import _split_identity_terms
 from divi.hamiltonians.trotterization import QDrift, TrotterizationStrategy, TrotterSpec
-from divi.pipeline._result_keys_operations import group_by_base_key, reduce_mean
 from divi.pipeline.abc import (
-    ChildResults,
+    GroupResults,
     MetaCircuitBatch,
     PipelineEnv,
     SpecStage,
     StageOutput,
     StageToken,
+    average_values,
 )
 
 
@@ -166,8 +166,6 @@ class TrotterSpecStage(SpecStage[TrotterSpec]):
     def introspect(
         self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken
     ) -> dict[str, Any]:
-        if not isinstance(token, dict):
-            return {}
         info = dict(token)
         # ExactTrotterization is deterministic — its n_samples is structurally
         # always 1 and adds no information for the user. For stochastic
@@ -177,8 +175,10 @@ class TrotterSpecStage(SpecStage[TrotterSpec]):
         return info
 
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        if self.axis_name in env.axes_to_preserve:
-            return results
-        return reduce_mean(group_by_base_key(results, self.axis_name, indexed=False))
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: StageToken,
+    ) -> Any:
+        """The mean over the sampled Hamiltonians."""
+        return average_values(list(results.values()))

@@ -26,9 +26,13 @@ from divi.pipeline import (
     ShotDistStrategy,
     Stage,
     dry_run_pipeline,
-    extract_param_set_idx,
 )
-from divi.pipeline.abc import CostVariance, _EstimatorSamplePlan
+from divi.pipeline.abc import (
+    CostVariance,
+    NodeKey,
+    _EstimatorSamplePlan,
+    _read_param_set_index,
+)
 from divi.pipeline.stages import (
     CircuitSpecStage,
     MeasurementStage,
@@ -588,8 +592,6 @@ class QuantumProgram(ABC):
         shots: int | None = None,
         estimator_samples: int | Sequence[int] | None = None,
         return_variance: Literal[False] = False,
-        preserve_keys: Literal[False] = False,
-        axes_to_preserve: Sequence[str] = (),
     ) -> dict[int, Any]: ...
 
     @overload
@@ -602,8 +604,6 @@ class QuantumProgram(ABC):
         shots: int | None = None,
         estimator_samples: int | Sequence[int] | None = None,
         return_variance: Literal[True],
-        preserve_keys: Literal[False] = False,
-        axes_to_preserve: Sequence[str] = (),
     ) -> tuple[dict[int, Any], dict[int, CostVariance]]: ...
 
     @overload
@@ -615,26 +615,8 @@ class QuantumProgram(ABC):
         backend: CircuitRunner | None = None,
         shots: int | None = None,
         estimator_samples: int | Sequence[int] | None = None,
-        return_variance: Literal[False] = False,
-        preserve_keys: Literal[True],
-        axes_to_preserve: Sequence[str] = (),
-    ) -> PipelineResult: ...
-
-    @overload
-    def evaluate(
-        self,
-        params: "np.ndarray",
-        preprocessor: CircuitPreprocessor,
-        *,
-        backend: CircuitRunner | None = None,
-        shots: int | None = None,
-        estimator_samples: int | Sequence[int] | None = None,
         return_variance: bool = False,
-        preserve_keys: bool = False,
-        axes_to_preserve: Sequence[str] = (),
-    ) -> (
-        dict[int, Any] | PipelineResult | tuple[dict[int, Any], dict[int, CostVariance]]
-    ): ...
+    ) -> dict[int, Any] | tuple[dict[int, Any], dict[int, CostVariance]]: ...
 
     def evaluate(
         self,
@@ -645,11 +627,7 @@ class QuantumProgram(ABC):
         shots: int | None = None,
         estimator_samples: int | Sequence[int] | None = None,
         return_variance: bool = False,
-        preserve_keys: bool = False,
-        axes_to_preserve: Sequence[str] = (),
-    ) -> (
-        dict[int, Any] | PipelineResult | tuple[dict[int, Any], dict[int, CostVariance]]
-    ):
+    ) -> dict[int, Any] | tuple[dict[int, Any], dict[int, CostVariance]]:
         """Measure this program's prepared state under ``preprocessor`` for ``params``.
 
         The single entry point external callers (optimizers, metric estimators)
@@ -673,37 +651,76 @@ class QuantumProgram(ABC):
             return_variance: Also return per-set shot-noise variance: a float
                 for one observable, the covariance matrix of the observables
                 for a tuple of several, ``nan`` where it is unavailable.
-            preserve_keys: Output control. When ``True``, return the raw
-                pipeline-result dict (keyed by full ``(axis, value)`` keys)
-                instead of collapsing it to ``{param_set_idx: value}``.
-            axes_to_preserve: Pipeline-reduce control. Spec axes named here are
-                kept in the result keys instead of being averaged away (e.g. the
-                per-branch ``ham`` axis for the QDrift metric cohort). Operates on
-                a different layer than ``preserve_keys`` and requires it: preserved
-                axes would otherwise collide when the result is collapsed by
-                ``param_set``.
 
         Returns:
-            ``{param_set_idx: value}`` (value shape per ``preprocessor.result_format``),
-            the raw pipeline-result dict when ``preserve_keys=True``, or
-            ``(values, shot_variances)`` when ``return_variance=True``.
-        """
-        if preserve_keys and return_variance:
-            raise ValueError(
-                "preserve_keys=True is incompatible with return_variance=True."
-            )
-        if axes_to_preserve and not preserve_keys:
-            raise ValueError(
-                "axes_to_preserve requires preserve_keys=True; otherwise the "
-                "preserved axes collide during param_set collapse."
-            )
+            ``{param_set_idx: value}`` in index order (value shape per
+            ``preprocessor.result_format``), or ``(values, shot_variances)`` when
+            ``return_variance=True``.
 
+        Raises:
+            ContractViolation: If the preprocessor's pipeline leaves several
+                results for one parameter set; see :meth:`evaluate_by_branch`.
+        """
+        values = self._run_preprocessor(
+            params,
+            preprocessor,
+            backend=backend,
+            shots=shots,
+            estimator_samples=estimator_samples,
+            collect_variance=return_variance,
+        ).group_by_param_set()
+        if not return_variance:
+            return values
+
+        return values, self._map_cost_shot_variances(values)
+
+    def evaluate_by_branch(
+        self,
+        params: "np.ndarray",
+        preprocessor: CircuitPreprocessor,
+        axes: Sequence[str],
+    ) -> dict[NodeKey, dict[int, Any]]:
+        """Measure under ``preprocessor`` for ``params``, keeping ``axes`` apart.
+
+        Args:
+            params: Parameter set(s) to evaluate; coerced to 2D ``(n_sets, n_params)``.
+            preprocessor: Selects the routine (cost / sample / metric / ...).
+            axes: Spec axes to keep in the result keys instead of averaging them
+                away (e.g. the per-branch ``ham`` axis of the QDrift metric cohort).
+
+        Returns:
+            ``{branch_key: {param_set_idx: value}}``, a branch being a result key
+            without its ``param_set`` label.
+
+        Raises:
+            RuntimeError: If the pipeline returned no results.
+        """
+        result = self._run_preprocessor(
+            params, preprocessor, axes_to_preserve=tuple(axes)
+        )
+        if not result:
+            raise RuntimeError("Pipeline returned no results.")
+        return result.group_by_branch_and_param_set()
+
+    def _run_preprocessor(
+        self,
+        params: "np.ndarray",
+        preprocessor: CircuitPreprocessor,
+        *,
+        backend: CircuitRunner | None = None,
+        shots: int | None = None,
+        estimator_samples: int | Sequence[int] | None = None,
+        collect_variance: bool = False,
+        axes_to_preserve: tuple[str, ...] = (),
+    ) -> PipelineResult:
+        """One run of ``preprocessor``'s pipeline for ``params``, as the pipeline
+        keys its results."""
         param_sets = np.atleast_2d(params)
         env_overrides: dict[str, Any] = {"param_sets": param_sets}
         if backend is not None:
             env_overrides["backend"] = backend
         if axes_to_preserve:
-            env_overrides["axes_to_preserve"] = tuple(axes_to_preserve)
+            env_overrides["axes_to_preserve"] = axes_to_preserve
         if shots is not None:
             env_overrides["shots_override"] = int(shots)
         if estimator_samples is not None:
@@ -712,28 +729,14 @@ class QuantumProgram(ABC):
             env_overrides["estimator_samples"] = _EstimatorSamplePlan.from_value(
                 estimator_samples, len(param_sets)
             )
-        if return_variance:
+        if collect_variance:
             env_overrides["collect_variance"] = True
 
-        result = self._execute(
+        return self._execute(
             self._build_preprocessor_pipeline(preprocessor),
             self._initial_spec(),
             **env_overrides,
         )
-
-        if preserve_keys:
-            return result
-
-        values = dict(
-            sorted(
-                (extract_param_set_idx(key, default=0), value)
-                for key, value in result.items()
-            )
-        )
-        if not return_variance:
-            return values
-
-        return values, self._map_cost_shot_variances(values)
 
     def evaluate_estimates(
         self,
@@ -785,7 +788,7 @@ class QuantumProgram(ABC):
         by_idx: dict[int, CostVariance] = {}
         collided: set[int] = set()
         for key, variance in raw_var.items():
-            idx = extract_param_set_idx(key, default=0)
+            idx = _read_param_set_index(key)
             if idx in by_idx:
                 collided.add(idx)
             by_idx[idx] = variance

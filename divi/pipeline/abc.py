@@ -3,11 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from abc import ABC, abstractmethod
-from collections.abc import Hashable, Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from threading import Event
-from typing import Any, Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
+from typing import Any, ClassVar, Generic, NamedTuple, TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -19,10 +18,12 @@ from divi.reporting._events import ProgressEmitter
 
 __all__ = [
     "BundleStage",
+    "ChildResults",
     "CostEstimate",
     "ContractViolation",
     "DiviPerformanceWarning",
     "ExpansionResult",
+    "GroupResults",
     "NodeKey",
     "PipelineEnv",
     "PipelineResult",
@@ -31,28 +32,25 @@ __all__ = [
     "StageOutput",
     "SpecStage",
     "Stage",
+    "average_values",
 ]
 
-NodeKey = tuple[AxisLabel, ...]  # Batch key: sequence of (axis_name, value) pairs.
+PARAM_SET_AXIS = "param_set"
+OBS_GROUP_AXIS = "obs_group"
+
+NodeKey = tuple[AxisLabel, ...]  # Sequence of (axis_name, value) pairs.
 
 MetaCircuitBatch = dict[NodeKey, MetaCircuit]
-BranchKey = tuple[AxisLabel, ...]  # Full branch key: (axis_name, value) pairs.
 ChildResults = dict[Any, Any]
+#: One group's values as a stage's ``reduce`` receives them, keyed by their label
+#: on the stage's axis (``None`` for a value without it).
+GroupResults = Mapping[Any, Any]
 
 StageToken = Any
 
 #: Shot-noise variance of one cost value, or the covariance matrix of a tuple of
 #: observables.
 CostVariance = float | npt.NDArray[np.float64]
-
-
-@runtime_checkable
-class _ScopedStageToken(Protocol):
-    """Stage token that can isolate metadata for a downstream-axis group."""
-
-    def scoped_to(
-        self, foreign_key: tuple, foreign_axes: AbstractSet[str]
-    ) -> StageToken: ...
 
 
 @dataclass(frozen=True)
@@ -110,6 +108,38 @@ class _EstimatorSamplePlan:
         return self.by_param_set[param_set]
 
 
+def _read_param_set_index(key: NodeKey) -> int:
+    """The ``param_set`` label's value in ``key``; ``0`` for a key without one."""
+    return cast(int, next((value for axis, value in key if axis == PARAM_SET_AXIS), 0))
+
+
+def average_values(values: Sequence[Any]) -> Any:
+    """The mean of a group's values, for a stage's ``reduce`` to combine its results.
+
+    Scalars are averaged arithmetically, and per-observable lists of equal
+    length element-wise, so each observable keeps its mean. Histograms
+    (``PROBS`` / ``COUNTS`` bitstring dicts) are averaged over the union of
+    their bitstrings, a bitstring missing from one histogram counting as zero
+    there.
+
+    Example::
+
+        >>> average_values([1.0, 3.0])
+        2.0
+        >>> average_values([[1.0, 5.0], [3.0, 7.0]])
+        [2.0, 6.0]
+        >>> average_values([{'00': 0.6, '11': 0.4}, {'00': 0.8}])
+        {'00': 0.7, '11': 0.2}
+    """
+    if isinstance(values[0], Mapping):
+        keys = dict.fromkeys(key for value in values for key in value)
+        return {
+            key: sum(value.get(key, 0.0) for value in values) / len(values)
+            for key in keys
+        }
+    return np.mean(np.asarray(values, dtype=float), axis=0).tolist()
+
+
 class PipelineResult(dict):
     """Pipeline result dict with convenience access for single-result pipelines.
 
@@ -138,11 +168,11 @@ class PipelineResult(dict):
 
         ``result[()]`` gives the unsqueezed pipeline-internal form, but only
         when the spec stage's ``reduce`` collapses its own axis (which the
-        built-in spec stages do for single-circuit batches).  Custom spec
-        stages must mirror that behaviour; if they do not, the result will
-        not have a ``()`` key.  ``evaluate()`` returns
-        ``{param_set_idx: value}`` where ``value`` is the unsqueezed form
-        (e.g. ``[1.0]`` for a single expectation value, not ``1.0``).
+        built-in spec stages do for single-circuit batches); a spec stage with
+        no ``reduce`` leaves its axis in the key, so there is no ``()`` key.
+        ``evaluate()`` returns ``{param_set_idx: value}`` where ``value`` is
+        the unsqueezed form (e.g. ``[1.0]`` for a single expectation value,
+        not ``1.0``).
 
         When the source MetaCircuit was constructed with
         ``_was_multi_obs=True`` (e.g. the user wrote ``observable=[O]``),
@@ -162,6 +192,49 @@ class PipelineResult(dict):
         if self._squeeze and np.ndim(raw) > 0 and len(raw) == 1:
             return raw[0]
         return raw
+
+    def group_by_param_set(self) -> dict[int, Any]:
+        """The results keyed by parameter-set index, in index order.
+
+        A key with no ``param_set`` label belongs to set ``0``.
+
+        Raises:
+            ContractViolation: If two results belong to one parameter set, as
+                when an axis was preserved; use :meth:`group_by_branch_and_param_set`.
+        """
+        by_param_set: dict[int, Any] = {}
+        for branch, per_set in self.group_by_branch_and_param_set().items():
+            for idx, value in per_set.items():
+                if idx in by_param_set:
+                    raise ContractViolation(
+                        f"Several results belong to parameter set {idx}, "
+                        f"including those of branch {branch!r}; group them with "
+                        "group_by_branch_and_param_set instead."
+                    )
+                by_param_set[idx] = value
+        return dict(sorted(by_param_set.items()))
+
+    def group_by_branch_and_param_set(self) -> dict[NodeKey, dict[int, Any]]:
+        """The results grouped by their key without the ``param_set`` label, then
+        keyed by parameter-set index in index order.
+
+        A key with no ``param_set`` label belongs to set ``0``.
+
+        Raises:
+            ContractViolation: If a branch holds two results for one set.
+        """
+        grouped: dict[NodeKey, dict[int, Any]] = {}
+        for key, value in self.items():
+            idx = _read_param_set_index(key)
+            branch = tuple(label for label in key if label[0] != PARAM_SET_AXIS)
+            if idx in grouped.setdefault(branch, {}):
+                raise ContractViolation(
+                    f"Branch {branch!r} holds two results for parameter set {idx}."
+                )
+            grouped[branch][idx] = value
+        return {
+            branch: dict(sorted(per_set.items())) for branch, per_set in grouped.items()
+        }
 
 
 InT = TypeVar("InT")  # Generic input type consumed by Stage.expand.
@@ -280,13 +353,19 @@ class PipelineEnv:
     collect_variance: bool = False
     """When ``True``, measurement stages also estimate the shot-noise variance of
     each cost value from raw counts and write it to ``artifacts['cost_variance']``
-    (``{param_set_idx: variance}``); a tuple of several observables gets their
+    (``{result_key: variance}``, keyed as the cost values are before the stages
+    after measurement reduce them); a tuple of several observables gets their
     covariance matrix. Off by default — the estimate costs nothing extra in
     circuits but adds a small classical post-processing pass."""
 
     axes_to_preserve: tuple[str, ...] = ()
     """Stage axes that should not be reduced away. Advanced callers use this
     when they need branch-level results after normal downstream reductions."""
+
+    param_set_index: int | None = field(default=None, init=False)
+    """The reduced group's row in the run's ``param_sets``. Set only on the env
+    :meth:`Stage.reduce` receives, whose ``param_sets`` then holds that row alone;
+    ``None`` otherwise."""
 
     @property
     def effective_shots(self) -> int:
@@ -320,6 +399,13 @@ class DiviPerformanceWarning(UserWarning):
 
 class Stage(ABC, Generic[InT, OutT]):
     """Abstract base for pipeline stages."""
+
+    tokens_by_item: ClassVar[bool] = False
+    """Whether :meth:`expand` returns a token mapping each input item's label to
+    that item's entry, so :meth:`reduce` receives the entry rather than the whole
+    token. An item label is the key of an input circuit as this stage saw it: the
+    node key then the body tag it was handed, as it appears in the stage's input
+    batch."""
 
     def __init__(self, name: str) -> None:
         self._name = name
@@ -407,12 +493,26 @@ class Stage(ABC, Generic[InT, OutT]):
         """
         return self.expand(batch, env)
 
-    @abstractmethod
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        """Transform results in the backward pass using the forward-pass token."""
-        ...
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: StageToken,
+    ) -> Any:
+        """One group's reduced value. Define it to have the pipeline group this
+        stage's results and call it once per group.
+
+        Args:
+            results: The group's values, by their value on this stage's axis, in
+                arrival order.
+            env: Pipeline environment, its ``param_sets`` narrowed to the
+                group's own row, and ``param_set_index`` set to that row's
+                index, when the group belongs to one parameter set that is not
+                this stage's axis.
+            token: The stage's token, or its entry for the group's input item
+                when :attr:`tokens_by_item` is set.
+        """
+        raise NotImplementedError(f"{type(self).__name__} defines no reduce.")
 
     def introspect(
         self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken
@@ -440,12 +540,6 @@ class SpecStage(Stage[InT, MetaCircuitBatch], ABC):
     def expand(self, batch: InT, env: PipelineEnv) -> StageOutput[MetaCircuitBatch]:
         """Transform input (e.g. Hamiltonian) into a keyed batch of MetaCircuits."""
         ...
-
-    def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        """Identity by default; override if this stage reduces results."""
-        return results
 
 
 class BundleStage(Stage[MetaCircuitBatch, MetaCircuitBatch], ABC):
@@ -487,17 +581,16 @@ class BundleStage(Stage[MetaCircuitBatch, MetaCircuitBatch], ABC):
         """Transform keyed MetaCircuit batch and return expansion lineage plus token."""
         ...
 
-    def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        """Identity by default; override if this stage reduces results."""
-        return results
-
     def _estimate_cost_variance(
         self,
         raw: ChildResults,
         batch: MetaCircuitBatch,
-        token: StageToken,
+        row_node: Mapping[NodeKey, NodeKey],
+        row_plans: Mapping[NodeKey, Any],
     ) -> dict[tuple, CostVariance] | None:
-        """Estimate cost variance when this stage owns measurement semantics."""
+        """Estimate cost variance when this stage owns measurement semantics.
+
+        ``row_node`` maps each raw branch key to its node's key in ``batch``;
+        ``row_plans`` maps it to the entry's plan for the branch's parameter set.
+        """
         return None

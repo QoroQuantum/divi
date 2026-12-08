@@ -30,6 +30,7 @@ from divi.pipeline import (
     dry_run_pipeline,
 )
 from divi.pipeline._compilation import batch_lineage
+from divi.pipeline._core import _ResultTable
 from divi.pipeline._grouping import _encode_paulis
 from divi.pipeline.abc import (
     BundleStage,
@@ -38,6 +39,7 @@ from divi.pipeline.abc import (
     SpecStage,
     Stage,
     StageToken,
+    _read_param_set_index,
 )
 from divi.pipeline.stages import MeasurementStage, ParameterBindingStage
 from divi.qprog.algorithms import VQE, GenericLayerAnsatz, HartreeFockAnsatz
@@ -106,11 +108,6 @@ class DummySpecStage(SpecStage[str]):
     def expand(self, items: str, env: PipelineEnv) -> StageOutput[MetaCircuitBatch]:
         return StageOutput(batch={(("spec", "circ"),): self._meta})
 
-    def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        return results
-
 
 class FanoutAndSumStage(BundleStage):
     """Fan-out stage used to validate expansion lineage and reduce fan-in."""
@@ -130,27 +127,17 @@ class FanoutAndSumStage(BundleStage):
                 out[child_key] = meta
         return StageOutput(batch=out)
 
-    def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        rolled_up: ChildResults = {}
-        for child_key, value in results.items():
-            # Strip this stage's axis (last axis we added in expand)
-            parent_key = tuple(
-                e
-                for e in child_key
-                if not (isinstance(e, tuple) and e[0] == self._branch_prefix)
-            )
-            previous = rolled_up.get(parent_key)
-            rolled_up[parent_key] = (
-                value
-                if previous is None
-                else {
-                    position: previous[position] + term
-                    for position, term in value.items()
-                }
-            )
-        return rolled_up
+    @property
+    def axis_name(self) -> str:
+        return self._branch_prefix
+
+    def reduce(self, results, env, token):
+        """The children's position-wise sum."""
+        first, *rest = results.values()
+        return {
+            position: term + sum(value[position] for value in rest)
+            for position, term in first.items()
+        }
 
 
 class StatefulFanoutStage(FanoutAndSumStage):
@@ -363,9 +350,6 @@ class MisTaggedFanoutStage(BundleStage):
             }
         )
 
-    def reduce(self, results, env, token):
-        return dict(results)
-
 
 def two_group_pipeline_stages(
     meta: MetaCircuit | None = None,
@@ -415,6 +399,17 @@ def ones_execute_fn(
     return fill_measurement_groups(trace, lambda _branch_key: 1.0)
 
 
+def param_set_execute_fn(
+    trace: PipelineTrace,
+    env: PipelineEnv,
+) -> ChildResults:
+    """``1.0`` for parameter set 0, ``2.0`` for set 1, and so on, at every
+    measurement-group position."""
+    return fill_measurement_groups(
+        trace, lambda branch_key: 1.0 + _read_param_set_index(branch_key)
+    )
+
+
 def build_measurement_pipeline(meta: MetaCircuit, **stage_kw) -> CircuitPipeline:
     """Pipeline of ``meta`` through a ``MeasurementStage`` built from ``stage_kw``."""
     return CircuitPipeline(
@@ -425,6 +420,35 @@ def build_measurement_pipeline(meta: MetaCircuit, **stage_kw) -> CircuitPipeline
 def get_first_node(trace) -> MetaCircuit:
     """The first MetaCircuit in ``trace``'s final batch."""
     return next(iter(trace.final_batch.values()))
+
+
+def reduce_by_group(
+    stage: Stage,
+    results: ChildResults,
+    env: PipelineEnv,
+    token: StageToken = None,
+    *,
+    input_axes: frozenset[str] = frozenset(),
+) -> ChildResults:
+    """``results`` reduced through ``stage`` as the pipeline does it, in a pipeline
+    where ``stage`` is the only bundle stage. A stage with item tokens needs the
+    ``input_axes`` its input labels sit on."""
+    return reduce_table(stage, results, env, token, frozenset(), input_axes)
+
+
+def reduce_table(
+    stage: Stage,
+    results: ChildResults,
+    env: PipelineEnv,
+    token: StageToken,
+    foreign_axes,
+    input_axes,
+) -> ChildResults:
+    """``results`` reduced through one ``stage`` of a pipeline whose other bundle
+    stages sit on ``foreign_axes``."""
+    table = _ResultTable(results, env)
+    table.reduce(stage, token, foreign_axes, input_axes)
+    return table.to_results()
 
 
 class ExpvalBackendSpy(CircuitRunner):
@@ -523,3 +547,14 @@ class RecordingBackend(CircuitRunner):
             for label in self.last_circuits
         ]
         return ExecutionResult(results=results, backend_jobs=self.backend_jobs)
+
+
+class ParityBackend(RecordingBackend):
+    """Reads every qubit as ``0`` at parameter set 0 and as ``1`` at every other."""
+
+    def submit_circuits(self, payloads, **kwargs):
+        result = super().submit_circuits(payloads, **kwargs)
+        for item in result.results:
+            if "param_set:0" not in item["label"].split("/"):
+                item["results"] = {"1": sum(item["results"].values())}
+        return result

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -16,15 +16,14 @@ from divi.circuits.qem import (
     OBSERVABLE_OVERRIDE,
     QEMContext,
     QEMProtocol,
-    _NoMitigation,
 )
 from divi.circuits.quepp import QuEPP
-from divi.pipeline._result_keys_operations import FOREIGN_KEY_ATTR, group_by_base_key
+from divi.pipeline._compilation import _list_item_labels
 from divi.pipeline.abc import (
     BundleStage,
-    ChildResults,
     ContractViolation,
     DiviPerformanceWarning,
+    GroupResults,
     MetaCircuitBatch,
     PipelineEnv,
     Stage,
@@ -40,27 +39,21 @@ class QEMStage(BundleStage):
     """BundleStage that applies a QEM protocol to each circuit body.
 
     Threads ``QEMContext`` objects through the ``StageToken`` so that
-    ``reduce`` can pass them back to the protocol together with the quantum
-    results.
+    ``reduce`` can pass them back to the protocol together with the
+    quantum results.
     """
+
+    tokens_by_item = True
 
     @property
     def axis_name(self) -> str:
         return f"{QEM_AXIS}_{self.protocol.name}"
 
-    @property
-    def consumes_dag_bodies(self) -> bool:
-        return self._consumes_dag_bodies
-
-    def __init__(self, protocol: QEMProtocol | None = None) -> None:
-        self.protocol = protocol if protocol is not None else _NoMitigation()
-        self._consumes_dag_bodies = not isinstance(self.protocol, _NoMitigation)
+    def __init__(self, protocol: QEMProtocol) -> None:
+        self.protocol = protocol
         super().__init__(name=type(self).__name__)
 
     def validate(self, before: Sequence[Stage], after: Sequence[Stage]) -> None:
-        if not self.consumes_dag_bodies:
-            return
-
         # QuEPP's reduce uses classical simulation tied to the full
         # Hamiltonian, so observable groups must be recombined first.
         if isinstance(self.protocol, QuEPP):
@@ -147,16 +140,21 @@ class QEMStage(BundleStage):
     def _expand_with(
         self, batch: MetaCircuitBatch, protocol_fn
     ) -> StageOutput[MetaCircuitBatch]:
-        """Shared outer pass: applies ``protocol_fn`` per parent key."""
+        """Shared outer pass: applies ``protocol_fn`` per parent key.
+
+        The token maps each input body's item label to its context.
+        """
         out: MetaCircuitBatch = {}
         contexts: dict[tuple, QEMContext] = {}
 
         for parent_key, meta in batch.items():
             bodies, ctxs = self._expand_bodies(meta, protocol_fn)
-            for (tag, _), ctx in zip(meta.circuit_bodies, ctxs):
+            for label, ctx in zip(
+                _list_item_labels(parent_key, meta), ctxs, strict=True
+            ):
                 if ctx.get("symbolic"):
                     ctx["parameter_order"] = meta.parameters
-                contexts[parent_key + tag] = ctx
+                contexts[label] = ctx
             new_meta = meta.set_circuit_bodies(bodies)
             override = self._resolve_observable_override(ctxs)
             if override is not None:
@@ -177,17 +175,15 @@ class QEMStage(BundleStage):
 
         The default :meth:`~divi.circuits.qem.QEMProtocol.dry_expand` falls
         back to ``expand`` so simple / cheap protocols (e.g.
-        ``_NoMitigation``, :class:`~divi.circuits.zne.ZNE`) stay correct
-        unchanged. Expensive protocols such as
+        :class:`~divi.circuits.zne.ZNE`) stay correct unchanged. Expensive protocols such as
         :class:`~divi.circuits.quepp.QuEPP` override ``dry_expand`` to skip
         Clifford simulation + per-path DAG cloning while preserving the
         emitted DAG count.
         """
         return self._expand_with(batch, partial(self.protocol.dry_expand, rng=env.rng))
 
-    def _detect_per_obs(self, grouped: dict) -> bool:
+    def _detect_per_obs(self, sample: Any) -> bool:
         """Check whether results are per-observable dicts or scalars."""
-        sample = next((v for g in grouped.values() for v in g.values()), None)
         if not isinstance(sample, dict):
             return False
         if isinstance(next(iter(sample)), str):
@@ -199,36 +195,13 @@ class QEMStage(BundleStage):
             )
         return True
 
-    def _reduce_grouped(
-        self,
-        grouped: Mapping[tuple, dict[int, Any]],
-        contexts: Mapping[tuple, QEMContext] | None,
-        per_obs: bool,
-    ) -> ChildResults:
-        reduced: ChildResults = {}
-        for base_key, values_by_idx in grouped.items():
-            ordered = [v for _, v in sorted(values_by_idx.items())]
-            ctx = {} if contexts is None else contexts[base_key]
-
-            if per_obs:
-                reduced[base_key] = {
-                    obs_idx: self.protocol.reduce([d[obs_idx] for d in ordered], ctx)
-                    for obs_idx in sorted(ordered[0].keys())
-                }
-            else:
-                reduced[base_key] = self.protocol.reduce(ordered, ctx)
-        return reduced
-
     def introspect(
         self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken
     ) -> dict[str, Any]:
         info: dict[str, Any] = {"protocol": self.protocol.name}
-        contexts: dict | None = token
-        if not contexts:
+        if not token:
             return info
-        ctx = next(iter(contexts.values()), None)
-        if ctx is None:
-            return info
+        ctx = next(iter(token.values()))
 
         for key in ("n_rotations", "n_paths"):
             if key in ctx:
@@ -271,60 +244,57 @@ class QEMStage(BundleStage):
             info["classical_estimate"] = round(float(weights @ classical), 6)
         return info
 
-    def _bind_symbolic_weights(
-        self,
-        contexts: dict[tuple, QEMContext],
-        foreign_key: tuple,
-        env: PipelineEnv,
-    ) -> None:
-        """Evaluate symbolic QuEPP weights using bound parameter values.
+    def _bind_symbolic_context(self, ctx: QEMContext, env: PipelineEnv) -> QEMContext:
+        """``ctx`` with symbolic QuEPP weights evaluated at the group's parameters.
 
-        When QuEPP runs before ParameterBindingStage, weights are stored
-        as symbolic expressions.  This method substitutes the concrete
-        parameter values for the current param_set group, iterating over
-        each ``per_obs`` slot.  Values are matched to symbols by parameter
-        identity through the circuit's own parameter order.
+        When QuEPP runs before ParameterBindingStage, weights are stored as
+        symbolic expressions. This substitutes the first row of ``env.param_sets``
+        (the group's own, once the pipeline narrows it) into a copy, slot by
+        ``per_obs`` slot, matching values to symbols through the circuit's own
+        parameter order.
         """
-        param_idx = next((v for k, v in foreign_key if k == "param_set"), None)
-        if param_idx is None:
-            return
-        param_values = np.asarray(env.param_sets, dtype=float)[param_idx]
-
-        for key, ctx in list(contexts.items()):
-            if not isinstance(ctx, dict) or not ctx.get("symbolic"):
-                continue
-            # Shallow-copy so different param_set groups don't share state.
-            new_ctx = dict(ctx)
-            symbols = new_ctx.get("weight_symbols", [])
-            value_by_parameter = dict(zip(new_ctx["parameter_order"], param_values))
-            symbol_values = [value_by_parameter[symbol] for symbol in symbols]
-            per_obs = new_ctx.get("per_obs")
-            if per_obs:
-                new_per_obs = []
-                for entry in per_obs:
-                    new_entry = replace(entry)
-                    QuEPP.evaluate_symbolic_weights(new_entry, symbols, symbol_values)
-                    new_per_obs.append(new_entry)
-                new_ctx["per_obs"] = new_per_obs
-            new_ctx["symbolic"] = False
-            contexts[key] = new_ctx
+        if not ctx.get("symbolic"):
+            return ctx
+        if env.param_set_index is None:
+            raise ContractViolation(
+                "Symbolic QuEPP weights need the parameter set of the group being "
+                "reduced, but it belongs to none. Run ParameterBindingStage in the "
+                "pipeline so each result carries its parameter set."
+            )
+        param_values = np.asarray(env.param_sets, dtype=float)[0]
+        bound = dict(ctx)
+        symbols = bound.get("weight_symbols", [])
+        value_by_parameter = dict(zip(bound["parameter_order"], param_values))
+        symbol_values = [value_by_parameter[symbol] for symbol in symbols]
+        per_obs = bound.get("per_obs")
+        if per_obs:
+            bound_per_obs = []
+            for entry in per_obs:
+                bound_entry = replace(entry)
+                QuEPP.evaluate_symbolic_weights(bound_entry, symbols, symbol_values)
+                bound_per_obs.append(bound_entry)
+            bound["per_obs"] = bound_per_obs
+        bound["symbolic"] = False
+        return bound
 
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        # ``token`` carries tuple keys → ``QEMContext`` plus an optional
-        # ``FOREIGN_KEY_ATTR`` (str) entry whose value is the active foreign
-        # key tuple injected by ``_scope_token``.
-        contexts: dict[Any, Any] | None = token if isinstance(token, dict) else None
-        if contexts is not None:
-            foreign_key = contexts.pop(FOREIGN_KEY_ATTR, ())
-            self._bind_symbolic_weights(contexts, foreign_key, env)
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: QEMContext,
+    ) -> Any:
+        """The protocol's mitigated values from the group's results in axis order,
+        per observable when they come per observable.
 
-        grouped = group_by_base_key(results, self.axis_name, indexed=True)
-        per_obs = self._detect_per_obs(grouped)
-        reduced = self._reduce_grouped(grouped, contexts, per_obs=per_obs)
-
-        if contexts is not None:
-            self.protocol.post_reduce(list(contexts.values()))
-
+        ``token`` is the ``QEMContext`` of the group's input item.
+        """
+        ordered = [results[idx] for idx in sorted(results)]
+        ctx = self._bind_symbolic_context(token, env)
+        if self._detect_per_obs(ordered[0]):
+            reduced = {
+                obs_idx: self.protocol.reduce([d[obs_idx] for d in ordered], ctx)
+                for obs_idx in sorted(ordered[0].keys())
+            }
+        else:
+            reduced = self.protocol.reduce(ordered, ctx)
         return reduced

@@ -5,7 +5,7 @@
 """Batch compilation: lower MetaCircuit batches to executable QASM payloads."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from qiskit.circuit import Parameter
@@ -13,12 +13,12 @@ from qiskit.circuit import Parameter
 from divi.circuits import CircuitPayload, MetaCircuit, dag_to_qasm_body
 from divi.circuits._conversions import _real_float_array
 from divi.circuits._qasm_template import _template_cached
-from divi.pipeline._result_keys_operations import (
+from divi.pipeline.abc import (
     OBS_GROUP_AXIS,
     PARAM_SET_AXIS,
-    _find_batch_key,
+    ContractViolation,
+    NodeKey,
 )
-from divi.pipeline.abc import BranchKey, ContractViolation
 
 
 def _build_preamble(n_qubits: int, n_clbits: int | None = None) -> str:
@@ -32,7 +32,7 @@ def _build_preamble(n_qubits: int, n_clbits: int | None = None) -> str:
     )
 
 
-def _format_branch_label(branch_key: BranchKey) -> str:
+def _format_branch_label(branch_key: NodeKey) -> str:
     """Flatten a branch key into the label backends and lineage maps key on."""
     return "/".join(f"{ax}:{val}" for ax, val in branch_key)
 
@@ -50,6 +50,12 @@ def _effective_bodies(mc: MetaCircuit) -> tuple:
     """The bodies :func:`_compile_batch` would lower — rendered QASM when
     the binding stage has run, the DAGs otherwise."""
     return mc.qasm_bodies or mc.circuit_bodies
+
+
+def _list_item_labels(key, meta: MetaCircuit) -> list[tuple]:
+    """The label of each body of ``meta`` under node ``key``, as a stage reading the
+    batch names it: the node key then the body tag."""
+    return [(*key, *tag) for tag, _ in _effective_bodies(meta)]
 
 
 def reject_colliding_body_tags(
@@ -92,31 +98,31 @@ def _row_keys(
     return [((*batch_key, *body_tag, *meas_tag), None)]
 
 
-def _has_param_group_allocation(
-    node: MetaCircuit, body_tag: tuple, meas_tag: tuple
-) -> bool:
-    """Whether a bound parameter/group branch received estimator samples."""
-    allocation = node.param_group_shots
-    if allocation is None:
-        return True
-
-    param_idx = next(
-        (value for axis, value in body_tag if axis == PARAM_SET_AXIS), None
-    )
-    group_idx = next(
-        (value for axis, value in meas_tag if axis == OBS_GROUP_AXIS), None
-    )
+def _resolve_shots(
+    allocations: Sequence[Mapping[int, int]], body_tag: tuple, meas_tag: tuple
+) -> int:
+    """The shots ``allocations`` give the circuit of ``body_tag`` and ``meas_tag``;
+    ``0`` for a group they leave out."""
+    group_idx = cast(int | None, dict(meas_tag).get(OBS_GROUP_AXIS))
+    param_idx = cast(int | None, dict(body_tag).get(PARAM_SET_AXIS))
+    if len(allocations) == 1:
+        return 0 if group_idx is None else allocations[0].get(group_idx, 0)
     if param_idx is None or group_idx is None:
         raise ValueError(
             "Per-parameter-set group shots require bound param_set body tags and "
             "obs_group measurement tags."
         )
-    return allocation.get(param_idx, {}).get(group_idx, 0) > 0
+    if param_idx >= len(allocations):
+        raise ContractViolation(
+            f"The circuit of parameter set {param_idx} has no shot allocation: "
+            f"its node allocates shots for {len(allocations)} parameter sets."
+        )
+    return allocations[param_idx].get(group_idx, 0)
 
 
 def batch_lineage(
     batch: Mapping[Any, MetaCircuit], n_param_sets: int = 1
-) -> dict[str, BranchKey]:
+) -> dict[str, NodeKey]:
     """The ``label -> branch key`` map the batch would submit under.
 
     Enumerates labels without rendering circuits or binding values, for
@@ -156,16 +162,66 @@ def _select_present_columns(parameters: Sequence[Parameter], body: str) -> list[
     return sorted(set(_template_cached(body, names).slot_indices))
 
 
+def _map_rows_to_nodes(
+    batch: Mapping[Any, MetaCircuit], n_param_sets: int
+) -> dict[NodeKey, NodeKey]:
+    """The node key of each branch key the batch would submit or leave unmeasured."""
+    return {
+        branch_key: batch_key
+        for batch_key, node in batch.items()
+        for body_tag, _ in _effective_bodies(node)
+        for meas_tag, _ in node.measurement_qasms
+        for branch_key, _ in _row_keys(
+            batch_key, body_tag, meas_tag, node, n_param_sets
+        )
+    }
+
+
+def _find_row_node(row_node: Mapping[NodeKey, NodeKey], branch_key: NodeKey) -> NodeKey:
+    """The node ``branch_key``'s result belongs to.
+
+    Raises:
+        ContractViolation: If no compiled circuit carries ``branch_key``.
+    """
+    try:
+        return row_node[branch_key]
+    except KeyError:
+        raise ContractViolation(
+            f"No compiled circuit produced the result key {branch_key!r}; results "
+            "must come back under the labels their circuits were compiled with."
+        ) from None
+
+
+def _collapse_to_parent_results(
+    raw_by_label: Mapping[str, Any], lineage_by_label: Mapping[str, NodeKey]
+) -> dict[NodeKey, Any]:
+    """Backend results keyed by compiled label, re-keyed by their branch keys.
+
+    Example::
+
+        >>> _collapse_to_parent_results(
+        ...     {'circuit:0': 0.42}, {'circuit:0': (('circuit', 0),)}
+        ... )
+        {(('circuit', 0),): 0.42}
+    """
+    return {
+        lineage_by_label[label]: value
+        for label, value in raw_by_label.items()
+        if label in lineage_by_label
+    }
+
+
 def _insert_unmeasured_rows(
-    raw: Mapping[BranchKey, Any],
+    raw: Mapping[NodeKey, Any],
     batch: Mapping[Any, MetaCircuit],
+    row_node: Mapping[NodeKey, NodeKey],
     n_param_sets: int,
-) -> dict[BranchKey, Any]:
+) -> dict[NodeKey, Any]:
     """Return ``raw`` plus an empty group row per branch of each unmeasured node.
 
     Every node's rows keep ``batch`` order.
     """
-    rows_by_node: dict[Any, dict[BranchKey, Any]] = {
+    rows_by_node: dict[Any, dict[NodeKey, Any]] = {
         key: (
             {branch: {} for branch in batch_lineage({key: node}, n_param_sets).values()}
             if node.is_unmeasured
@@ -174,19 +230,21 @@ def _insert_unmeasured_rows(
         for key, node in batch.items()
     }
     for branch_key, value in raw.items():
-        rows_by_node[_find_batch_key(branch_key, batch.keys())][branch_key] = value
+        rows_by_node[_find_row_node(row_node, branch_key)][branch_key] = value
     return {key: value for rows in rows_by_node.values() for key, value in rows.items()}
 
 
 def _compile_batch(
     batch: Mapping[Any, MetaCircuit],
     param_sets: Sequence[Sequence[float]] | np.ndarray,
-) -> tuple[list[CircuitPayload], dict[str, BranchKey]]:
+) -> tuple[list[CircuitPayload], dict[str, NodeKey], dict[str, int]]:
     """Lower a MetaCircuit batch to executable QASM payloads.
 
     Emits one :class:`~divi.circuits.CircuitPayload` per ``(body_tag, meas_tag)``
     variant: the rendered template text with measurement appended.  Bound
-    batches fall out as single-row payloads.
+    batches fall out as single-row payloads. A variant its node's shot allocation
+    gives no shots is left out. Returns the payloads, their ``label -> branch
+    key`` lineage, and the shots of each label of an allocated node.
     """
     param_array = _real_float_array(param_sets, source="param_sets")
     if param_array.ndim != 2:
@@ -195,7 +253,8 @@ def _compile_batch(
         )
 
     payloads: list[CircuitPayload] = []
-    lineage_by_label: dict[str, BranchKey] = {}
+    lineage_by_label: dict[str, NodeKey] = {}
+    shots_by_label: dict[str, int] = {}
 
     for batch_key, node in batch.items():
         _require_measurements(batch_key, node)
@@ -213,7 +272,12 @@ def _compile_batch(
             parameters = tuple(node.parameters[i] for i in columns)
             present_values = param_array[:, columns]
             for meas_tag, meas_qasm in node.measurement_qasms:
-                if not _has_param_group_allocation(node, body_tag, meas_tag):
+                shots = (
+                    None
+                    if node.group_shots is None
+                    else _resolve_shots(node.group_shots, body_tag, meas_tag)
+                )
+                if shots == 0:
                     continue
                 param_set_rows: list[tuple[str, tuple[float, ...]]] = []
                 for branch_key, i in _row_keys(
@@ -223,6 +287,8 @@ def _compile_batch(
                     values = () if i is None else tuple(present_values[i].tolist())
                     param_set_rows.append((label, values))
                     lineage_by_label[label] = branch_key
+                    if shots is not None:
+                        shots_by_label[label] = shots
 
                 payloads.append(
                     CircuitPayload(
@@ -232,4 +298,4 @@ def _compile_batch(
                     )
                 )
 
-    return payloads, lineage_by_label
+    return payloads, lineage_by_label, shots_by_label

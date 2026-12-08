@@ -51,20 +51,16 @@ from qiskit.quantum_info import Clifford, Pauli
 
 from divi.circuits import MetaCircuit, build_template, dag_to_qasm_body, render_template
 from divi.circuits._conversions import _format_bound_param
-from divi.pipeline._result_keys_operations import (
-    PARAM_SET_AXIS,
-    group_by_base_key,
-    reduce_mean,
-    strip_axis_from_label,
-)
 from divi.pipeline.abc import (
+    PARAM_SET_AXIS,
     BundleStage,
-    ChildResults,
+    GroupResults,
     MetaCircuitBatch,
     PipelineEnv,
     Stage,
     StageOutput,
     StageToken,
+    average_values,
 )
 
 TWIRL_AXIS = "twirl"
@@ -243,10 +239,6 @@ class PauliTwirlStage(BundleStage):
     def axis_name(self) -> str:
         return TWIRL_AXIS
 
-    @property
-    def volatile(self) -> bool:
-        return False
-
     def __init__(self, n_twirls: int = 100, seed: int | None = None) -> None:
         super().__init__(name=type(self).__name__)
         if (
@@ -309,23 +301,6 @@ class PauliTwirlStage(BundleStage):
             twirl_to_unique.append(unique_idx)
 
         return unique_labels, twirl_to_unique
-
-    def _apply_twirl_on_reference(
-        self,
-        dag: DAGCircuit,
-        label_indices: Sequence[int],
-        twirl_positions: Sequence[int],
-        twirl_gate_names: Sequence[str],
-    ) -> DAGCircuit:
-        """One-shot twirl used inside the parametric fast path. Same algo
-        as :func:`_apply_twirl_substitute`; kept as a thin wrapper so the
-        parametric path can pass in the labels it already sampled."""
-        return _apply_twirl_substitute(
-            dag,
-            label_indices,
-            twirl_positions=twirl_positions,
-            twirl_gate_names=twirl_gate_names,
-        )
 
     def expand(
         self, batch: MetaCircuitBatch, env: PipelineEnv
@@ -423,7 +398,7 @@ class PauliTwirlStage(BundleStage):
             defaultdict(list)
         )
         for tag, dag in meta.circuit_bodies:
-            key = strip_axis_from_label(tag, PARAM_SET_AXIS)
+            key = tuple(label for label in tag if label[0] != PARAM_SET_AXIS)
             topology_groups[key].append((tag, dag))
 
         bound_bodies: list[tuple[tuple, str]] = []
@@ -441,7 +416,7 @@ class PauliTwirlStage(BundleStage):
             unique_labels, twirl_to_unique = self._sample_unique_labels(n_twirl_gates)
             templates_per_unique: list = []
             for labels in unique_labels:
-                twirled_parametric = self._apply_twirl_on_reference(
+                twirled_parametric = _apply_twirl_substitute(
                     parametric_dag,
                     labels,
                     twirl_positions=twirl_positions,
@@ -480,6 +455,10 @@ class PauliTwirlStage(BundleStage):
         }
 
     def reduce(
-        self, results: ChildResults, env: PipelineEnv, token: StageToken
-    ) -> ChildResults:
-        return reduce_mean(group_by_base_key(results, self.axis_name, indexed=False))
+        self,
+        results: GroupResults,
+        env: PipelineEnv,
+        token: StageToken,
+    ) -> Any:
+        """The mean over the twirls."""
+        return average_values(list(results.values()))

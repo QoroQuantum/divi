@@ -23,13 +23,11 @@ from divi.circuits import MetaCircuit
 from divi.exceptions import ExecutionCancelledError, VJPUnavailableError
 from divi.hamiltonians._term_ops import ObservableLike, to_spo
 from divi.pipeline import (
-    CircuitPipeline,
     CircuitPreprocessor,
     GroupingStrategy,
     PipelineCadence,
     PipelineEnv,
     ShotDistStrategy,
-    extract_param_set_idx,
 )
 from divi.pipeline import cost_preprocessor as _default_cost_preprocessor
 from divi.qprog._early_stopping import CONVERGENCE_REASONS, EarlyStopping, StopReason
@@ -1177,20 +1175,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         return np.array(
             [np.atleast_1d(value) for value in result.values()], dtype=np.float64
         ).reshape(len(param_sets), -1)
-
-    def _measure_rows(
-        self,
-        rows: npt.NDArray[np.float64],
-        spec: Any,
-        pipeline: CircuitPipeline,
-        **env_overrides,
-    ) -> npt.NDArray[np.float64]:
-        """Each row's expectation values from one run of ``pipeline``."""
-        result = self._execute(pipeline, spec, param_sets=rows, **env_overrides)
-        by_row = sorted(
-            result.items(), key=lambda item: extract_param_set_idx(item[0], default=0)
-        )
-        return np.array([np.atleast_1d(value) for _, value in by_row], dtype=np.float64)
 
     @staticmethod
     def _compute_numeric_loss_slopes(

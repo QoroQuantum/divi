@@ -7,9 +7,10 @@ from types import MappingProxyType
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
+from qiskit.circuit import Parameter
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.pipeline._compilation import batch_lineage
+from divi.pipeline._compilation import _map_rows_to_nodes, batch_lineage
 from divi.pipeline._postprocessing import (
     _batched_expectation,
     _counts_to_cost_variance,
@@ -19,8 +20,12 @@ from divi.pipeline._postprocessing import (
     _counts_to_wrs_cost_variance,
     _expval_dicts_to_indexed,
 )
-from divi.pipeline._result_keys_operations import OBS_GROUP_AXIS
-from divi.pipeline.abc import ChildResults
+from divi.pipeline.abc import (
+    OBS_GROUP_AXIS,
+    PARAM_SET_AXIS,
+    ChildResults,
+    ContractViolation,
+)
 from tests._helpers import exact_match
 from tests.pipeline._helpers import (
     build_measurement_pipeline,
@@ -30,17 +35,29 @@ from tests.pipeline._helpers import (
 
 
 def _trace_measurement(
-    env, observable, n_qubits=None, grouping_strategy="wires", **stage_kw
+    env,
+    observable,
+    n_qubits=None,
+    grouping_strategy="wires",
+    parametric=False,
+    **stage_kw,
 ):
     """Forward pass of one counts-measured observable, with its lineage and node.
 
     ``env`` must sample: a backend that computes expectation values itself takes
-    the analytic path under every grouping, which carries no counts.
+    the analytic path under every grouping, which carries no counts. A
+    ``parametric`` circuit gets one row per parameter set.
     """
     if n_qubits is None:
         n_qubits = observable.num_qubits
+    qc = QuantumCircuit(n_qubits)
+    readout = {"observable": observable}
+    if parametric:
+        theta = Parameter("theta")
+        qc.rz(theta, 0)
+        readout["parameters"] = (theta,)
     pipeline = build_measurement_pipeline(
-        meta_from_circuit(QuantumCircuit(n_qubits), observable=observable),
+        meta_from_circuit(qc, **readout),
         grouping_strategy=grouping_strategy,
         **stage_kw,
     )
@@ -52,24 +69,37 @@ def _trace_measurement(
     )
 
 
-def _trace_weighted_random(env, observable):
-    """``_trace_measurement`` under weighted-random sampling, with the plans' group
-    term weights and empty-draw counts."""
+def _map_rows(trace, n_param_sets=1):
+    """Each raw row's node, as the pipeline routes them."""
+    return _map_rows_to_nodes(trace.final_batch, n_param_sets)
+
+
+def _map_rows_to_spec_keys(raw):
+    """Each raw row's node in a hand-built batch keyed by its spec label alone."""
+    return {key: key[:1] for key in raw}
+
+
+def _trace_weighted_random(env, observable, parametric=False):
+    """``_trace_measurement`` under weighted-random sampling, with its shot plan."""
     trace, lineage, _ = _trace_measurement(
-        env, observable, shot_distribution="weighted_random"
+        env, observable, parametric=parametric, shot_distribution="weighted_random"
     )
-    plans = trace.stage_tokens[1].group_shot_plans_by_spec
-    weights = {key: plan.term_weights_by_group for key, plan in plans.items()}
-    empty_draws = {key: plan.empty_draws for key, plan in plans.items()}
-    return trace, lineage, weights, empty_draws
+    (plan,) = next(iter(trace.stage_tokens[1].values())).shot_plans
+    return trace, lineage, plan
 
 
-def _repeat_per_param_set(lineage, counts_by_param_set) -> ChildResults:
-    """Raw results with every branch repeated once per parameter set."""
+def _read_plan_rows(plan, rows):
+    """The group term weights and empty-draw count of ``plan`` for each row."""
+    weights = {bk: plan.term_weights_by_group[dict(bk)[OBS_GROUP_AXIS]] for bk in rows}
+    return weights, dict.fromkeys(rows, plan.empty_draws)
+
+
+def _list_rows_per_param_set(trace, counts_by_param_set) -> ChildResults:
+    """Raw results of every branch of a parametric trace, one histogram per
+    parameter set."""
+    lineage = batch_lineage(trace.final_batch, len(counts_by_param_set))
     return {
-        (*bk, ("param_set", idx)): counts
-        for idx, counts in enumerate(counts_by_param_set)
-        for bk in lineage.values()
+        bk: counts_by_param_set[dict(bk)[PARAM_SET_AXIS]] for bk in lineage.values()
     }
 
 
@@ -92,11 +122,28 @@ class TestCountsToExpvals:
         )
         raw: ChildResults = {bk: {"110": 100} for bk in lineage_by_label.values()}
 
-        result = _counts_to_expvals(raw, trace.final_batch)
+        result = _counts_to_expvals(raw, trace.final_batch, _map_rows(trace))
 
         assert result
         for value in result.values():
             assert value == {0: pytest.approx(expected)}
+
+    def test_a_result_key_no_circuit_was_compiled_for_is_refused(
+        self, dummy_sampling_pipeline_env
+    ):
+        trace, _, _ = _trace_measurement(
+            dummy_sampling_pipeline_env, SparsePauliOp("Z")
+        )
+        stray = (("spec", "elsewhere"), (OBS_GROUP_AXIS, 0))
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                f"No compiled circuit produced the result key {stray!r}; results "
+                "must come back under the labels their circuits were compiled with."
+            ),
+        ):
+            _counts_to_expvals({stray: {"0": 1}}, trace.final_batch, _map_rows(trace))
 
     def test_multi_obs_group_returns_dict_in_term_order(
         self, dummy_sampling_pipeline_env
@@ -117,7 +164,7 @@ class TestCountsToExpvals:
             for bk in lineage_by_label.values()
         }
 
-        result = _counts_to_expvals(raw, trace.final_batch)
+        result = _counts_to_expvals(raw, trace.final_batch, _map_rows(trace))
 
         assert result
         for d in result.values():
@@ -133,9 +180,10 @@ class TestCountsToCostVariance:
 
     @pytest.fixture
     def single_z_trace(self, dummy_sampling_pipeline_env):
-        """Forward pass for a single-qubit ``<Z0>`` cost (one measurement group)."""
+        """Forward pass for a single-qubit parametric ``<Z0>`` cost (one
+        measurement group)."""
         trace, lineage, _ = _trace_measurement(
-            dummy_sampling_pipeline_env, SparsePauliOp("Z")
+            dummy_sampling_pipeline_env, SparsePauliOp("Z"), parametric=True
         )
         return trace, lineage
 
@@ -176,7 +224,9 @@ class TestCountsToCostVariance:
         )
         raw: ChildResults = {bk: counts for bk in lineage.values()}
 
-        variances = list(_counts_to_cost_variance(raw, trace.final_batch).values())
+        variances = list(
+            _counts_to_cost_variance(raw, trace.final_batch, _map_rows(trace)).values()
+        )
 
         assert sum(len(group) for group in node.measurement_groups) == len(
             set(observable.paulis.to_labels())
@@ -206,9 +256,9 @@ class TestCountsToCostVariance:
         # <Z_q0 Z_q1> = 0, so the Z terms' covariance is -0.4 * 0.6.
         z_group = 4.0 * (1 - 0.6**2) + 0.25 * (1 - 0.4**2) + 2 * 2.0 * 0.5 * -0.24
         expected = (z_group + 2.25 * (1 - 0.4**2)) / 100
-        assert list(_counts_to_cost_variance(raw, trace.final_batch).values()) == [
-            pytest.approx(expected)
-        ]
+        assert list(
+            _counts_to_cost_variance(raw, trace.final_batch, _map_rows(trace)).values()
+        ) == [pytest.approx(expected)]
 
     def test_pools_a_term_across_the_weighted_groups_that_measure_it(self):
         # Shadow-style overlapping groups: ZZ bases cover both terms, ZX and ZY
@@ -221,14 +271,19 @@ class TestCountsToCostVariance:
             ).set_measurement_groups((("ZI", "ZZ"), ("ZI",)))
         }
         # Factors are scale × term weight: 0.4 × (2.0, 1.5) and 0.6 × 1.0.
-        factors = {spec_key: {0: np.array([0.8, 0.6]), 1: 0.6}}
+        factors = {
+            (*spec_key, (OBS_GROUP_AXIS, 0)): np.array([0.8, 0.6]),
+            (*spec_key, (OBS_GROUP_AXIS, 1)): 0.6,
+        }
         # <Z_q0>=0.5 and <ZZ>=0 in the pair, <Z_q0>=-0.5 alone.
         raw: ChildResults = {
             (*spec_key, (OBS_GROUP_AXIS, 0)): {"00": 15, "10": 5, "01": 15, "11": 5},
             (*spec_key, (OBS_GROUP_AXIS, 1)): {"00": 5, "10": 15},
         }
 
-        (variance,) = _counts_to_cost_variance(raw, batch, factors).values()
+        (variance,) = _counts_to_cost_variance(
+            raw, batch, _map_rows_to_spec_keys(raw), factors
+        ).values()
 
         # Per-shot values: 1.6·z_q0 + 0.3·z_q0·z_q1 in the pair, 1.2·z_q0 alone;
         # each group's mean comes from the pooled <Z_q0> = 0.1 and <ZZ> = 0.
@@ -243,13 +298,13 @@ class TestCountsToCostVariance:
         self, dummy_sampling_pipeline_env
     ):
         observables = (SparsePauliOp("Z"), SparsePauliOp.from_list([("Z", 2.0)]))
-        trace, lineage, _ = _trace_measurement(
-            dummy_sampling_pipeline_env, observables, 1
+        trace, _, _ = _trace_measurement(
+            dummy_sampling_pipeline_env, observables, 1, parametric=True
         )
         counts = {"0": 75, "1": 25}
-        raw = _repeat_per_param_set(lineage, [counts, counts])
+        raw = _list_rows_per_param_set(trace, [counts, counts])
 
-        result = _counts_to_cost_variance(raw, trace.final_batch)
+        result = _counts_to_cost_variance(raw, trace.final_batch, _map_rows(trace, 2))
 
         assert len(result) == 2
         for covariance in result.values():
@@ -258,25 +313,23 @@ class TestCountsToCostVariance:
             )
 
     def test_zero_shot_key_leaves_other_keys_intact(self, single_z_trace):
-        trace, lineage = single_z_trace
-        raw = _repeat_per_param_set(lineage, [{}, {"0": 75, "1": 25}])
-        (base_key,) = {
-            tuple(ax for ax in bk if ax[0] != "obs_group") for bk in lineage.values()
+        trace, _ = single_z_trace
+        raw = _list_rows_per_param_set(trace, [{}, {"0": 75, "1": 25}])
+        cost_key_of = {
+            dict(bk)[PARAM_SET_AXIS]: tuple(ax for ax in bk if ax[0] != OBS_GROUP_AXIS)
+            for bk in raw
         }
 
-        result = _counts_to_cost_variance(raw, trace.final_batch)
+        result = _counts_to_cost_variance(raw, trace.final_batch, _map_rows(trace, 2))
 
-        assert set(result) == {
-            (*base_key, ("param_set", 0)),
-            (*base_key, ("param_set", 1)),
-        }
-        assert np.isnan(result[(*base_key, ("param_set", 0))])
-        assert result[(*base_key, ("param_set", 1))] == pytest.approx(0.0075)
+        assert set(result) == set(cost_key_of.values())
+        assert np.isnan(result[cost_key_of[0]])
+        assert result[cost_key_of[1]] == pytest.approx(0.0075)
 
     def test_zero_shots_returns_nan(self, single_z_trace):
         trace, lineage_by_label = single_z_trace
         raw: ChildResults = {bk: {} for bk in lineage_by_label.values()}
-        result = _counts_to_cost_variance(raw, trace.final_batch)
+        result = _counts_to_cost_variance(raw, trace.final_batch, _map_rows(trace))
         assert result
         assert all(np.isnan(v) for v in result.values())
 
@@ -289,10 +342,18 @@ class TestCountsToCostVariance:
             bk: {"0": 750, "1": 250} for bk in lineage_by_label.values()
         }
         var_low = next(
-            iter(_counts_to_cost_variance(raw_low, trace.final_batch).values())
+            iter(
+                _counts_to_cost_variance(
+                    raw_low, trace.final_batch, _map_rows(trace)
+                ).values()
+            )
         )
         var_high = next(
-            iter(_counts_to_cost_variance(raw_high, trace.final_batch).values())
+            iter(
+                _counts_to_cost_variance(
+                    raw_high, trace.final_batch, _map_rows(trace)
+                ).values()
+            )
         )
         # Same <Z>=0.5, 10× shots → exactly 10× smaller variance.
         assert var_low == pytest.approx(10.0 * var_high)
@@ -319,9 +380,11 @@ class TestCountsToObservableCovariance:
         }
 
         (covariance,) = _counts_to_observable_covariance(
-            raw, trace.final_batch
+            raw, trace.final_batch, _map_rows(trace)
         ).values()
-        (variance,) = _counts_to_cost_variance(raw, trace.final_batch).values()
+        (variance,) = _counts_to_cost_variance(
+            raw, trace.final_batch, _map_rows(trace)
+        ).values()
 
         assert covariance.shape == (1, 1)
         assert covariance[0, 0] == pytest.approx(variance)
@@ -340,7 +403,7 @@ class TestCountsToObservableCovariance:
         }
 
         (covariance,) = _counts_to_observable_covariance(
-            raw, trace.final_batch
+            raw, trace.final_batch, _map_rows(trace)
         ).values()
 
         np.testing.assert_allclose(
@@ -369,7 +432,9 @@ class TestCountsToObservableCovariance:
             (*spec_key, (OBS_GROUP_AXIS, 1)): {"00": 70, "10": 30},
         }
 
-        (covariance,) = _counts_to_observable_covariance(raw, batch).values()
+        (covariance,) = _counts_to_observable_covariance(
+            raw, batch, _map_rows_to_spec_keys(raw)
+        ).values()
 
         # (ZI, IZ): y_A = z_q0, y_B = 2 z_q1; (XX): y_A = 0.5 xx, B absent.
         np.testing.assert_allclose(
@@ -386,7 +451,10 @@ class TestCountsToObservableCovariance:
         }
 
         (covariance,) = _counts_to_observable_covariance(
-            raw, batch, {spec_key: {0: np.array([0.5, 0.5])}}
+            raw,
+            batch,
+            _map_rows_to_spec_keys(raw),
+            {(*spec_key, (OBS_GROUP_AXIS, 0)): np.array([0.5, 0.5])},
         ).values()
 
         # Halving group (ZI, IZ) quarters its contribution; (XX) is unchanged.
@@ -403,7 +471,9 @@ class TestCountsToObservableCovariance:
             (*spec_key, (OBS_GROUP_AXIS, 1)): {},
         }
 
-        (covariance,) = _counts_to_observable_covariance(raw, batch).values()
+        (covariance,) = _counts_to_observable_covariance(
+            raw, batch, _map_rows_to_spec_keys(raw)
+        ).values()
 
         assert covariance.shape == (2, 2)
         assert np.isnan(covariance).all()
@@ -420,7 +490,7 @@ class TestCountsToObservableCovariance:
             (*single_key, (OBS_GROUP_AXIS, 0)): {"0": 75, "1": 25},
         }
 
-        variances = _counts_to_cost_variance(raw, batch)
+        variances = _counts_to_cost_variance(raw, batch, _map_rows_to_spec_keys(raw))
 
         assert variances[single_key] == pytest.approx(0.0075)
         assert variances[pair_key].shape == (2, 2)
@@ -442,14 +512,23 @@ class TestCountsToWRSCostVariance:
             SparsePauliOp.from_list([("ZI", 1.0), ("IZ", 1.0)]),
         )
 
-    def test_single_shot_keys_are_each_undefined(self, wrs_trace):
-        trace, lineage, weights, empty_draws = wrs_trace
-        raw = _repeat_per_param_set(
-            dict(list(lineage.items())[:1]), [{"0": 1}, {"1": 1}]
+    def test_single_shot_keys_are_each_undefined(self, dummy_sampling_pipeline_env):
+        trace, _, plan = _trace_weighted_random(
+            dummy_sampling_pipeline_env,
+            SparsePauliOp.from_list([("Z", 2.0), ("X", 1.0)]),
+            parametric=True,
         )
+        raw = {
+            bk: counts
+            for bk, counts in _list_rows_per_param_set(
+                trace, [{"0": 1}, {"1": 1}]
+            ).items()
+            if dict(bk)[OBS_GROUP_AXIS] == 0
+        }
+        weights, empty_draws = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            raw, trace.final_batch, weights, empty_draws
+            raw, trace.final_batch, _map_rows(trace, 2), weights, empty_draws
         )
 
         assert len(result) == 2
@@ -480,39 +559,49 @@ class TestCountsToWRSCostVariance:
     ):
         # Per-shot values are w_0·z_q0 + w_1·z_q1; counting the two Z terms
         # independently would halve the covariance case's variance.
-        trace, lineage, weights, empty_draws = zz_trace_weighted_random
+        trace, lineage, plan = zz_trace_weighted_random
         branch_key = next(iter(lineage.values()))
-        given_weights = {key: {0: np.array(term_weights)} for key in weights}
+        raw = {branch_key: counts}
+        _, empty_draws = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            {branch_key: counts}, trace.final_batch, given_weights, empty_draws
+            raw,
+            trace.final_batch,
+            _map_rows(trace),
+            {branch_key: np.array(term_weights)},
+            empty_draws,
         )
 
         assert next(iter(result.values())) == pytest.approx(expected)
 
     def test_empty_draws_count_as_zero_samples(self, zz_trace_weighted_random):
-        trace, lineage, weights, _ = zz_trace_weighted_random
+        trace, lineage, plan = zz_trace_weighted_random
         branch_key = next(iter(lineage.values()))
 
+        raw = {branch_key: {"00": 1, "11": 1}}
+        weights, _ = _read_plan_rows(plan, raw)
+
         result = _counts_to_wrs_cost_variance(
-            {branch_key: {"00": 1, "11": 1}},
+            raw,
             trace.final_batch,
+            _map_rows(trace),
             weights,
-            dict.fromkeys(weights, 2),
+            dict.fromkeys(raw, 2),
         )
 
         expected = np.var([2.0, -2.0, 0.0, 0.0], ddof=1) / 4
         assert next(iter(result.values())) == pytest.approx(expected)
 
     def test_a_group_without_shots_invalidates_its_cost(self, wrs_trace):
-        trace, lineage, weights, empty_draws = wrs_trace
+        trace, lineage, plan = wrs_trace
         raw: ChildResults = {
             bk: {} if dict(bk)[OBS_GROUP_AXIS] == 0 else {"0": 3, "1": 2}
             for bk in sorted(lineage.values(), key=lambda bk: dict(bk)[OBS_GROUP_AXIS])
         }
+        weights, empty_draws = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            raw, trace.final_batch, weights, empty_draws
+            raw, trace.final_batch, _map_rows(trace), weights, empty_draws
         )
 
         assert len(result) == 1
@@ -531,10 +620,14 @@ class TestCountsToWRSCostVariance:
 @pytest.mark.parametrize(
     "consume",
     [
-        lambda raw, trace, *_: _counts_to_expvals(raw, trace.final_batch),
-        lambda raw, trace, *_: _counts_to_cost_variance(raw, trace.final_batch),
+        lambda raw, trace, *_: _counts_to_expvals(
+            raw, trace.final_batch, _map_rows(trace)
+        ),
+        lambda raw, trace, *_: _counts_to_cost_variance(
+            raw, trace.final_batch, _map_rows(trace)
+        ),
         lambda raw, trace, weights, empty_draws: _counts_to_wrs_cost_variance(
-            raw, trace.final_batch, weights, empty_draws
+            raw, trace.final_batch, _map_rows(trace), weights, empty_draws
         ),
     ],
     ids=["expvals", "cost-variance", "wrs-cost-variance"],
@@ -542,10 +635,11 @@ class TestCountsToWRSCostVariance:
 def test_counts_consumers_reject_non_histogram_results(
     dummy_sampling_pipeline_env, consume, payload, found
 ):
-    trace, lineage, weights, empty_draws = _trace_weighted_random(
+    trace, lineage, plan = _trace_weighted_random(
         dummy_sampling_pipeline_env, SparsePauliOp.from_list([("Z", 2.0), ("X", 1.0)])
     )
     raw: ChildResults = {bk: payload for bk in lineage.values()}
+    weights, empty_draws = _read_plan_rows(plan, raw)
     first_key = next(iter(raw))
     message = (
         "Expected a bitstring→count histogram from the backend for branch "

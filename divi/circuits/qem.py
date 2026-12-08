@@ -126,13 +126,6 @@ class QEMProtocol(ABC):
         :class:`~divi.pipeline.stages.MeasurementStage`.
         """
 
-    def post_reduce(self, contexts: Sequence[QEMContext]) -> None:
-        """Hook called after all per-group ``reduce`` calls in an evaluation.
-
-        Protocols can override this to inspect the collected contexts and
-        emit summary diagnostics (e.g. signal-destruction warnings).
-        """
-
     def applies_to(self, result_format: ResultFormat) -> bool:
         """Whether this protocol is applicable to ``result_format`` (``True`` for
         every format by default; protocols meaningful only for some override).

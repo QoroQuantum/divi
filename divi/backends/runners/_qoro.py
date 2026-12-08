@@ -735,7 +735,7 @@ class QoroService(AsyncJobBackend):
                 One :class:`~divi.circuits.CircuitPayload` per ``(body, measurement)``
                 variant in the compiled batch, each carrying its own
                 ``parameter_sets`` rows pre-labelled with deterministic
-                ``BranchKey``-derived labels — or a collection of
+                ``NodeKey``-derived labels — or a collection of
                 already-resolved circuits: a mapping of unique circuit ID →
                 QASM string or :class:`~qiskit.circuit.QuantumCircuit`, or a
                 bare sequence labelled by positional index.

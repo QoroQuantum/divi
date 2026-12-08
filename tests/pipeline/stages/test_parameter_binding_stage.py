@@ -34,6 +34,7 @@ from tests.pipeline._helpers import (
     DummySpecStage,
     FakeBackend,
     assert_builds_without_performance_warning,
+    param_set_execute_fn,
     run_binding_pipeline,
     stage_body_tags,
     two_group_meta,
@@ -272,11 +273,26 @@ class TestParameterBindingStage:
                 param_sets=np.array([[1.0]]),  # only 1 value for 2 symbols
             )
 
-    def test_reduce_is_identity(self):
-        """Reduce returns its input unchanged."""
-        stage = ParameterBindingStage()
-        sentinel = {(("spec", "circ"),): 42.0}
-        assert stage.reduce(sentinel, None, None) is sentinel
+    def test_results_pass_through(self, dummy_pipeline_env):
+        """The stage reduces nothing, so every parameter set keeps its result."""
+        pipeline = CircuitPipeline(
+            stages=[
+                DummySpecStage(meta=_parametric_meta()),
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ]
+        )
+        env = PipelineEnv(
+            backend=dummy_pipeline_env.backend,
+            param_sets=np.array([[1.5, 2.7], [3.0, 4.0]]),
+        )
+
+        result = pipeline.run("x", env, execute_fn=param_set_execute_fn)
+
+        assert result.group_by_param_set() == {
+            0: pytest.approx([1.0]),
+            1: pytest.approx([2.0]),
+        }
 
     def test_axis_name_is_param_set(self):
         assert ParameterBindingStage().axis_name == "param_set"
@@ -377,11 +393,11 @@ class TestParameterBindingStageDeferredBinding:
         batch = {(("spec", "c"),): meta}
         assert stage._defers_binding(batch, env) is True
 
-        batch_with_shots = {(("spec", "c"),): meta.set_group_shots({0: 100})}
+        batch_with_shots = {(("spec", "c"),): meta.set_group_shots([{0: 100}])}
         assert stage._defers_binding(batch_with_shots, env) is False
 
         batch_with_param_shots = {
-            (("spec", "c"),): meta.set_param_group_shots({0: {0: 100}})
+            (("spec", "c"),): meta.set_group_shots([{0: 100}, {1: 50}])
         }
         assert stage._defers_binding(batch_with_param_shots, env) is False
 
@@ -395,7 +411,7 @@ class TestParameterBindingStageDeferredBinding:
 
         for batch in (
             {(("spec", "c"),): meta},
-            {(("spec", "c"),): meta.set_group_shots({0: 100})},
+            {(("spec", "c"),): meta.set_group_shots([{0: 100}])},
         ):
             report = stage.introspect(batch, env, token=None)
             assert report["deferred_binding"] is stage._defers_binding(batch, env)
@@ -429,15 +445,6 @@ class TestParamBindBeforeQEMWarning:
                     MeasurementStage(),
                 ]
             )
-
-    def test_no_mitigation_qem_does_not_warn(self):
-        stages = [
-            DummySpecStage(meta=two_group_meta()),
-            ParameterBindingStage(),
-            QEMStage(),
-            MeasurementStage(),
-        ]
-        assert_builds_without_performance_warning(stages)
 
     def test_suppress_performance_warnings_kwarg_silences_ordering(self):
         """``suppress_performance_warnings=True`` silences the ordering warning."""

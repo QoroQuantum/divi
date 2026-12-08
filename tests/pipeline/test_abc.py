@@ -8,13 +8,20 @@ import numpy as np
 import pytest
 
 from divi.pipeline import CircuitPipeline, PipelineEnv, StageOutput
-from divi.pipeline.abc import BundleStage, PipelineResult, _EstimatorSamplePlan
-from divi.pipeline.stages import MeasurementStage
+from divi.pipeline.abc import (
+    BundleStage,
+    ContractViolation,
+    PipelineResult,
+    _EstimatorSamplePlan,
+    average_values,
+)
+from divi.pipeline.stages import CircuitSpecStage, MeasurementStage
 from tests._helpers import exact_match
 
 from ._helpers import (
     DummySpecStage,
     FanoutAndSumStage,
+    ones_execute_fn,
     two_group_meta,
     two_group_pipeline_stages,
 )
@@ -152,3 +159,164 @@ def test_default_dry_expand_is_the_real_expand(dummy_pipeline_env):
 
     assert output.batch is batch
     assert output.token is dummy_pipeline_env
+
+
+class _PassThroughFanoutStage(FanoutAndSumStage):
+    """Fans out like its parent but keeps the base class's ``reduce``."""
+
+    reduce = BundleStage.reduce
+
+
+def test_a_stage_without_reduce_passes_its_results_through(dummy_pipeline_env):
+    """A stage without reduce keeps one result per child (calling the base reduce
+    would raise), the measurement below it reducing each child's groups."""
+    pipeline = CircuitPipeline(
+        stages=[
+            DummySpecStage(meta=two_group_meta()),
+            MeasurementStage(),
+            _PassThroughFanoutStage("x", 2),
+        ]
+    )
+
+    result = pipeline.run("x", dummy_pipeline_env, execute_fn=ones_execute_fn)
+
+    assert result == {
+        (("spec", "circ"), ("x", i)): pytest.approx([1.3]) for i in (0, 1)
+    }
+
+
+def test_a_stage_with_reduce_has_it_called_per_group(dummy_pipeline_env, mocker):
+    fanout = FanoutAndSumStage("x", 2)
+    reduce_spy = mocker.spy(fanout, "reduce")
+    pipeline = CircuitPipeline(stages=[CircuitSpecStage(), MeasurementStage(), fanout])
+
+    pipeline.run(
+        {"a": two_group_meta(), "b": two_group_meta()},
+        dummy_pipeline_env,
+        execute_fn=ones_execute_fn,
+    )
+
+    # The last stage reduces first, so each call holds one circuit's raw
+    # per-group values for both of its children.
+    assert [call.args[0] for call in reduce_spy.call_args_list] == [
+        {0: {0: 1.0, 1: 1.0}, 1: {0: 1.0, 1: 1.0}}
+    ] * 2
+
+
+class TestPipelineResultGroupByParamSet:
+    def test_orders_results_by_parameter_set(self):
+        result = PipelineResult({(("param_set", 2),): "c", (("param_set", 0),): "a"})
+
+        assert list(result.group_by_param_set().items()) == [(0, "a"), (2, "c")]
+
+    def test_a_key_without_a_parameter_set_is_set_zero(self):
+        assert PipelineResult({(("ham", 0),): "a"}).group_by_param_set() == {0: "a"}
+
+    def test_dict_values_that_cannot_be_compared_keep_their_order(self):
+        result = PipelineResult(
+            {(("param_set", 1),): {"a": 1}, (("param_set", 0),): {"a": 0}}
+        )
+
+        assert list(result.group_by_param_set()) == [0, 1]
+
+    def test_two_branches_sharing_a_set_are_refused(self):
+        result = PipelineResult(
+            {
+                (("ham", 0), ("param_set", 0)): [1.0],
+                (("ham", 1), ("param_set", 0)): [3.0],
+            }
+        )
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "Several results belong to parameter set 0, including those of "
+                "branch (('ham', 1),); group them with group_by_branch_and_param_set "
+                "instead."
+            ),
+        ):
+            result.group_by_param_set()
+
+    def test_groups_by_branch_then_parameter_set(self):
+        result = PipelineResult(
+            {
+                (("ham", 0), ("param_set", 1)): [2.0],
+                (("ham", 0), ("param_set", 0)): [1.0],
+                (("ham", 1), ("param_set", 0)): [3.0],
+            }
+        )
+
+        assert result.group_by_branch_and_param_set() == {
+            (("ham", 0),): {0: [1.0], 1: [2.0]},
+            (("ham", 1),): {0: [3.0]},
+        }
+
+    def test_one_branch_with_two_results_for_a_set_is_refused(self):
+        result = PipelineResult(
+            {(("ham", 0),): [1.0], (("ham", 0), ("param_set", 0)): [2.0]}
+        )
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "Branch (('ham', 0),) holds two results for parameter set 0."
+            ),
+        ):
+            result.group_by_branch_and_param_set()
+
+
+class TestAverageValues:
+    def test_averages_scalars(self):
+        assert average_values([1.0, 2.0, 3.0]) == pytest.approx(2.0)
+
+    def test_averages_per_observable_lists_elementwise(self):
+        assert average_values([[1.0, 5.0], [3.0, 7.0]]) == pytest.approx([2.0, 6.0])
+        assert average_values([[2.0, 4.0, -2.0], [4.0, 0.0, 2.0]]) == pytest.approx(
+            [3.0, 2.0, 0.0]
+        )
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            pytest.param([np.array([1.0, 5.0]), np.array([3.0, 7.0])], id="ndarray"),
+            pytest.param([(1.0, 5.0), (3.0, 7.0)], id="tuple"),
+        ],
+    )
+    def test_averages_any_per_observable_row_elementwise(self, rows):
+        assert average_values(rows) == pytest.approx([2.0, 6.0])
+
+    @pytest.mark.parametrize(
+        "histograms, expected",
+        [
+            pytest.param(
+                [{"00": 0.8, "11": 0.2}, {"00": 0.6, "11": 0.4}],
+                {"00": 0.7, "11": 0.3},
+                id="two_histograms",
+            ),
+            pytest.param(
+                [{"00": 0.7, "11": 0.3}],
+                {"00": 0.7, "11": 0.3},
+                id="single_histogram_identity",
+            ),
+            pytest.param(
+                [{"00": 0.8, "11": 0.2}, {"01": 0.6, "10": 0.4}],
+                {"00": 0.4, "11": 0.1, "01": 0.3, "10": 0.2},
+                id="disjoint_bitstrings_count_as_zero",
+            ),
+        ],
+    )
+    def test_averages_histograms_over_their_union(self, histograms, expected):
+        result = average_values(histograms)
+
+        assert set(result) == set(expected)
+        for bitstring, probability in expected.items():
+            assert result[bitstring] == pytest.approx(probability)
+
+    def test_averaged_histogram_sums_to_one(self):
+        histograms = [
+            {"00": 0.5, "01": 0.3, "10": 0.15, "11": 0.05},
+            {"00": 0.2, "01": 0.4, "10": 0.1, "11": 0.3},
+            {"00": 0.3, "01": 0.3, "10": 0.2, "11": 0.2},
+        ]
+
+        assert sum(average_values(histograms).values()) == pytest.approx(1.0)

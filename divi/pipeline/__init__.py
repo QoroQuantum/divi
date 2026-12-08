@@ -26,13 +26,6 @@ from ._preprocessor import (
     cost_preprocessor,
     sample_preprocessor,
 )
-from ._result_keys_operations import (
-    extract_param_set_idx,
-    group_by_base_key,
-    reduce_mean,
-    reduce_postprocess_ordered,
-    strip_axis_from_label,
-)
 from ._shot_distribution import ShotDistStrategy
 from .abc import (
     ContractViolation,
@@ -41,6 +34,7 @@ from .abc import (
     NodeKey,
     ResultFormat,
     StageOutput,
+    average_values,
 )
 
 __all__ = [
@@ -59,20 +53,16 @@ __all__ = [
     "PipelineResult",
     "PipelineTrace",
     "ShotDistStrategy",
+    "average_values",
     "SpecStage",
     "Stage",
     "StageInfo",
     "StageOutput",
     "cost_preprocessor",
     "dry_run_pipeline",
-    "extract_param_set_idx",
     "format_dry_run",
     "format_pipeline_tree",
-    "group_by_base_key",
     "NodeKey",
     "ResultFormat",
-    "reduce_mean",
-    "reduce_postprocess_ordered",
     "sample_preprocessor",
-    "strip_axis_from_label",
 ]
