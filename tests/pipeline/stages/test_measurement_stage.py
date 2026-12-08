@@ -60,6 +60,7 @@ from tests.pipeline._helpers import (
     meta_from_circuit,
     meta_with_observable,
     ones_execute_fn,
+    two_group_meta,
     two_group_pipeline_stages,
 )
 
@@ -239,7 +240,6 @@ class TestMeasurementStageResultFormatOverride:
         base_key = (("spec", "circ"),)
         results: ChildResults = {
             base_key + ((OBS_GROUP_AXIS, 0),): {"00": 50, "11": 50},
-            base_key + ((OBS_GROUP_AXIS, 1),): {"01": 30, "10": 70},
         }
 
         # Token with postprocess_fn that should NOT be called
@@ -253,8 +253,21 @@ class TestMeasurementStageResultFormatOverride:
         reduced = stage.reduce(results, env, token)
 
         # Raw results: obs_group axis stripped, values passed through as-is.
-        # Two groups map to the same base_key, so the last one wins (dict update).
-        assert reduced == {base_key: {"01": 30, "10": 70}}
+        assert reduced == {base_key: {"00": 50, "11": 50}}
+
+    def test_counts_override_refuses_several_measurement_bases(self, dummy_simulator):
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "result_format_override=COUNTS reads one histogram per circuit, but "
+                "the observable of (('spec', 'circ'),) needs 2 measurement groups "
+                "in different bases. Use an observable whose terms commute "
+                "qubit-wise, or no override."
+            ),
+        ):
+            build_measurement_pipeline(
+                two_group_meta(), result_format_override=ResultFormat.COUNTS
+            ).run_forward_pass("ignored", PipelineEnv(backend=dummy_simulator))
 
     def test_counts_override_runs_an_identity_only_observable(self):
         backend = RecordingBackend(shots=100)

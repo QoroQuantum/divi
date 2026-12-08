@@ -828,6 +828,17 @@ class MeasurementStage(BundleStage):
                     "one group."
                 )
 
+            if len(surviving_indices) > 1 and self._result_format_override in (
+                ResultFormat.COUNTS,
+                ResultFormat.PROBS,
+            ):
+                raise ContractViolation(
+                    f"result_format_override={self._result_format_override.name} "
+                    f"reads one histogram per circuit, but the observable of {key} "
+                    f"needs {len(surviving_indices)} measurement groups in different "
+                    "bases. Use an observable whose terms commute qubit-wise, or no "
+                    "override."
+                )
             surviving_groups = tuple(measurement_groups[i] for i in surviving_indices)
             measurement_qasms = qasm_factory(
                 surviving_groups, meta.n_qubits, measure_all=measure_all

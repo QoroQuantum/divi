@@ -36,6 +36,7 @@ from divi.pipeline._preprocessor import sample_preprocessor
 from divi.pipeline.abc import (
     BundleStage,
     ChildResults,
+    ContractViolation,
     DiviPerformanceWarning,
     MetaCircuitBatch,
     PipelineEnv,
@@ -51,6 +52,7 @@ from divi.pipeline.stages import (
     PreprocessStage,
     QEMStage,
 )
+from tests._helpers import exact_match
 from tests.pipeline._helpers import (
     DummySpecStage,
     FanoutAndSumStage,
@@ -528,7 +530,9 @@ class TestMeasurementStageReduction:
         trace = pipeline.run_forward_pass(
             {
                 "constant": meta_with_observable(SparsePauliOp("III", 1.0)),
-                "measured": two_group_meta(),
+                "measured": meta_with_observable(
+                    SparsePauliOp.from_list([("ZI", 0.9), ("IZ", 0.4)])
+                ),
             },
             env,
             dry=True,
@@ -540,8 +544,31 @@ class TestMeasurementStageReduction:
 
         metadata = report.stages[-1].metadata
         assert metadata["strategy"] != "analytic"
-        assert metadata["n_groups"] == 2
+        assert metadata["n_groups"] == 1
         assert metadata["n_pauli_terms"] == 2
+
+    def test_a_raw_readout_of_several_measurement_bases_is_refused(
+        self, make_sampling_env
+    ):
+        pipeline = CircuitPipeline(
+            stages=[
+                CircuitSpecStage(),
+                MeasurementStage(result_format_override=ResultFormat.COUNTS),
+            ]
+        )
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "result_format_override=COUNTS reads one histogram per circuit, but "
+                "the observable of (('circuit', 0),) needs 2 measurement groups in "
+                "different bases. Use an observable whose terms commute "
+                "qubit-wise, or no override."
+            ),
+        ):
+            pipeline.run_forward_pass(
+                two_group_meta(), make_sampling_env(100), dry=True
+            )
 
     def test_a_leading_constant_node_leaves_the_measured_nodes_reporting_intact(
         self, make_sampling_env, capsys
