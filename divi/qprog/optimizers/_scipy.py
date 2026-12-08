@@ -47,6 +47,10 @@ _GRADIENT_METHODS = frozenset(
     {ScipyMethod.BFGS, ScipyMethod.L_BFGS_B, ScipyMethod.SLSQP}
 )
 
+#: Methods that ask for the loss and gradient at every point they evaluate;
+#: SLSQP asks for the loss alone at some.
+_FUSED_METHODS = frozenset({ScipyMethod.BFGS, ScipyMethod.L_BFGS_B})
+
 
 class ScipyOptimizer(Optimizer):
     """
@@ -107,6 +111,9 @@ class ScipyOptimizer(Optimizer):
                   leaves each method to its own stopping rules.
                 - jac: Gradient function (used by BFGS, L-BFGS-B and
                   SLSQP).
+                - value_and_jac: Function returning the loss and its gradient
+                  from one evaluation. BFGS and L-BFGS-B use it in place of
+                  ``cost_fn`` and ``jac``.
                 - initial_inverse_hessian: BFGS's starting
                   inverse Hessian, ``(n_params, n_params)``. Defaults to the
                   identity.
@@ -161,6 +168,11 @@ class ScipyOptimizer(Optimizer):
                 else max_iterations
             )
 
+        value_and_jac = kwargs.pop("value_and_jac", None)
+        jac = kwargs.pop("jac", None) if self.method in _GRADIENT_METHODS else None
+        if value_and_jac is not None and self.method in _FUSED_METHODS:
+            cost_fn, jac = value_and_jac, True
+
         options: dict[str, Any] = {"maxiter": maxiter}
         if initial_inverse_hessian is not None:
             options["hess_inv0"] = initial_inverse_hessian
@@ -172,11 +184,7 @@ class ScipyOptimizer(Optimizer):
                 cost_fn,
                 initial_params.reshape(-1),
                 method=self.method.value,
-                jac=(
-                    kwargs.pop("jac", None)
-                    if self.method in _GRADIENT_METHODS
-                    else None
-                ),
+                jac=jac,
                 callback=callback_wrapper,
                 options=options,
             )

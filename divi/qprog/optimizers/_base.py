@@ -117,6 +117,11 @@ class Optimizer(ABC):
                   generator if not provided.
                 - jac (Callable, optional): The program's gradient, used by
                   gradient-based optimizers. Defaults to None.
+                - value_and_jac (Callable, optional): The program's loss and
+                  gradient together, ``params -> (loss, gradient)``, from one
+                  evaluation. Absent when the optimizer's own evaluators
+                  supply ``jac``; an optimizer that evaluates both at every
+                  point may use it in place of ``cost_fn`` and ``jac``.
                 - Evaluators returned by :meth:`build_evaluators` arrive as
                   further keyword arguments.
 

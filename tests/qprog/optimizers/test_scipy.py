@@ -138,6 +138,45 @@ class TestScipyOptimizer:
             assert recorded["jac"] is None
         assert recorded["method"] == method.value
 
+    @pytest.mark.parametrize(
+        ("method", "expected_fun", "expected_jac"),
+        [
+            pytest.param(ScipyMethod.BFGS, "value_and_jac", True, id="bfgs"),
+            pytest.param(ScipyMethod.L_BFGS_B, "value_and_jac", True, id="l-bfgs-b"),
+            pytest.param(ScipyMethod.SLSQP, "cost_fn", "jac", id="slsqp"),
+            pytest.param(ScipyMethod.COBYLA, "cost_fn", None, id="cobyla"),
+            pytest.param(ScipyMethod.NELDER_MEAD, "cost_fn", None, id="nelder-mead"),
+        ],
+    )
+    def test_optimize_hands_each_method_the_evaluators_it_asks_for(
+        self, mocker, method, expected_fun, expected_jac
+    ):
+        minimize = mocker.patch(
+            "divi.qprog.optimizers._scipy.minimize",
+            return_value=OptimizeResult(x=np.zeros(2), fun=0.0),
+        )
+        handed = {
+            "cost_fn": mocker.sentinel.cost_fn,
+            "jac": mocker.sentinel.jac,
+            "value_and_jac": mocker.sentinel.value_and_jac,
+        }
+
+        ScipyOptimizer(method=method).optimize(
+            handed["cost_fn"],
+            np.array([0.5, -0.5]),
+            jac=handed["jac"],
+            value_and_jac=handed["value_and_jac"],
+            max_iterations=3,
+        )
+
+        (fun, _x0), kwargs = minimize.call_args
+        assert fun is handed[expected_fun]
+        assert kwargs["jac"] == (
+            handed[expected_jac] if isinstance(expected_jac, str) else expected_jac
+        )
+        assert "value_and_jac" not in kwargs
+        assert "value_and_jac" not in kwargs["options"]
+
     def test_bfgs_converges_sooner_from_the_exact_inverse_hessian(self):
         curvature = np.diag([1.0, 10.0, 100.0])
 
