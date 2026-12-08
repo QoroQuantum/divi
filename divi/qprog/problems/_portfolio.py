@@ -246,9 +246,10 @@ class _PortfolioBase(BinaryOptimizationProblem):
     def _objective(self, units: np.ndarray) -> np.ndarray:
         """Mean-variance objective of one or more unit vectors (rows)."""
         w = np.asarray(units, dtype=float) / self._total
-        return np.einsum("...i,ij,...j->...", w, self._sigma, w) - (
-            self._risk_tolerance * w @ self._mu
-        )
+        # The variance w Σ w of each row, through a matrix product: a
+        # three-operand einsum skips BLAS and loops over every row and entry.
+        variance = np.sum((w @ self._sigma) * w, axis=-1)
+        return variance - self._risk_tolerance * w @ self._mu
 
     def metrics(self, bitstring: str, *, risk_free: float = 0.0) -> dict[str, float]:
         """Expected return, volatility and Sharpe ratio of the portfolio in ``bitstring``.
