@@ -95,7 +95,7 @@ def _batched_expectation(
     """
     n_histograms = len(shots_dicts)
 
-    # 1. Aggregate unique measured states.
+    # Aggregate unique measured states.
     unique_bitstrings = list(dict.fromkeys(chain.from_iterable(shots_dicts)))
     n_unique_states = len(unique_bitstrings)
     bitstring_to_idx_map = {bs: i for i, bs in enumerate(unique_bitstrings)}
@@ -103,48 +103,39 @@ def _batched_expectation(
         unique_bitstrings, pauli_labels, n_qubits
     )
 
-    totals = np.ones(n_histograms)
+    lengths = np.fromiter(map(len, shots_dicts), dtype=np.intp, count=n_histograms)
+    n_counts = int(lengths.sum())
+    columns = np.fromiter(
+        map(bitstring_to_idx_map.__getitem__, chain.from_iterable(shots_dicts)),
+        dtype=np.intp,
+        count=n_counts,
+    )
+    counts = np.fromiter(
+        chain.from_iterable(shots_dict.values() for shots_dict in shots_dicts),
+        dtype=np.float64,
+        count=n_counts,
+    )
+    rows = np.repeat(np.arange(n_histograms), lengths)
+    totals = np.bincount(rows, weights=counts, minlength=n_histograms)
+    totals[totals == 0] = 1.0
+
     dense_size = n_histograms * n_unique_states
-    n_counts = sum(map(len, shots_dicts))
     index_size = np.dtype(np.intp).itemsize
     dense_bytes = dense_size * np.dtype(np.float64).itemsize
     sparse_bytes = (
         n_counts * (np.dtype(np.float64).itemsize + index_size)
         + (n_histograms + 1) * index_size
     )
-    use_sparse = dense_size > 1_000_000 and sparse_bytes < dense_bytes
-
-    def split_histogram(shots_dict: Mapping[str, int]) -> tuple[np.ndarray, np.ndarray]:
-        size = len(shots_dict)
-        columns = np.fromiter(
-            map(bitstring_to_idx_map.__getitem__, shots_dict), dtype=np.intp, count=size
-        )
-        return columns, np.fromiter(shots_dict.values(), dtype=np.float64, count=size)
-
-    if not use_sparse:
-        count_matrix = np.zeros((n_histograms, n_unique_states))
-        for i, shots_dict in enumerate(shots_dicts):
-            columns, counts = split_histogram(shots_dict)
-            count_matrix[i, columns] = counts
-            totals[i] = counts.sum() or 1.0
-    else:
-        # Large batches usually contain sparse histograms. Build CSR storage in
-        # one allocation instead of materialising every histogram/state pair.
-        indices = np.empty(n_counts, dtype=np.intp)
-        data = np.empty(n_counts, dtype=np.float64)
-        indptr = np.empty(n_histograms + 1, dtype=np.intp)
-        indptr[0] = 0
-        offset = 0
-        for i, shots_dict in enumerate(shots_dicts):
-            size = len(shots_dict)
-            end = offset + size
-            indices[offset:end], data[offset:end] = split_histogram(shots_dict)
-            totals[i] = data[offset:end].sum() or 1.0
-            offset = end
-            indptr[i + 1] = end
+    if dense_size > 1_000_000 and sparse_bytes < dense_bytes:
+        # Large batches usually contain sparse histograms: CSR storage avoids
+        # materialising every histogram/state pair.
+        indptr = np.concatenate(([0], np.cumsum(lengths)))
         count_matrix = csr_matrix(
-            (data, indices, indptr), shape=(n_histograms, n_unique_states)
+            (counts, columns, indptr), shape=(n_histograms, n_unique_states)
         )
+    else:
+        count_matrix = np.zeros((n_histograms, n_unique_states))
+        count_matrix[rows, columns] = counts
 
     return (count_matrix @ eigenvalues.T / totals[:, None]).T
 
@@ -201,15 +192,25 @@ def _counts_to_expvals(
     Returns a ``{position: float}`` dict per branch key, one entry per term of
     the branch's measurement group.
     """
-    members_by_group: defaultdict[
-        tuple[tuple[str, ...], int], list[tuple[tuple, Mapping[str, int]]]
+    members_by_measurement: defaultdict[
+        tuple[NodeKey, int], list[tuple[NodeKey, Mapping[str, int]]]
     ] = defaultdict(list)
     for branch_key, counts in raw.items():
-        _bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
-        group = (tuple(map(str, group_labels)), n_qubits)
-        members_by_group[group].append(
+        measurement = (
+            _find_row_node(row_node, branch_key),
+            cast(int, dict(branch_key)[OBS_GROUP_AXIS]),
+        )
+        members_by_measurement[measurement].append(
             (branch_key, _check_histogram(branch_key, counts))
         )
+    # Measurements in the same basis on the same width share one batched pass.
+    members_by_group: defaultdict[
+        tuple[tuple[str, ...], int], list[tuple[NodeKey, Mapping[str, int]]]
+    ] = defaultdict(list)
+    for (node_key, group_idx), members in members_by_measurement.items():
+        node = batch[node_key]
+        labels = tuple(map(str, node.measurement_groups[group_idx]))
+        members_by_group[(labels, node.n_qubits)].extend(members)
 
     values: ChildResults = {}
     for (labels, n_qubits), members in members_by_group.items():
