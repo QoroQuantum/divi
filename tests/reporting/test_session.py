@@ -98,16 +98,11 @@ class StuckListenerThread(ListenerThreadDouble):
     """Listener double that never terminates."""
 
 
-class DrainThenJoinListener(ListenerThreadDouble):
-    """Listener double that terminates when joined."""
-
-    alive_after_join = False
-
-
-class DeadListenerThread(DrainThenJoinListener):
+class DeadListenerThread(ListenerThreadDouble):
     """Listener double that has already terminated."""
 
     alive_at_start = False
+    alive_after_join = False
 
 
 def blocking_renderer() -> tuple[Callable[..., None], Event, Event]:
@@ -141,25 +136,17 @@ def close_in_thread(session: ProgressSession) -> tuple[Thread, Event, list]:
     return closer, close_finished, close_failures
 
 
-class DrainCompletionEvent:
-    """Acknowledge queued work when shutdown waits for drain progress."""
+class StopObservingQueue(Queue):
+    """Queue that flags when the session queues its stop signal."""
 
-    def __init__(self, event_queue: Queue[ProgressEvent]) -> None:
-        self._event = Event()
-        self._event_queue = event_queue
+    def __init__(self) -> None:
+        super().__init__()
+        self.stop_queued = Event()
 
-    def wait(self, timeout: float | None = None) -> bool:
-        del timeout
-        if self._event_queue.unfinished_tasks > 0:
-            self._event_queue.get_nowait()
-            self._event_queue.task_done()
-        return self._event.is_set()
-
-    def set(self) -> None:
-        self._event.set()
-
-    def is_set(self) -> bool:
-        return self._event.is_set()
+    def put(self, item, block=True, timeout=None) -> None:
+        super().put(item, block, timeout)
+        if item is session_module._STOP:
+            self.stop_queued.set()
 
 
 class _Program:
@@ -221,7 +208,8 @@ def test_queued_session_acknowledges_each_dequeued_event_once(monkeypatch, mocke
         session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
         session.emit(FinishEvent("p", TerminalStatus.SUCCESS))
 
-    assert task_done.call_count == 2
+    # Two events and the stop signal.
+    assert task_done.call_count == 3
     assert event_queue.unfinished_tasks == 0
 
 
@@ -419,8 +407,7 @@ def test_queued_close_uses_bounded_join_and_diagnoses_a_stuck_listener(
     assert listener is not None
     assert listener.started
     assert listener.daemon
-    assert listener.join_timeout is not None
-    assert 0 <= listener.join_timeout <= session_module._LISTENER_JOIN_TIMEOUT
+    assert listener.join_timeout == session_module._LISTENER_CLOSE_TIMEOUT
     diagnosed_exception = diagnose.call_args.args[0]
     assert isinstance(diagnosed_exception, RuntimeError)
     assert "did not terminate" in str(diagnosed_exception)
@@ -464,35 +451,10 @@ def test_close_diagnoses_a_failing_view_closer(mocker):
     assert diagnose.call_args.args[0] is failure
 
 
-def test_queued_close_grants_join_a_fresh_budget_after_near_complete_drain(
-    monkeypatch,
-):
-    event_queue: Queue[ProgressEvent] = Queue()
-    done_event = DrainCompletionEvent(event_queue)
-    DrainThenJoinListener.instance = None
-    clock_values = iter([0.0, 0.19, 0.19])
-    monkeypatch.setattr(session_module, "Queue", lambda: event_queue)
-    monkeypatch.setattr(session_module, "Event", lambda: done_event)
-    monkeypatch.setattr(session_module, "Thread", DrainThenJoinListener)
-    monkeypatch.setattr(session_module, "monotonic", lambda: next(clock_values))
-    monkeypatch.setattr(session_module, "_LISTENER_DRAIN_TIMEOUT", 0.2)
-    monkeypatch.setattr(session_module, "_LISTENER_JOIN_TIMEOUT", 0.2)
-
-    session = make_queued()
-    session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
-    session.close()
-
-    listener = DrainThenJoinListener.instance
-    assert listener is not None
-    assert event_queue.unfinished_tasks == 0
-    assert listener.join_timeout == 0.2
-
-
 def test_queued_close_is_bounded_when_render_blocks_after_dequeue(monkeypatch, mocker):
     render, render_started, release_render = blocking_renderer()
     monkeypatch.setattr(session_module, "log_progress_state", render)
-    monkeypatch.setattr(session_module, "_LISTENER_DRAIN_TIMEOUT", 0.05)
-    monkeypatch.setattr(session_module, "_LISTENER_JOIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(session_module, "_LISTENER_CLOSE_TIMEOUT", 0.05)
     diagnose = mocker.patch.object(session_module, "diagnose_reporting_failure")
     session = make_queued()
     session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 1))
@@ -516,20 +478,17 @@ def test_queued_close_is_bounded_when_render_blocks_after_dequeue(monkeypatch, m
 def test_queued_listener_drains_every_event_queued_before_shutdown_signal(
     monkeypatch,
 ):
-    event_queue: Queue[ProgressEvent] = Queue()
+    event_queue = StopObservingQueue()
     render, render_started, release_render = blocking_renderer()
     monkeypatch.setattr(session_module, "Queue", lambda: event_queue)
     monkeypatch.setattr(session_module, "log_progress_state", render)
-    monkeypatch.setattr(session_module, "_LISTENER_DRAIN_TIMEOUT", 0.05)
     session = make_queued()
     session.emit(RegisterEvent("p", ProgressScope.PROGRAM, "P", 2))
     session.emit(AdvanceEvent("p"))
     assert render_started.wait(timeout=1.0)
 
     closer, close_finished, close_failures = close_in_thread(session)
-    done_event = session._done_event
-    assert done_event is not None
-    assert done_event.wait(timeout=1.0)
+    assert event_queue.stop_queued.wait(timeout=1.0)
     release_render.set()
     closer.join(timeout=2.0)
 

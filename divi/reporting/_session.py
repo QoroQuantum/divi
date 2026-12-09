@@ -11,11 +11,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
-from queue import Empty, Queue
+from queue import Queue
 from threading import Event, Lock, Thread
-from time import monotonic
 from types import TracebackType
-from typing import Any, Concatenate, ParamSpec, Protocol, Self, TypeVar
+from typing import Any, Concatenate, ParamSpec, Protocol, Self, TypeVar, cast
 
 from rich.console import Console
 
@@ -42,8 +41,10 @@ from ._rich import (
 )
 from ._state import ProgressState
 
-_LISTENER_DRAIN_TIMEOUT = 30.0
-_LISTENER_JOIN_TIMEOUT = 5.0
+#: Longest a closing session waits for its listener to apply the queued events.
+_LISTENER_CLOSE_TIMEOUT = 30.0
+#: Queued after the last event; the listener stops when it takes it.
+_STOP = object()
 _PROGRESS_DISABLE_ENV = "DIVI_DISABLE_PROGRESS"
 _PROGRESS_DISABLE_TRUTHY = frozenset({"1", "true", "yes", "on"})
 
@@ -76,13 +77,11 @@ class ProgressSession:
         close_view: CloseViewFn,
         *,
         console: Console,
-        event_queue: Queue[ProgressEvent] | None = None,
-        done_event: Event | None = None,
+        event_queue: Queue[ProgressEvent | object] | None = None,
     ) -> None:
         self.state = state
         self._console = console
         self._queue = event_queue
-        self._done_event = done_event
         self._render = render
         self._close_view = close_view
         self._listener_thread: Thread | None = None
@@ -136,19 +135,17 @@ class ProgressSession:
         else:
             render, close_view = log_progress_state, _close_no_view
 
-        event_queue: Queue[ProgressEvent] = Queue()
-        done_event = Event()
+        event_queue: Queue[ProgressEvent | object] = Queue()
         session = cls(
             state,
             render,
             close_view,
             console=resolved_console,
             event_queue=event_queue,
-            done_event=done_event,
         )
         listener = Thread(
             target=session._listen,
-            args=(event_queue, done_event),
+            args=(event_queue,),
             name="divi-progress-listener",
             daemon=True,
         )
@@ -196,24 +193,11 @@ class ProgressSession:
             self._closed = True
 
     def _shutdown_listener(self) -> None:
-        if (
-            self._queue is None
-            or self._done_event is None
-            or self._listener_thread is None
-        ):
+        if self._queue is None or self._listener_thread is None:
             return
 
-        deadline = monotonic() + _LISTENER_DRAIN_TIMEOUT
-        while self._queue.unfinished_tasks > 0:
-            if not self._listener_thread.is_alive():
-                break
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
-            self._done_event.wait(timeout=min(0.05, remaining))
-
-        self._done_event.set()
-        self._listener_thread.join(timeout=_LISTENER_JOIN_TIMEOUT)
+        self._queue.put(_STOP)
+        self._listener_thread.join(timeout=_LISTENER_CLOSE_TIMEOUT)
         if self._listener_thread.is_alive():
             self._record_failure(
                 RuntimeError("Progress listener did not terminate within timeout"),
@@ -227,14 +211,13 @@ class ProgressSession:
                 include_traceback=False,
             )
 
-    def _listen(self, event_queue: Queue[ProgressEvent], done_event: Event) -> None:
-        while not done_event.is_set() or event_queue.unfinished_tasks > 0:
+    def _listen(self, event_queue: Queue[ProgressEvent | object]) -> None:
+        while True:
+            event = event_queue.get()
             try:
-                event = event_queue.get(timeout=0.1)
-            except Empty:
-                continue
-            try:
-                self._apply_and_render(event)
+                if event is _STOP:
+                    return
+                self._apply_and_render(cast(ProgressEvent, event))
             except Exception as exc:
                 self._record_failure(exc)
             finally:

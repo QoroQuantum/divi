@@ -94,6 +94,8 @@ def diagnose_reporting_failure(exc: Exception, *, include_traceback: bool) -> No
 
 def log_progress_state(state: ProgressState, affected: AbstractSet[Hashable]) -> None:
     """Render affected progress targets through logging."""
+    if not logger.isEnabledFor(logging.INFO):
+        return
     for target_id in affected:
         target = state.get(target_id)
         parts: list[str] = []
