@@ -138,22 +138,36 @@ def _at_statement_start(src: str, index: int) -> bool:
     return index == 0 or src[index - 1] in ";\n"
 
 
-def _declared_size(pattern: re.Pattern[str], src: str) -> int:
-    src = _strip_comments(src)
-    return sum(
-        int(register_size or array_size or 1)
-        for match in pattern.finditer(src)
-        if _at_statement_start(src, match.start())
-        for register_size, array_size in [match.groups()]
-    )
+def _declared_size(
+    pattern: re.Pattern[str], keywords: tuple[str, ...], src: str
+) -> int:
+    """Total size declared by ``pattern``'s statements, which begin with one of
+    ``keywords``; text inside an earlier match is never read as a declaration."""
+    if "/" in src:
+        src = _strip_comments(src)
+    starts = []
+    for keyword in keywords:
+        start = src.find(keyword)
+        while start != -1:
+            starts.append(start)
+            start = src.find(keyword, start + 1)
+    total = end = 0
+    for start in sorted(starts):
+        if start < end or (match := pattern.match(src, start)) is None:
+            continue
+        end = match.end()
+        if _at_statement_start(src, start):
+            register_size, array_size = match.groups()
+            total += int(register_size or array_size or 1)
+    return total
 
 
 def count_qubits(src: str) -> int:
     """Total qubits declared by the program's registers, read without validating it."""
-    return _declared_size(_QUBIT_DECL_RE, src)
+    return _declared_size(_QUBIT_DECL_RE, ("qreg", "qubit"), src)
 
 
 def count_clbits(src: str) -> int:
     """Total classical bits declared by the program's registers, read without
     validating it."""
-    return _declared_size(_CLBIT_DECL_RE, src)
+    return _declared_size(_CLBIT_DECL_RE, ("creg", "bit"), src)

@@ -28,6 +28,7 @@ from qiskit_aer.noise import NoiseModel
 from divi._optional import import_optional
 from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
+from divi.backends._pauli_serde import split_padded_terms
 from divi.backends._results_processing import _reverse_bitstrings
 from divi.backends._shot_allocation import bucket_by_shots, group_shots_into_ranges
 from divi.circuits._payloads import CircuitBatch, CircuitPayload, flatten_bound_payloads
@@ -379,11 +380,14 @@ class QiskitSimulator(CircuitRunner):
         qiskit_circuits = [
             QuantumCircuit.from_qasm_str(qasm) for qasm in circuits.values()
         ]
-        per_circuit_ops, per_circuit_shots = self._decode_per_circuit(
-            [qc.num_qubits for qc in qiskit_circuits],
-            ham_ops,
-            circuit_ham_map,
-            shot_groups,
+        self._reject_shot_groups_with_ham_ops(ham_ops, shot_groups)
+        per_circuit_shots = self._expand_shots(shot_groups, n_circuits)
+        per_circuit_ops = (
+            None
+            if ham_ops is None
+            else split_padded_terms(
+                ham_ops, circuit_ham_map, [qc.num_qubits for qc in qiskit_circuits]
+            )
         )
         if self.track_depth:
             self._depth_history.append([qc.depth() for qc in qiskit_circuits])

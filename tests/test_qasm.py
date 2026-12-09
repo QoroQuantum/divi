@@ -45,6 +45,12 @@ from tests._helpers import exact_match
             id="registers-named-like-keywords",
         ),
         pytest.param(
+            "OPENQASM 2.0;\nqreg\nqubit[3];\ncreg\nbit[2];\n",
+            3,
+            2,
+            id="registers-named-like-keywords-on-the-next-line",
+        ),
+        pytest.param(
             "OPENQASM 2.0;qreg a[2];creg c[1];qreg b[3];", 5, 1, id="one-line"
         ),
         pytest.param(

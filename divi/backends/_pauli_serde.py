@@ -146,6 +146,17 @@ def split_ham_ops_terms_per_circuit(
     return [terms[group] for group in per_circuit]
 
 
+def split_padded_terms(
+    ham_ops: str,
+    circuit_ham_map: Sequence[list[int]] | None,
+    n_qubits: Sequence[int],
+) -> list[list[str]]:
+    """Each circuit's terms after :func:`pad_ham_ops`, whose warning names the
+    caller's caller; lists are shared within a group, so do not mutate them."""
+    padded = pad_ham_ops(ham_ops, circuit_ham_map, n_qubits, stacklevel=4)
+    return split_ham_ops_terms_per_circuit(len(n_qubits), padded, circuit_ham_map)
+
+
 def group_ham_ops(observables: Sequence[str]) -> tuple[str, list[list[int]]]:
     """``ham_ops`` and ``circuit_ham_map`` giving each circuit its observable.
 

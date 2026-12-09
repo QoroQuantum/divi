@@ -146,7 +146,7 @@ def _fit_counts_width(counts: Mapping[str, int], width: int) -> dict[str, int]:
 
     Maestro sizes keys by the highest qubit or classical bit a measurement touches.
     """
-    if not width:
+    if not width or all(len(bits) == width for bits in counts):
         return dict(counts)
     return {bits[:width].ljust(width, "0"): n for bits, n in counts.items()}
 

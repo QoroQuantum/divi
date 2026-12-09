@@ -26,7 +26,7 @@ from divi._optional import import_optional
 from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._config import DeviceConfig, describe_unknown, require_device_config
-from divi.backends._pauli_serde import pad_ham_ops
+from divi.backends._pauli_serde import pad_ham_ops, split_padded_terms
 from divi.backends._results_processing import _fit_counts_width, _reverse_bitstrings
 from divi.backends._shot_allocation import bucket_by_shots, group_shots_into_ranges
 from divi.circuits._payloads import CircuitBatch, CircuitPayload, flatten_bound_payloads
@@ -554,11 +554,14 @@ class QRMIBackend(CircuitRunner):
             raise ValueError("submit_circuits requires at least one payload.")
         labels = list(circuits)
         qasm_strings = list(circuits.values())
-        terms, shots = self._decode_per_circuit(
-            [count_qubits(q) for q in qasm_strings],
-            ham_ops,
-            circuit_ham_map,
-            shot_groups,
+        self._reject_shot_groups_with_ham_ops(ham_ops, shot_groups)
+        shots = self._expand_shots(shot_groups, len(qasm_strings))
+        terms = (
+            None
+            if ham_ops is None
+            else split_padded_terms(
+                ham_ops, circuit_ham_map, [count_qubits(q) for q in qasm_strings]
+            )
         )
         self._record_qasm_depths(qasm_strings)
 

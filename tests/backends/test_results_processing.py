@@ -458,6 +458,8 @@ def test_reverse_bitstrings(inp, expected):
         pytest.param({"1": 3}, 3, {"100": 3}, id="padded"),
         pytest.param({"101": 2}, 2, {"10": 2}, id="truncated"),
         pytest.param({"01": 4}, 0, {"01": 4}, id="no-register"),
+        pytest.param({"01": 4, "10": 1}, 2, {"01": 4, "10": 1}, id="already-fitted"),
+        pytest.param({"01": 4, "1": 1}, 2, {"01": 4, "10": 1}, id="mixed-widths"),
     ],
 )
 def test_fit_counts_width(counts, width, expected):

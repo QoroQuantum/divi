@@ -29,7 +29,7 @@ from qiskit.quantum_info import SparsePauliOp
 from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._config import describe_unknown, reject_unknown_reset
-from divi.backends._pauli_serde import pad_ham_ops
+from divi.backends._pauli_serde import pad_ham_ops, split_padded_terms
 from divi.backends._results_processing import _fit_counts_width
 from divi.circuits._conversions import _sparse_pauli_op_to_ham_string
 from divi.circuits._core import lower_to_basis_gates
@@ -843,11 +843,14 @@ class MaestroSimulator(CircuitRunner):
         circuits = flatten_bound_payloads(payloads)
         circuit_labels = list(circuits.keys())
         qasm_strings = list(circuits.values())
-        per_circuit_terms, per_circuit_shots = self._decode_per_circuit(
-            [count_qubits(q) for q in qasm_strings],
-            ham_ops,
-            circuit_ham_map,
-            shot_groups,
+        self._reject_shot_groups_with_ham_ops(ham_ops, shot_groups)
+        per_circuit_shots = self._expand_shots(shot_groups, len(qasm_strings))
+        per_circuit_terms = (
+            None
+            if ham_ops is None
+            else split_padded_terms(
+                ham_ops, circuit_ham_map, [count_qubits(q) for q in qasm_strings]
+            )
         )
 
         self._record_qasm_depths(qasm_strings)
