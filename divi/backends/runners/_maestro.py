@@ -11,6 +11,7 @@ import re
 import time
 import warnings
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from itertools import pairwise
@@ -111,7 +112,14 @@ def _estimate_batch(
     return ExecutionResult(results=results, run_time=raw["time_taken"])
 
 
-@functools.lru_cache(maxsize=256)
+_ADJOINT_LOCK = Lock()
+_ADJOINT_PROGRAMS: OrderedDict[
+    tuple[str, tuple[str, ...]],
+    tuple["maestro.AdjointProgram", np.ndarray, np.ndarray] | str,
+] = OrderedDict()
+_ADJOINT_MIN_PROGRAMS = 256
+
+
 def _compile_adjoint_template(
     circuit: str, parameter_names: tuple[str, ...]
 ) -> tuple["maestro.AdjointProgram", np.ndarray, np.ndarray] | str:
@@ -187,12 +195,27 @@ def _compile_adjoint_programs(
     """Each payload's adjoint program with the map from its parameters to the
     program's gate angles.
 
+    Compilations, and the reasons a circuit cannot be compiled, are kept for the
+    most recently used circuits: at least 256, and every circuit of the latest
+    request, so a repeated request is compiled once.
+
     Raises:
         VJPUnavailableError: If a circuit cannot be differentiated.
     """
+    keys = [(payload.circuit, payload.parameter_names) for payload in payloads]
+    capacity = max(_ADJOINT_MIN_PROGRAMS, len(set(keys)))
     compiled = []
-    for payload in payloads:
-        program = _compile_adjoint_template(payload.circuit, payload.parameter_names)
+    for key in keys:
+        with _ADJOINT_LOCK:
+            program = _ADJOINT_PROGRAMS.get(key)
+            if program is not None:
+                _ADJOINT_PROGRAMS.move_to_end(key)
+        if program is None:
+            program = _compile_adjoint_template(*key)
+            with _ADJOINT_LOCK:
+                _ADJOINT_PROGRAMS[key] = program
+                while len(_ADJOINT_PROGRAMS) > capacity:
+                    _ADJOINT_PROGRAMS.popitem(last=False)
         if isinstance(program, str):
             raise VJPUnavailableError(program)
         compiled.append(program)
@@ -249,7 +272,7 @@ def _vjp_result_entries(
 
 
 # Compiled programs are native objects; free them before interpreter shutdown.
-atexit.register(_compile_adjoint_template.cache_clear)
+atexit.register(_ADJOINT_PROGRAMS.clear)
 
 
 _ID_GATE_RE = re.compile(r"\bid\s+(q\[\d+\])\s*;")

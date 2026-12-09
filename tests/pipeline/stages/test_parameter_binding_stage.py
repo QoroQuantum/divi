@@ -13,7 +13,7 @@ from qiskit.circuit import Parameter
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.circuits import MetaCircuit, dag_to_qasm_body
+from divi.circuits import MetaCircuit, _qasm_template, dag_to_qasm_body
 from divi.circuits.quepp import QuEPP
 from divi.circuits.zne import ZNE
 from divi.pipeline import (
@@ -31,11 +31,13 @@ from divi.pipeline.stages import (
 from divi.pipeline.stages._parameter_binding_stage import _validate_param_sets
 from tests._helpers import exact_match
 from tests.pipeline._helpers import (
+    N_MANY_BODIES,
     DummySpecStage,
     FakeBackend,
     assert_builds_without_performance_warning,
     param_set_execute_fn,
     run_binding_pipeline,
+    run_binding_pipeline_twice,
     stage_body_tags,
     two_group_meta,
 )
@@ -302,6 +304,19 @@ class TestParameterBindingStage:
 
     def test_does_not_force_upstream_dag_materialization(self):
         assert ParameterBindingStage().consumes_dag_bodies is False
+
+    def test_templates_are_built_once_across_evaluations(
+        self, dummy_pipeline_env, mocker
+    ):
+        _qasm_template._template_cached.cache_clear()
+        split = mocker.spy(_qasm_template, "_param_regex")
+
+        _, second = run_binding_pipeline_twice(dummy_pipeline_env.backend)
+
+        assert split.call_count == N_MANY_BODIES
+        (node,) = second.values()
+        assert len(node.qasm_bodies) == N_MANY_BODIES
+        assert all("rx(0.3) q[0];" in body for _tag, body in node.qasm_bodies)
 
 
 def _qasm_payload_backend() -> FakeBackend:

@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import functools
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -18,7 +17,7 @@ from divi.circuits._conversions import (
     _format_bound_param,
     _real_float_array,
 )
-from divi.circuits._qasm_template import _template_cached
+from divi.circuits._qasm_template import QASMTemplate, _template_cached
 from divi.pipeline.abc import (
     PARAM_SET_AXIS,
     BundleStage,
@@ -154,23 +153,18 @@ def _serialize_circuit_bodies(node: MetaCircuit) -> tuple[tuple[tuple, str], ...
     )
 
 
-def _fast_prepare(
-    node: MetaCircuit,
-    body_tag: tuple,
-    dag: DAGCircuit,
-    *,
-    prefix_index: PrefixIndex,
-):
-    """Build a parametric QASM template for one body.
-
-    Prefers the per-sample partial body parked in
-    :attr:`~divi.circuits.MetaCircuit.qasm_bodies` (populated by upstream
-    stages such as :class:`~divi.pipeline.stages.DataBindingStage`'s template
-    fast path), falling back to deriving from the body DAG otherwise.
-    """
+def _build_templates(node: MetaCircuit) -> dict[tuple, QASMTemplate]:
+    """A parametric QASM template for each body of ``node``, by body tag."""
     param_names = tuple(p.name for p in node.parameters)
-    body = _lookup_or_serialize(prefix_index, body_tag, dag, node.precision)
-    return _template_cached(body, param_names)
+    return {
+        tag: _template_cached(body, param_names)
+        for tag, body in node.derive(_serialize_circuit_bodies)
+    }
+
+
+def _set_parametric_bodies(node: MetaCircuit) -> MetaCircuit:
+    """``node`` with its parametric QASM bodies in ``qasm_bodies``."""
+    return node.set_qasm_bodies(node.derive(_serialize_circuit_bodies))
 
 
 def _fast_convert(node: MetaCircuit, values: np.ndarray) -> tuple[str, ...]:
@@ -191,8 +185,8 @@ def _fast_emit(node: MetaCircuit, template, formatted: Sequence[str]) -> str:
 def _slow_prepare(node: MetaCircuit, _body_tag: tuple, dag: DAGCircuit):
     """Convert a body DAG to a QuantumCircuit once, before the param-set loop.
 
-    ``_body_tag`` is accepted for signature symmetry with :func:`_fast_prepare`
-    but unused — the slow path always derives from the DAG.
+    ``_body_tag`` is accepted for the shared ``prepare`` signature but unused —
+    the slow path always derives from the DAG.
     """
     return dag_to_circuit(dag)
 
@@ -306,14 +300,14 @@ class ParameterBindingStage(BundleStage):
             if len(node.parameters) == 0:
                 # No weights to bind, but bodies may still carry per-sample data
                 # baked in by DataBindingStage (parked in qasm_bodies).
-                out[key] = node.set_qasm_bodies(_serialize_circuit_bodies(node))
+                out[key] = node.derive(_set_parametric_bodies)
                 continue
 
-            prefix_index = _build_prefix_index(node.qasm_bodies)
+            templates = node.derive(_build_templates)
             bound = _iterate_bodies_over_param_sets(
                 node,
                 param_sets,
-                prepare=functools.partial(_fast_prepare, prefix_index=prefix_index),
+                prepare=lambda _node, tag, _dag: templates[tag],
                 emit=_fast_emit,
                 convert=_fast_convert,
             )
@@ -352,10 +346,7 @@ class ParameterBindingStage(BundleStage):
         """
         # Parameters are left intact: their presence is the "this is a payload"
         # signal and supplies the payload's parameter_names.
-        return {
-            key: node.set_qasm_bodies(_serialize_circuit_bodies(node))
-            for key, node in batch.items()
-        }
+        return {key: node.derive(_set_parametric_bodies) for key, node in batch.items()}
 
     def _run_dry(
         self, batch: MetaCircuitBatch, param_sets: np.ndarray

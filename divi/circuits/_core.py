@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property, lru_cache
 from math import gcd, lcm
+from typing import Any, TypeVar
 
 import numpy as np
 from qiskit.circuit import Parameter, ParameterExpression, QuantumCircuit
@@ -29,6 +30,8 @@ from qiskit.transpiler.passes import (
 
 from divi.circuits._types import QASMTag, ResultFormat
 from divi.hamiltonians._term_ops import _assert_hermitian_spo
+
+_T = TypeVar("_T")
 
 # QASM2 gate name per Qiskit gate name: the basis every MetaCircuit body is
 # lowered to.
@@ -106,7 +109,7 @@ def lower_to_basis_gates(
 
 def _lower_to_emitted_gates(dag: DAGCircuit) -> DAGCircuit:
     """``dag``, rewritten into basis gates if it holds any other instruction."""
-    if all(node.op.name in _QASM2_EMITTED for node in dag.op_nodes()):
+    if dag.count_ops(recurse=False).keys() <= _QASM2_EMITTED.keys():
         return dag
     return circuit_to_dag(lower_to_basis_gates(dag_to_circuit(dag)))
 
@@ -355,6 +358,11 @@ class MetaCircuit:
     )
     """The bodies already lowered, so copies that keep them skip the check."""
 
+    _derived: dict[Callable[..., Any], Any] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
+    """Values :meth:`derive` computed from this circuit; never copied to another."""
+
     def __post_init__(self):
         """Lower the bodies to the emitter's gates and validate the shape."""
         if not self.circuit_bodies:
@@ -458,6 +466,14 @@ class MetaCircuit:
             else _combine_occurrence_frequencies([body[index] for body in occurrences])
             for index in range(len(self.parameters))
         )
+
+    def derive(self, build: Callable[[MetaCircuit], _T]) -> _T:
+        """``build(self)``, computed on the first call with ``build`` and reused
+        for as long as this circuit lives. ``build`` must depend only on the
+        circuit."""
+        if build not in self._derived:
+            self._derived[build] = build(self)
+        return self._derived[build]
 
     def set_circuit_bodies(
         self, bodies: Sequence[tuple[QASMTag, DAGCircuit]]

@@ -296,7 +296,7 @@ class DataBindingStage(BundleStage):
         All variants share the incoming body DAG reference in
         ``circuit_bodies``; the per-sample data substitution lives in
         ``qasm_bodies`` keyed by ``body_tag``.
-        :meth:`ParameterBindingStage._fast_prepare` consults that field
+        :class:`~divi.pipeline.stages.ParameterBindingStage` consults that field
         before falling back to deriving a body from the DAG.
         """
         out: MetaCircuitBatch = {}

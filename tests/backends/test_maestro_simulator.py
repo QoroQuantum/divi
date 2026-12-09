@@ -1613,6 +1613,15 @@ def _central_difference_vjp(payload, values, cotangent, step=1e-6):
     )
 
 
+def _distinct_vjp_payloads(n, *, offset):
+    """``n`` payloads whose circuits differ in one constant angle."""
+    tail = "rx(w_1) q[1];\nrz(w_2) q[2];\n"
+    return [
+        _parametric_payload(f"ry(w_0 + {offset + i / 1000}) q[0];\n{tail}")
+        for i in range(n)
+    ]
+
+
 class TestVectorJacobianProducts:
     @pytest.mark.parametrize(
         "body",
@@ -1672,7 +1681,7 @@ class TestVectorJacobianProducts:
     ):
         sim = default_test_simulator
         cotangents = {label: np.zeros(3) for label, _values in payload.parameter_sets}
-        maestro_module._compile_adjoint_template.cache_clear()
+        maestro_module._ADJOINT_PROGRAMS.clear()
         parser = mocker.spy(maestro_module.maestro, "QasmToCirc")
         with pytest.raises(VJPUnavailableError):
             sim.submit_vjp([payload], ham_ops=_VJP_HAM_OPS, cotangents=cotangents)
@@ -1694,7 +1703,7 @@ class TestVectorJacobianProducts:
         row = tuple(np.random.default_rng(4).uniform(-1.0, 1.0, 16))
         payload = _parametric_payload(body, rows=(row,), parameters=names)
         cotangents = {"row_0": _VJP_COTANGENTS["row_0"]}
-        maestro_module._compile_adjoint_template.cache_clear()
+        maestro_module._ADJOINT_PROGRAMS.clear()
         parser = mocker.spy(maestro_module.maestro, "QasmToCirc")
 
         result = default_test_simulator.submit_vjp(
@@ -1708,6 +1717,28 @@ class TestVectorJacobianProducts:
             rtol=0,
             atol=1e-7,
         )
+
+    def test_a_request_of_many_circuits_is_compiled_once(
+        self, mocker, default_test_simulator
+    ):
+        large = _distinct_vjp_payloads(300, offset=0.0)
+        mocker.patch.dict(maestro_module._ADJOINT_PROGRAMS, clear=True)
+        default_test_simulator.submit_vjp(
+            large, ham_ops=_VJP_HAM_OPS, cotangents=_VJP_COTANGENTS
+        )
+        parser = mocker.spy(maestro_module.maestro, "QasmToCirc")
+
+        default_test_simulator.submit_vjp(
+            large, ham_ops=_VJP_HAM_OPS, cotangents=_VJP_COTANGENTS
+        )
+        assert parser.call_count == 0
+
+        default_test_simulator.submit_vjp(
+            _distinct_vjp_payloads(10, offset=1.0),
+            ham_ops=_VJP_HAM_OPS,
+            cotangents=_VJP_COTANGENTS,
+        )
+        assert len(maestro_module._ADJOINT_PROGRAMS) == 256
 
     def test_tracked_depths_have_one_entry_per_row(self, make_maestro_simulator):
         sim = make_maestro_simulator(track_depth=True)

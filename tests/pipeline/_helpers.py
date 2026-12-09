@@ -200,6 +200,17 @@ class StatefulFanoutStage(FanoutAndSumStage):
         return (env.evaluation_counter,)
 
 
+def _build_binding_pipeline(meta: MetaCircuit) -> CircuitPipeline:
+    """The canonical spec → measure → param-bind pipeline over ``meta``."""
+    return CircuitPipeline(
+        stages=[
+            DummySpecStage(meta=meta),
+            MeasurementStage(),
+            ParameterBindingStage(),
+        ]
+    )
+
+
 def run_binding_pipeline(
     meta: MetaCircuit,
     *,
@@ -210,15 +221,41 @@ def run_binding_pipeline(
     """Drive ``meta`` through the canonical spec → measure → param-bind forward
     pass and return the trace. Covers the dominant per-test pipeline shape;
     tests that vary the stage order (path-selection) build their own list."""
-    pipeline = CircuitPipeline(
-        stages=[
-            DummySpecStage(meta=meta),
-            MeasurementStage(),
-            ParameterBindingStage(),
-        ]
-    )
     env = PipelineEnv(backend=backend, param_sets=param_sets)
-    return pipeline.run_forward_pass(input_key, env)
+    return _build_binding_pipeline(meta).run_forward_pass(input_key, env)
+
+
+#: More bodies than a 256-entry cache holds.
+N_MANY_BODIES = 300
+
+
+def build_many_body_meta() -> MetaCircuit:
+    """A ``theta``/``phi`` circuit with ``N_MANY_BODIES`` bodies of distinct text."""
+    theta, phi = Parameter("theta"), Parameter("phi")
+    bodies = []
+    for i in range(N_MANY_BODIES):
+        qc = QuantumCircuit(1)
+        qc.rx(theta, 0)
+        qc.rz(phi, 0)
+        qc.ry(0.001 * (i + 1), 0)
+        bodies.append(((("body", i),), circuit_to_dag(qc)))
+    return MetaCircuit(
+        circuit_bodies=tuple(bodies),
+        parameters=(theta, phi),
+        observable=SparsePauliOp("Z"),
+    )
+
+
+def run_binding_pipeline_twice(backend) -> list[MetaCircuitBatch]:
+    """Final batches of two forward passes of one binding pipeline over
+    :func:`build_many_body_meta`, at different points."""
+    pipeline = _build_binding_pipeline(build_many_body_meta())
+    return [
+        pipeline.run_forward_pass(
+            "x", PipelineEnv(backend=backend, param_sets=[point])
+        ).final_batch
+        for point in ([1.5, 2.7], [0.3, 0.4])
+    ]
 
 
 def stage_output(trace: PipelineTrace, stage_name: str) -> MetaCircuit:

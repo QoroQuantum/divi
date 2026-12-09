@@ -238,26 +238,27 @@ def dag_to_qasm_body(dag: DAGCircuit, precision: int = DEFAULT_PRECISION) -> str
         ValueError: if *dag* contains any other instruction.
     """
     qubit_index = {q: i for i, q in enumerate(dag.qubits)}
+    # Each distinct operand tuple is rendered once.
+    operands: dict[tuple, str] = {}
     parts: list[str] = []
     for node in dag.topological_op_nodes():
-        inst_name = node.op.name
+        op = node.op
         try:
-            gate = _QASM2_EMITTED[inst_name]
+            gate = _QASM2_EMITTED[op.name]
         except KeyError as e:
             raise ValueError(
-                f"Instruction {inst_name!r} not supported by the QASM body "
+                f"Instruction {op.name!r} not supported by the QASM body "
                 "emitter. Decompose to basis gates before calling dag_to_qasm_body."
             ) from e
-        if node.op.params:
-            args = (
-                "("
-                + ",".join(_format_gate_param(p, precision) for p in node.op.params)
-                + ")"
-            )
+        qargs = node.qargs
+        qubits = operands.get(qargs)
+        if qubits is None:
+            qubits = operands[qargs] = ",".join(f"q[{qubit_index[q]}]" for q in qargs)
+        if op.params:
+            args = ",".join(_format_gate_param(p, precision) for p in op.params)
+            parts.append(f"{gate}({args}) {qubits};\n")
         else:
-            args = ""
-        qubits = ",".join(f"q[{qubit_index[q]}]" for q in node.qargs)
-        parts.append(f"{gate}{args} {qubits};\n")
+            parts.append(f"{gate} {qubits};\n")
     return "".join(parts)
 
 

@@ -23,7 +23,10 @@ def is_number_type(kind: type) -> bool:
 
 
 def is_integer(value: Any) -> bool:
-    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+    """Whether ``value`` is an integer, ``bool`` excluded."""
+    return type(value) is int or (
+        isinstance(value, numbers.Integral) and not isinstance(value, bool)
+    )
 
 
 class Template(NamedTuple):

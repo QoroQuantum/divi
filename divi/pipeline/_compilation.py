@@ -8,7 +8,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import numpy as np
-from qiskit.circuit import Parameter
 
 from divi.circuits import CircuitPayload, MetaCircuit, dag_to_qasm_body
 from divi.circuits._conversions import _real_float_array
@@ -154,12 +153,22 @@ def _batch_has_free_parameters(batch: Mapping[Any, MetaCircuit]) -> bool:
     return any(node.parameters for node in batch.values())
 
 
-def _select_present_columns(parameters: Sequence[Parameter], body: str) -> list[int]:
-    """Return the indices of the ``parameters`` that ``body`` references."""
-    if not parameters:
-        return []
-    names = tuple(parameter.name for parameter in parameters)
-    return sorted(set(_template_cached(body, names).slot_indices))
+def _serialize_bodies(node: MetaCircuit) -> tuple[tuple[tuple, str], ...]:
+    """The bodies :func:`_compile_batch` lowers: rendered QASM when the binding
+    stage has run, the DAGs serialised otherwise."""
+    return node.qasm_bodies or tuple(
+        (tag, dag_to_qasm_body(dag, precision=node.precision))
+        for tag, dag in node.circuit_bodies
+    )
+
+
+def _select_present_columns(node: MetaCircuit) -> dict[tuple, list[int]]:
+    """The indices of the ``node.parameters`` each body references, by body tag."""
+    names = tuple(parameter.name for parameter in node.parameters)
+    return {
+        tag: sorted(set(_template_cached(body, names).slot_indices))
+        for tag, body in node.derive(_serialize_bodies)
+    }
 
 
 def _map_rows_to_nodes(
@@ -260,15 +269,11 @@ def _compile_batch(
         _require_measurements(batch_key, node)
         preamble = _build_preamble(node.n_qubits, node.n_clbits)
 
-        # Rendered bodies take precedence when the binding stage has run;
-        # otherwise serialize the DAGs on demand.
-        bodies = node.qasm_bodies or tuple(
-            (tag, dag_to_qasm_body(dag, precision=node.precision))
-            for tag, dag in node.circuit_bodies
-        )
+        bodies = node.derive(_serialize_bodies)
+        columns_by_tag = node.derive(_select_present_columns) if node.parameters else {}
 
         for body_tag, body in bodies:
-            columns = _select_present_columns(node.parameters, body)
+            columns = columns_by_tag.get(body_tag, [])
             parameters = tuple(node.parameters[i] for i in columns)
             present_values = param_array[:, columns]
             for meas_tag, meas_qasm in node.measurement_qasms:

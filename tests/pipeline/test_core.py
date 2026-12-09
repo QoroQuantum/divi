@@ -27,7 +27,7 @@ from divi.backends import (
     JobStatus,
     MaestroConfig,
 )
-from divi.circuits import MetaCircuit
+from divi.circuits import MetaCircuit, _qasm_template
 from divi.circuits._conversions import _format_bound_param
 from divi.circuits._payloads import flatten_bound_payloads
 from divi.circuits.qem import _NoMitigation
@@ -97,6 +97,7 @@ from tests.qprog._helpers import build_unknown_frequencies_message
 
 from ._helpers import (
     DROPPED_RESULT_MESSAGE,
+    N_MANY_BODIES,
     DummySpecStage,
     ExpvalBackendSpy,
     FakeBackend,
@@ -114,6 +115,7 @@ from ._helpers import (
     ones_execute_fn,
     parametric_twirlable_meta,
     run_binding_pipeline,
+    run_binding_pipeline_twice,
     two_group_meta,
     two_group_pipeline_stages,
 )
@@ -655,6 +657,20 @@ class TestCompileQasmPayloadBatch:
             (1.5, 2.7),
             (3.0, 4.0),
         ]
+
+    def test_payload_columns_are_found_once_across_evaluations(self, mocker):
+        batches = run_binding_pipeline_twice(FakeBackend(resolves_parameters=True))
+        _qasm_template._template_cached.cache_clear()
+        split = mocker.spy(_qasm_template, "_param_regex")
+
+        payloads = [_compile_batch(batch, [[0.0, 0.0]])[0] for batch in batches]
+
+        assert split.call_count == N_MANY_BODIES
+        assert all(
+            payload.parameter_names == ("theta", "phi")
+            for compiled in payloads
+            for payload in compiled
+        )
 
     def test_a_body_referencing_no_parameter_gets_rows_without_values(self):
         qc = QuantumCircuit(1)

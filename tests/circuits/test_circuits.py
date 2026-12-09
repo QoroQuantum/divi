@@ -128,6 +128,26 @@ class TestMetaCircuit:
         copied.set_observable(obs)
         assert check.call_count == 2
 
+    def test_derive_builds_once_per_circuit_and_not_for_its_copies(
+        self, plain_dag, mocker
+    ):
+        build = mocker.Mock(side_effect=lambda meta: meta.n_qubits)
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
+
+        assert meta.derive(build) == meta.derive(build) == 2
+        assert build.call_count == 1
+        assert meta.set_qasm_bodies(()).derive(build) == 2
+        assert build.call_count == 2
+
+    def test_derive_retries_a_build_that_raised(self, plain_dag, mocker):
+        build = mocker.Mock(side_effect=[RuntimeError("transient"), 7])
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
+
+        with pytest.raises(RuntimeError, match=exact_match("transient")):
+            meta.derive(build)
+
+        assert meta.derive(build) == 7
+
     def test_set_group_shots_refuses_an_empty_allocation_list(self, plain_dag):
         meta = MetaCircuit(circuit_bodies=(((), plain_dag),))
         with pytest.raises(
