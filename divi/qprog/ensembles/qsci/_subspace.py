@@ -14,6 +14,7 @@ statevector is ever built.
 
 from collections.abc import Iterable, Sequence
 
+import numba
 import numpy as np
 from qiskit.quantum_info import SparsePauliOp
 from scipy.sparse import block_array, csc_array
@@ -29,6 +30,10 @@ _MAX_CHUNK_ENTRIES = 20_000_000
 
 #: ``i**n`` for ``n`` taken modulo 4.
 _I_POWERS = np.array([1, 1j, -1, -1j])
+
+#: SplitMix64's finaliser multipliers, which spread a row's bits over its hash.
+_MIX_1 = np.uint64(0xBF58476D1CE4E5B9)
+_MIX_2 = np.uint64(0x94D049BB133111EB)
 
 
 def _n_limbs(n_qubits: int) -> int:
@@ -72,13 +77,67 @@ def limbs_to_configs(limbs: np.ndarray, n_qubits: int) -> list[str]:
     return [row.tobytes().decode("ascii") for row in chars]
 
 
-def _keys(limbs: np.ndarray) -> np.ndarray:
-    """One sortable, comparable key per limb row."""
-    return (
-        np.ascontiguousarray(limbs)
-        .view(np.dtype((np.void, 8 * limbs.shape[1])))
-        .ravel()
-    )
+@numba.njit(cache=True)
+def _hash_row(rows: np.ndarray, i: int) -> np.uint64:
+    """Row ``i`` folded limb by limb through SplitMix64's finaliser."""
+    h = np.uint64(0)
+    for k in range(rows.shape[1]):
+        h ^= rows[i, k]
+        h = (h ^ (h >> np.uint64(30))) * _MIX_1
+        h = (h ^ (h >> np.uint64(27))) * _MIX_2
+        h ^= h >> np.uint64(31)
+    return h
+
+
+@numba.njit(cache=True)
+def _is_same_row(a: np.ndarray, i: int, b: np.ndarray, j: int) -> bool:
+    """Whether row ``i`` of ``a`` equals row ``j`` of ``b``."""
+    for k in range(a.shape[1]):
+        if a[i, k] != b[j, k]:
+            return False
+    return True
+
+
+@numba.njit(cache=True)
+def _index_rows(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Group equal rows: each group's first row, in order of appearance, each
+    row's group, and an open-addressing table of the groups for
+    :func:`_find_rows`."""
+    n_rows = rows.shape[0]
+    size = 2
+    while size < 2 * n_rows:
+        size *= 2
+    mask = np.uint64(size - 1)
+    slots = np.full(size, -1, dtype=np.int32)
+    first = np.empty(n_rows, dtype=np.int64)
+    group = np.empty(n_rows, dtype=np.int64)
+    n_groups = 0
+    for i in range(n_rows):
+        slot = _hash_row(rows, i) & mask
+        while slots[slot] >= 0 and not _is_same_row(rows, first[slots[slot]], rows, i):
+            slot = (slot + np.uint64(1)) & mask
+        if slots[slot] < 0:
+            slots[slot] = n_groups
+            first[n_groups] = i
+            n_groups += 1
+        group[i] = slots[slot]
+    return first[:n_groups].copy(), group, slots
+
+
+@numba.njit(cache=True)
+def _find_rows(table: np.ndarray, slots: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Each row's position in ``table``, whose rows :func:`_index_rows` indexed
+    into ``slots``, or ``-1`` if absent."""
+    mask = np.uint64(slots.size - 1)
+    found = np.full(rows.shape[0], -1, dtype=np.int64)
+    for i in range(rows.shape[0]):
+        slot = _hash_row(rows, i) & mask
+        while slots[slot] >= 0:
+            if _is_same_row(table, slots[slot], rows, i):
+                found[i] = slots[slot]
+                break
+            slot = (slot + np.uint64(1)) & mask
+    return found
 
 
 def _parity(masks: np.ndarray) -> np.ndarray:
@@ -89,16 +148,17 @@ def _parity(masks: np.ndarray) -> np.ndarray:
 def _reduce_by_determinant(
     dets: np.ndarray, amplitudes: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sum ``amplitudes`` over equal rows of ``dets``."""
+    """Sum ``amplitudes`` over equal rows of ``dets``, in order of first
+    appearance."""
     if dets.shape[0] == 0:
         return dets, amplitudes
-    keys = _keys(dets)
-    order = np.argsort(keys, kind="stable")
-    keys, dets, amplitudes = keys[order], dets[order], amplitudes[order]
-    boundary = np.ones(keys.size, dtype=bool)
-    boundary[1:] = keys[1:] != keys[:-1]
-    starts = np.flatnonzero(boundary)
-    return dets[starts], np.add.reduceat(amplitudes, starts)
+    first, group, _ = _index_rows(dets)
+    sums = np.bincount(group, weights=amplitudes.real, minlength=first.size)
+    if np.iscomplexobj(amplitudes):
+        sums = sums + 1j * np.bincount(
+            group, weights=amplitudes.imag, minlength=first.size
+        )
+    return dets[first], sums
 
 
 def _validate_operator(operator: SparsePauliOp, name: str) -> SparsePauliOp:
@@ -162,15 +222,11 @@ class ConfigurationSubspace:
             factors.real.copy() if np.abs(factors.imag).max() <= 1e-12 else factors
         )
 
-        keys = _keys(x_masks)
-        self._term_order = np.argsort(keys, kind="stable")
-        sorted_keys = keys[self._term_order]
-        boundary = np.ones(sorted_keys.size, dtype=bool)
-        boundary[1:] = sorted_keys[1:] != sorted_keys[:-1]
-        self._group_starts = np.flatnonzero(boundary)
-        self._group_counts = np.diff(np.append(self._group_starts, sorted_keys.size))
-        self._flips = x_masks[self._term_order][self._group_starts]
-        self._flip_keys = sorted_keys[self._group_starts]
+        first, group, self._flip_slots = _index_rows(x_masks)
+        self._term_order = np.argsort(group, kind="stable")
+        self._group_counts = np.bincount(group)
+        self._group_starts = np.cumsum(self._group_counts) - self._group_counts
+        self._flips = x_masks[first]
 
         flip_free = ~x_masks.any(axis=1)
         self._diagonal_z = self._z_masks[flip_free]
@@ -266,12 +322,9 @@ class ConfigurationSubspace:
     def _lookup(self, flips: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Positions in ``flips`` that some Pauli term flips by, and the term
         group each belongs to."""
-        keys = _keys(flips)
-        position = np.clip(
-            np.searchsorted(self._flip_keys, keys), 0, self._flip_keys.size - 1
-        )
-        hit = np.flatnonzero(self._flip_keys[position] == keys)
-        return hit, position[hit]
+        groups = _find_rows(self._flips, self._flip_slots, flips)
+        hit = np.flatnonzero(groups >= 0)
+        return hit, groups[hit]
 
     def _group_terms(self, groups: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Term indices of the given flip groups, and each group's offset into
@@ -446,7 +499,7 @@ class ConfigurationSubspace:
             raise ValueError("Solve the eigensystem before computing contributions.")
 
         n_configs = len(self.configs)
-        sorted_keys = np.sort(_keys(self._dets))
+        _, _, det_slots = _index_rows(self._dets)
         cumulative = np.cumsum(self._group_counts)
         term_budget = max(1, _MAX_CHUNK_ENTRIES // (n_configs * self._n_limbs))
 
@@ -483,11 +536,7 @@ class ConfigurationSubspace:
                 targets, (collapsed * self.eigenvector[None]).ravel()
             )
 
-            target_keys = _keys(dets)
-            position = np.clip(
-                np.searchsorted(sorted_keys, target_keys), 0, sorted_keys.size - 1
-            )
-            keep = sorted_keys[position] != target_keys
+            keep = _find_rows(self._dets, det_slots, dets) < 0
             if amplitude_cutoff > 0:
                 keep &= np.abs(amplitudes) > amplitude_cutoff
             pending.append((dets[keep], amplitudes[keep]))
