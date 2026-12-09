@@ -235,6 +235,21 @@ def test_best_transfers_keep_the_budget_within_each_cap(n_moves):
         assert objective == pytest.approx(float(problem._objective(moved)))
 
 
+@pytest.mark.parametrize("make", [_make_selection, _make_allocation])
+def test_objective_of_a_batch_is_the_objective_of_each_row(make):
+    problem = make()
+    units = np.random.default_rng(3).integers(
+        0, problem._cap + 1, size=(8, problem.n_assets)
+    )
+    weights = units / problem._total
+    expected = [
+        w @ problem.covariance @ w - TAU * problem.expected_returns @ w for w in weights
+    ]
+    np.testing.assert_allclose(problem._objective(units), expected)
+    for row, value in zip(units, expected):
+        assert float(problem._objective(row)) == pytest.approx(value)
+
+
 def test_repair_fills_the_budget_greedily_on_the_objective():
     problem = PortfolioSelectionProblem(
         [1.0, 0.5, 0.0], np.zeros((3, 3)), 2, risk_tolerance=1.0
