@@ -177,6 +177,13 @@ class QAOAProblem(ABC):
             for bitstring in bitstrings
         ]
 
+    def _compute_energies(self, bitstrings: Sequence[str]) -> Sequence[float | None]:
+        """:meth:`compute_energy` of each bitstring.
+
+        Override with a vectorised evaluation where the problem allows one.
+        """
+        return [self.compute_energy(bitstring) for bitstring in bitstrings]
+
     def _rank_feasible(
         self,
         solutions: Iterable[tuple[str, float]],
@@ -194,6 +201,7 @@ class QAOAProblem(ABC):
         keys = self._feasible_solution_keys([bitstring for bitstring, _ in ordered])
         first: dict[Hashable, tuple[str, Any, float | None]] = {}
         total: defaultdict[Hashable, float] = defaultdict(float)
+        unscored: list[Hashable] = []
         for (bitstring, prob), key in zip(ordered, keys):
             if key is None:
                 if feasibility != "repair":
@@ -207,11 +215,19 @@ class QAOAProblem(ABC):
                 first.setdefault(key, (bitstring, repaired if decode else None, energy))
             elif key not in first:
                 decoded = decode(bitstring) if decode else None
-                first[key] = (bitstring, decoded, self.compute_energy(bitstring))
+                first[key] = (bitstring, decoded, None)
+                unscored.append(key)
             total[key] += prob
+        scored = dict(
+            zip(
+                unscored,
+                self._compute_energies([first[key][0] for key in unscored]),
+                strict=True,
+            )
+        )
         return sorted(
             (
-                SolutionEntry(bitstring, total[key], decoded, energy)
+                SolutionEntry(bitstring, total[key], decoded, scored.get(key, energy))
                 for key, (bitstring, decoded, energy) in first.items()
             ),
             key=lambda s: (

@@ -15,6 +15,7 @@ from itertools import combinations, pairwise, product
 from pathlib import Path
 from typing import Any, Literal
 
+import numba
 import numpy as np
 import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
@@ -1681,22 +1682,93 @@ def _split_cities_into_clusters(
     return sorted((cluster for cluster in members if cluster), key=lambda c: c[0])
 
 
-def _compute_exchange_deltas(
-    heads: npt.NDArray[np.intp],
-    tails: npt.NDArray[np.intp],
-    cost: npt.NDArray[np.floating],
-) -> npt.NDArray[np.floating]:
-    """Cost change of exchanging edge ``p`` with edge ``q``, for edges
-    ``(heads[k], tails[k])``, shaped ``(n_edges, n_edges, 2)``: splicing straight,
-    then reversed."""
-    removed = cost[heads, tails][:, None] + cost[heads, tails][None, :]
-    straight = (
-        cost[heads[:, None], tails[None, :]] + (cost[heads[None, :], tails[:, None]])
-    )
-    reversed_ = (
-        cost[heads[:, None], heads[None, :]] + (cost[tails[None, :], tails[:, None]])
-    )
-    return np.stack((straight - removed, reversed_ - removed), axis=2)
+@numba.njit(cache=True)
+def _patch_cycles_jit(
+    flat: npt.NDArray[np.intp],
+    lengths: npt.NDArray[np.intp],
+    cost: npt.NDArray[np.float64],
+) -> npt.NDArray[np.intp]:
+    """:func:`_patch_cycles_into_tour` on cycles laid end to end in ``flat``.
+
+    Each cycle is its head city and the ``succ`` links from it. Among
+    equal-cost exchanges, the first in (cycle pair, edge in the first, edge in
+    the second, straight before reversed) order wins.
+    """
+    succ = np.empty(cost.shape[0], dtype=np.intp)
+    heads = np.empty(lengths.size, dtype=np.intp)
+    sizes = lengths.copy()
+    start = 0
+    for c in range(lengths.size):
+        for k in range(lengths[c]):
+            succ[flat[start + k]] = flat[start + (k + 1) % lengths[c]]
+        heads[c] = flat[start]
+        start += lengths[c]
+
+    for n_cycles in range(lengths.size, 1, -1):
+        best, best_a, best_b, best_a0, best_b0 = np.inf, 0, 1, 0, 0
+        best_reversed = False
+        for ia in range(n_cycles):
+            for ib in range(ia + 1, n_cycles):
+                a0 = heads[ia]
+                for _ in range(sizes[ia]):
+                    a1 = succ[a0]
+                    b0 = heads[ib]
+                    for _ in range(sizes[ib]):
+                        b1 = succ[b0]
+                        removed = cost[a0, a1] + cost[b0, b1]
+                        delta = cost[a0, b1] + cost[b0, a1] - removed
+                        if delta < best:
+                            best, best_a, best_b, best_a0, best_b0 = (
+                                delta,
+                                ia,
+                                ib,
+                                a0,
+                                b0,
+                            )
+                            best_reversed = False
+                        delta = cost[a0, b0] + cost[b1, a1] - removed
+                        if delta < best:
+                            best, best_a, best_b, best_a0, best_b0 = (
+                                delta,
+                                ia,
+                                ib,
+                                a0,
+                                b0,
+                            )
+                            best_reversed = True
+                        b0 = b1
+                    a0 = a1
+
+        a0, b0 = best_a0, best_b0
+        a1, b1 = succ[a0], succ[b0]
+        if best_reversed:
+            # Point every link of b backwards: a0 -> b0 -> ... -> b1 -> a1.
+            prev, city = b0, b1
+            while True:
+                nxt = succ[city]
+                succ[city] = prev
+                prev, city = city, nxt
+                if prev == b0:
+                    break
+            succ[a0], succ[b1] = b0, a1
+        else:
+            succ[a0], succ[b0] = b1, a1
+
+        # The merged cycle keeps a's head and goes last; the rest keep their order.
+        merged_head, merged_size = heads[best_a], sizes[best_a] + sizes[best_b]
+        kept = 0
+        for c in range(n_cycles):
+            if c != best_a and c != best_b:
+                heads[kept], sizes[kept] = heads[c], sizes[c]
+                kept += 1
+        heads[kept], sizes[kept] = merged_head, merged_size
+
+    tour = np.empty(flat.size, dtype=np.intp)
+    city = heads[0]
+    for k in range(flat.size):
+        tour[k] = city
+        city = succ[city]
+    return tour
 
 
 def _patch_cycles_into_tour(
@@ -1708,34 +1780,12 @@ def _patch_cycles_into_tour(
     Raises:
         ValueError: If there are no cycles or a cycle is empty.
     """
-    cycles: list[list[int]] = [list(cycle) for cycle in cycle_groups]
-    if not cycles or not all(cycles):
+    if not cycle_groups or not all(cycle_groups):
         raise ValueError("cycles must be non-empty and each hold at least one city.")
-    cost = np.asarray(cost_matrix)
-    while len(cycles) > 1:
-        heads = np.concatenate([np.array(c, dtype=np.intp) for c in cycles])
-        tails = np.concatenate(
-            [np.roll(np.array(c, dtype=np.intp), -1) for c in cycles]
-        )
-        bounds = np.cumsum([0, *map(len, cycles)])
-        deltas = _compute_exchange_deltas(heads, tails, cost)
-        pair_best = np.minimum.reduceat(
-            np.minimum.reduceat(deltas.min(axis=2), bounds[:-1], axis=0),
-            bounds[:-1],
-            axis=1,
-        )
-        rows, cols = np.triu_indices(len(cycles), 1)
-        pick = int(np.argmin(pair_best[rows, cols]))
-        ia, ib = int(rows[pick]), int(cols[pick])
-        block = deltas[bounds[ia] : bounds[ia + 1], bounds[ib] : bounds[ib + 1]]
-        i, j, reverse = (
-            int(v) for v in np.unravel_index(int(np.argmin(block)), block.shape)
-        )
-        a, b = cycles[ia], cycles[ib]
-        spliced = b[j::-1] + b[:j:-1] if reverse else b[j + 1 :] + b[: j + 1]
-        merged = a[: i + 1] + spliced + a[i + 1 :]
-        cycles = [c for k, c in enumerate(cycles) if k not in (ia, ib)] + [merged]
-    return cycles[0]
+    lengths = np.array([len(cycle) for cycle in cycle_groups], dtype=np.intp)
+    flat = np.array([city for cycle in cycle_groups for city in cycle], dtype=np.intp)
+    cost = np.asarray(cost_matrix, dtype=np.float64)
+    return _patch_cycles_jit(flat, lengths, cost).tolist()
 
 
 # --- TSPProblem ---

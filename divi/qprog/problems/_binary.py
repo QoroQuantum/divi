@@ -31,6 +31,7 @@ from divi.hamiltonians import (
 from divi.hamiltonians._polynomial import (
     _binary_polynomial_gradient,
     _evaluate_binary_polynomial,
+    _sum_poly_rows_exactly_jit,
 )
 from divi.hamiltonians._term_ops import _require_qiskit_num_qubits
 
@@ -382,13 +383,18 @@ class BinaryOptimizationProblem(QAOAProblem):
         """The linear constraints passed at construction, keyed by the problem's variables."""
         return self._constraints
 
+    def _check_widths(self, bitstrings: Sequence[str]) -> None:
+        """Raise unless every bitstring holds one bit per qubit, slack included."""
+        n_qubits = self._ising.n_qubits
+        if wrong := next((b for b in bitstrings if len(b) != n_qubits), None):
+            raise ValueError(
+                f"Expected a bitstring of {n_qubits} bits, one per qubit including "
+                f"slack, got {len(wrong)}."
+            )
+
     def _assignment(self, bitstring: str) -> dict[Hashable, int]:
         """Values of every canonical variable (decision and slack) in ``bitstring``."""
-        if len(bitstring) != self._ising.n_qubits:
-            raise ValueError(
-                f"Expected a bitstring of {self._ising.n_qubits} bits, one per "
-                f"qubit including slack, got {len(bitstring)}."
-            )
+        self._check_widths([bitstring])
         values = self._ising.encoding.decode_fn(bitstring)
         return dict(zip(self._canonical_problem.variable_order, values.tolist()))
 
@@ -428,11 +434,35 @@ class BinaryOptimizationProblem(QAOAProblem):
 
     def compute_energy(self, bitstring: str) -> float:
         """Objective value of ``bitstring``, excluding penalties and constraints."""
-        assignment = self._assignment(bitstring)
-        return math.fsum(
-            coeff * math.prod(assignment[v] for v in term)
-            for term, coeff in self._objective_canonical_problem.terms.items()
-        )
+        (energy,) = self._compute_objective_energies([bitstring])
+        return energy
+
+    @cached_property
+    def _objective_terms(self) -> CompiledBinaryPolynomial:
+        """The objective compiled over the canonical problem's variables, the
+        columns :meth:`IsingEncoding.decode` returns."""
+        objective = self._objective_canonical_problem
+        term_indices, term_offsets, coeffs, constant = compile_problem(objective)
+        column = self._canonical_problem.variable_to_idx
+        remap = np.array([column[v] for v in objective.variable_order], dtype=np.int32)
+        return remap[term_indices], term_offsets, coeffs, constant
+
+    def _compute_objective_energies(self, bitstrings: Sequence[str]) -> list[float]:
+        """:meth:`compute_energy` of each bitstring, summed exactly as
+        ``math.fsum`` sums the terms."""
+        self._check_widths(bitstrings)
+        values = self._ising.encoding.decode(bitstrings)
+        return _sum_poly_rows_exactly_jit(values, *self._objective_terms).tolist()
+
+    def _compute_energies(self, bitstrings: Sequence[str]) -> Sequence[float | None]:
+        """Vectorised over ``bitstrings``, unless a subclass redefines the energy
+        or the bitstring decoding."""
+        if any(
+            getattr(type(self), name) is not getattr(BinaryOptimizationProblem, name)
+            for name in ("compute_energy", "_assignment")
+        ):
+            return super()._compute_energies(bitstrings)
+        return self._compute_objective_energies(bitstrings)
 
     @cached_property
     def _relaxation(

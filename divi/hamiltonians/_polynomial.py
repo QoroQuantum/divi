@@ -377,6 +377,74 @@ def _eval_poly_2d_jit(
 
 
 @numba.njit(cache=True)
+def _round_partials(partials: npt.NDArray[np.float64], n: int) -> float:
+    """The correctly rounded sum of ``n`` non-overlapping ``partials``, as
+    CPython's ``math.fsum`` finishes it."""
+    hi = 0.0
+    lo = 0.0
+    if n > 0:
+        n -= 1
+        hi = partials[n]
+        while n > 0:
+            x = hi
+            n -= 1
+            y = partials[n]
+            hi = x + y
+            lo = y - (hi - x)
+            if lo != 0.0:
+                break
+        # Half-even rounding across the remaining partials.
+        if n > 0 and (
+            (lo < 0.0 and partials[n - 1] < 0.0) or (lo > 0.0 and partials[n - 1] > 0.0)
+        ):
+            y = lo * 2.0
+            x = hi + y
+            if y == x - hi:
+                hi = x
+    return hi
+
+
+@numba.njit(cache=True)
+def _sum_poly_rows_exactly_jit(
+    values: npt.NDArray[np.int32],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """The polynomial at each row of ``values`` (states x variables), its terms
+    summed as ``math.fsum`` sums them: correctly rounded, so the result does not
+    depend on term order."""
+    energies = np.empty(values.shape[0])
+    partials = np.empty(coeffs.size + 2)
+    for s in range(values.shape[0]):
+        partials[0] = constant
+        n = 0 if constant == 0.0 else 1
+        for t in range(coeffs.size):
+            x = coeffs[t]
+            for k in range(term_offsets[t], term_offsets[t + 1]):
+                x *= values[s, term_indices[k]]
+            # Shewchuk's exact accumulation into non-overlapping partials.
+            i = 0
+            for j in range(n):
+                y = partials[j]
+                if abs(x) < abs(y):
+                    x, y = y, x
+                hi = x + y
+                lo = y - (hi - x)
+                if lo != 0.0:
+                    partials[i] = lo
+                    i += 1
+                x = hi
+            n = i
+            if x != 0.0:
+                partials[n] = x
+                n += 1
+        energies[s] = _round_partials(partials, n)
+    return energies
+
+
+@numba.njit(cache=True)
 def _compute_hard_cvar_energy_jit(
     energies: npt.NDArray[np.float64],
     counts: npt.NDArray[np.float64],

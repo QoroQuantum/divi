@@ -9,9 +9,11 @@ Covers:
 - ``hubo_to_binary_polynomial`` / ``qubo_to_binary_polynomial``
 - ``normalize_binary_polynomial_problem``
 - ``compile_problem`` and the underlying JIT kernels
-  (``_eval_poly_1d_jit``, ``_eval_poly_2d_jit``, ``_compute_hard_cvar_energy_jit``).
+  (``_eval_poly_1d_jit``, ``_eval_poly_2d_jit``, ``_sum_poly_rows_exactly_jit``,
+  ``_compute_hard_cvar_energy_jit``).
 """
 
+import math
 from types import MappingProxyType
 
 import dimod
@@ -33,6 +35,7 @@ from divi.hamiltonians._polynomial import (
     _eval_poly_1d_jit,
     _eval_poly_2d_jit,
     _evaluate_binary_polynomial,
+    _sum_poly_rows_exactly_jit,
 )
 from tests._helpers import exact_match
 
@@ -440,6 +443,43 @@ class TestEvalPoly2dJit:
 
         np.testing.assert_allclose(
             result, _evaluate_binary_polynomial(x, problem), rtol=1e-10
+        )
+
+
+#: Sums whose float arithmetic is hard to round correctly.
+_HARD_SUMS = {
+    "cancellation-across-magnitudes": [1e100, 1.0, -1e100, 1e-100],
+    "half-even-across-partials": [1.0, 1e-16, 1e-16],
+    "beyond-the-mantissa": [2.0**53, 1.0, 1e-300],
+    "integers": [3.0, -7.0, 11.0, 1000.0],
+    "single-term": [0.1],
+    "all-zero": [0.0, 0.0],
+}
+
+
+class TestSumPolyRowsExactlyJit:
+    @pytest.mark.parametrize("terms", _HARD_SUMS.values(), ids=_HARD_SUMS.keys())
+    @pytest.mark.parametrize("constant", [0.0, 0.3])
+    def test_sums_like_math_fsum(self, terms, constant):
+        n_terms = len(terms)
+        energies = _sum_poly_rows_exactly_jit(
+            np.ones((1, 1), dtype=np.int32),
+            np.zeros(n_terms, dtype=np.int32),
+            np.arange(n_terms + 1, dtype=np.int32),
+            np.array(terms),
+            constant,
+        )
+
+        assert energies.tolist() == [math.fsum([constant, *terms])]
+
+    def test_drops_terms_whose_variables_are_zero(self):
+        problem = _make_problem(np.array([[1.5, -2.0], [0.0, 0.25]]))
+        values = np.array([[0, 0], [1, 0], [0, 1], [1, 1]], dtype=np.int32)
+
+        energies = _sum_poly_rows_exactly_jit(values, *compile_problem(problem))
+
+        np.testing.assert_array_equal(
+            energies, _evaluate_binary_polynomial(values.T.astype(float), problem)
         )
 
 
