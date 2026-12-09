@@ -235,6 +235,8 @@ class ParameterBindingStage(BundleStage):
     only add dispatch noise.
     """
 
+    preserves_adjoint = True
+
     @property
     def axis_name(self) -> str:
         return PARAM_SET_AXIS

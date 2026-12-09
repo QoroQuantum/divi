@@ -45,7 +45,7 @@ from tests.pipeline._helpers import (
     ones_execute_fn,
     param_set_execute_fn,
     parametric_twirlable_meta,
-    reduce_by_group,
+    reduce_table,
     two_group_meta,
 )
 
@@ -106,7 +106,6 @@ def parametric_meta() -> MetaCircuit:
 
 
 _BASE_KEY = (("spec", "circ"),)
-_SPEC_AXES = frozenset({"spec"})
 
 
 def _symbolic_quepp_context() -> dict:
@@ -231,12 +230,11 @@ def test_a_reused_quepp_context_warns_only_for_results_that_destroy_the_signal(
         results = {
             (*_BASE_KEY, (stage.axis_name, i)): value for i, value in enumerate(values)
         }
-        return reduce_by_group(
+        return reduce_table(
             stage,
             results,
             dummy_pipeline_env,
             token={_BASE_KEY: ctx},
-            input_axes=_SPEC_AXES,
         )
 
     with pytest.warns(UserWarning, match="signal destroyed"):
@@ -260,12 +258,11 @@ def test_reduce_grouped_zne_extrapolates_each_observable(
     }
     token = {group_key: {"effective_scales": (1.0, 2.0, 3.0)}}
 
-    reduced = reduce_by_group(
+    reduced = reduce_table(
         stage,
         results,
         dummy_pipeline_env,
         token=token,
-        input_axes=_SPEC_AXES | {"obs_group"},
     )
 
     assert reduced == {group_key: {0: pytest.approx([1.0]), 1: pytest.approx([10.0])}}
@@ -274,18 +271,17 @@ def test_reduce_grouped_zne_extrapolates_each_observable(
 def test_reduce_single_variant_per_observable(dummy_pipeline_env):
     stage = QEMStage(_DummyQEMProtocol())
     results = {(*_BASE_KEY, (stage.axis_name, 0)): {0: 1.5, 1: -0.5}}
-    assert reduce_by_group(
+    assert reduce_table(
         stage,
         results,
         dummy_pipeline_env,
         token={_BASE_KEY: {}},
-        input_axes=_SPEC_AXES,
     ) == {_BASE_KEY: {0: [1.5], 1: [-0.5]}}
 
 
 def test_reduce_empty_results(dummy_pipeline_env):
     assert (
-        reduce_by_group(QEMStage(_DummyQEMProtocol()), {}, dummy_pipeline_env, token={})
+        reduce_table(QEMStage(_DummyQEMProtocol()), {}, dummy_pipeline_env, token={})
         == {}
     )
 
@@ -301,12 +297,11 @@ def test_reduce_rejects_probability_dicts(default_zne_protocol, dummy_pipeline_e
             "probability-based measurements."
         ),
     ):
-        reduce_by_group(
+        reduce_table(
             stage,
             results,
             dummy_pipeline_env,
             token={_BASE_KEY: {}},
-            input_axes=_SPEC_AXES,
         )
 
 
@@ -503,12 +498,11 @@ class TestQEMStage:
         }
 
         with pytest.warns(UserWarning, match="signal destroyed") as warned:
-            reduced = reduce_by_group(
+            reduced = reduce_table(
                 stage,
                 results,
                 dummy_pipeline_env,
                 token=token,
-                input_axes=_SPEC_AXES,
             )
 
         assert set(reduced) == set(keys)
@@ -539,11 +533,10 @@ def test_symbolic_weights_bind_by_parameter_identity_not_name_order(
             "parameter_order": (first, second),
         }
     }
-    dummy_pipeline_env.param_sets = np.array([[10.0, 20.0]])
-    dummy_pipeline_env.param_set_index = 0
+    dummy_pipeline_env.param_sets = np.array([[1.0, 2.0], [10.0, 20.0]])
 
     bound = QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_context(
-        contexts[key], dummy_pipeline_env
+        contexts[key], dummy_pipeline_env, 1
     )
 
     np.testing.assert_allclose(bound["per_obs"][0].weights, [20.0, 10.0])
@@ -560,7 +553,7 @@ def test_symbolic_weights_without_a_parameter_set_are_refused(dummy_pipeline_env
         ),
     ):
         QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_context(
-            {"symbolic": True}, dummy_pipeline_env
+            {"symbolic": True}, dummy_pipeline_env, None
         )
 
 

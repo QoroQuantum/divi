@@ -5,6 +5,7 @@
 import contextlib
 import json
 import warnings
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from scipy.optimize import OptimizeResult
 
 from divi.backends import MaestroConfig
 from divi.circuits import MetaCircuit
+from divi.circuits.zne import ZNE
 from divi.exceptions import ExecutionCancelledError
 from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import (
@@ -65,12 +67,14 @@ from divi.reporting._session import open_run_scope
 from tests._helpers import (
     bind_cancelled_run_scope,
     bind_test_run_scope,
+    build_dephasing_config,
     exact_match,
     press_ctrl_c,
 )
 from tests.pipeline._helpers import meta_from_circuit, metric_compatible_vqe
 from tests.qprog._helpers import (
     build_unknown_frequencies_message,
+    central_difference_hessian_of_loss,
     central_difference_of_loss,
     restore_iteration_checkpoint,
 )
@@ -3206,7 +3210,7 @@ def _gradient_vqe(backend):
     return metric_compatible_vqe(backend, ScipyOptimizer(method=ScipyMethod.L_BFGS_B))
 
 
-def _gradient_qaoa(backend, weights=(1.0, 1.0, 1.0, 1.0)):
+def _gradient_qaoa(backend, weights=(1.0, 1.0, 1.0, 1.0), **kwargs):
     graph = nx.cycle_graph(4)
     nx.set_edge_attributes(graph, dict(zip(graph.edges, weights)), "weight")
     return QAOA(
@@ -3214,104 +3218,158 @@ def _gradient_qaoa(backend, weights=(1.0, 1.0, 1.0, 1.0)):
         n_layers=2,
         optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
         backend=backend,
+        **kwargs,
     )
 
 
-def _incommensurate_qaoa(backend):
+def _incommensurate_qaoa(backend, **kwargs):
     """Edge weights with an irrational ratio, which have no parameter-shift rule."""
-    return _gradient_qaoa(backend, weights=(1.0, np.sqrt(2), 1.0, 1.0))
+    return _gradient_qaoa(backend, weights=(1.0, np.sqrt(2), 1.0, 1.0), **kwargs)
+
+
+def _folded_qaoa(backend):
+    """A one-layer QAOA on a three-node path whose circuits ZNE folds."""
+    return QAOA(
+        MaxCutProblem(nx.path_graph(3)),
+        n_layers=1,
+        qem_protocol=ZNE(scale_factors=[1, 3]),
+        optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
+        backend=backend,
+    )
 
 
 def _return_nothing(self, *args, **kwargs):
     return None
 
 
+_DERIVATIVES_REQUIRED = (
+    "overrides _evaluate_cost_param_sets, so it must also override _score_losses "
+    "with its loss's value and slopes."
+)
 _CURVATURE_REQUIRED = (
-    "overrides its loss's slopes, so it must also override _compute_loss_curvature "
-    "(zeros for a loss linear in the expectation values)."
+    "overrides _score_losses, so it must also override _compute_loss_curvature "
+    "with the loss's curvature (zeros for a loss linear in the cost values)."
 )
 
 
 class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
-    """Spec: grad_fn correctly computes parameter-shift gradients from pipeline results."""
+    """Spec: a program's gradients and Hessians match central differences of its loss,
+    by adjoint jobs or by the parameter-shift rule."""
 
-    def _create_lbfgsb_program(self, n_params_per_layer=4, **kwargs):
-        """Create a SampleVQAProgram with L-BFGS-B optimizer."""
-        program = SampleVQAProgram(
-            circ_count=1,
-            run_time=0.1,
-            n_params_per_layer=n_params_per_layer,
-            optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
-            backend=self._make_backend(1000),
-            seed=42,
-            **kwargs,
-        )
-        program.max_iterations = 2
-        return program
+    @pytest.mark.parametrize(
+        "method, submits_cost_circuits",
+        [
+            pytest.param(ScipyMethod.L_BFGS_B, False, id="l-bfgs-b"),
+            pytest.param(ScipyMethod.BFGS, False, id="bfgs"),
+            pytest.param(ScipyMethod.SLSQP, True, id="slsqp"),
+        ],
+    )
+    def test_scipy_gradient_methods_submit_only_vjps_unless_they_need_the_loss_alone(
+        self, mocker, default_test_simulator, method, submits_cost_circuits
+    ):
+        program = metric_compatible_vqe(default_test_simulator, ScipyOptimizer(method))
+        submit_circuits = mocker.spy(default_test_simulator, "submit_circuits")
+        submit_vjp = mocker.spy(default_test_simulator, "submit_vjp")
 
-    def test_gradient_with_known_return_values(self, mocker):
-        """grad_fn produces 0.5 * (positive_shift_values - negative_shift_values)."""
-        program = self._create_lbfgsb_program(n_params_per_layer=3)
-        n_params = program.n_layers * program.n_params_per_layer
+        program.run(max_iterations=3, perform_final_computation=False)
 
-        # Predetermined values: index i returns float(i)
-        # Even indices (0, 2, 4) are positive shifts, odd (1, 3, 5) are negative
-        mock_values = {i: float(i) for i in range(2 * n_params)}
-        expected_grads = np.array(
-            [
-                0.5 * (mock_values[2 * i] - mock_values[2 * i + 1])
-                for i in range(n_params)
-            ]
-        )
+        submit_vjp.assert_called()
+        assert (submit_circuits.call_count > 0) is submits_cost_circuits
 
-        grad_call_count = [0]
+    def test_losses_from_the_gradient_run_equal_the_cost_evaluation(
+        self, default_test_simulator
+    ):
+        program = _gradient_vqe(default_test_simulator)
+        param_sets = np.random.default_rng(7).uniform(-1.0, 1.0, (3, program.n_params))
 
-        def mock_measure(param_sets):
-            grad_call_count[0] += 1
-            return np.array([[mock_values[i]] for i in range(len(param_sets))])
+        losses, _ = program._evaluate_losses_and_gradients(param_sets)
 
-        mocker.patch.object(program, "evaluate", return_value={0: [-0.5]})
-        mocker.patch.object(program, "_measure_expectations", side_effect=mock_measure)
-        program.run(perform_final_computation=False)
-
-        assert grad_call_count[0] >= 1, "grad_fn was never called"
-        # L-BFGS-B stores the jacobian in optimize_result.jac
-        np.testing.assert_allclose(program.optimize_result.jac, expected_grads)
-        assert program.optimize_result.njev >= 1
-
-    def test_shifted_params_are_mask_plus_input(self, mocker):
-        """During gradient computation, shifted param sets equal mask + original params."""
-        program = self._create_lbfgsb_program(n_params_per_layer=3)
-        n_params = program.n_layers * program.n_params_per_layer
-
-        captured = []
-        initial_params = np.full((1, n_params), 0.25)
-
-        def mock_measure(param_sets):
-            captured.append(param_sets.copy())
-            return np.arange(len(param_sets), dtype=np.float64)[:, None] * 0.1
-
-        mocker.patch.object(program, "evaluate", return_value={0: [0.0]})
-        mocker.patch.object(program, "_measure_expectations", side_effect=mock_measure)
-
-        program.run(
-            initial_params=initial_params,
-            perform_final_computation=False,
+        np.testing.assert_allclose(
+            losses,
+            list(program._evaluate_cost_param_sets(param_sets).values()),
+            rtol=0,
+            atol=1e-12,
         )
 
-        assert len(captured) >= 1
-        assert all(c.shape == (2 * n_params, n_params) for c in captured)
-        # First gradient call uses the initial params
-        shifted = captured[0]
+    @pytest.mark.parametrize(
+        "method, central_differences, atol",
+        [
+            pytest.param(
+                lambda program, params: program._evaluate_gradients(params)[0],
+                partial(central_difference_of_loss, step=1e-3),
+                1e-5,
+                id="gradient",
+            ),
+            pytest.param(
+                lambda program, params: program._evaluate_hessian(params),
+                central_difference_hessian_of_loss,
+                1e-4,
+                id="hessian",
+            ),
+        ],
+    )
+    def test_a_folded_noisy_qaoa_matches_central_differences(
+        self, make_maestro_simulator, method, central_differences, atol
+    ):
+        """Its derivatives follow the rule of the circuits error mitigation folded."""
+        program = _folded_qaoa(
+            make_maestro_simulator(maestro_config=build_dephasing_config(3))
+        )
+        params = np.random.default_rng(7).uniform(-1.0, 1.0, program.n_params)
 
-        # Each row pair should differ from the initial params by exactly ±π/2
-        # in exactly one column (the parameter being shifted)
-        for i in range(n_params):
-            diff_pos = shifted[2 * i] - initial_params.squeeze()
-            nonzero = np.nonzero(np.abs(diff_pos) > 1e-10)[0]
-            assert len(nonzero) == 1, f"Row {2 * i} shifts {len(nonzero)} params"
-            assert nonzero[0] == i
-            np.testing.assert_allclose(np.abs(diff_pos[nonzero[0]]), np.pi / 2)
+        np.testing.assert_allclose(
+            method(program, params),
+            central_differences(program, params),
+            rtol=0,
+            atol=atol,
+        )
+
+    @pytest.mark.parametrize(
+        "build_config, qem_protocol, message",
+        [
+            pytest.param(
+                partial(MaestroConfig, simulation_type="MatrixProductState"),
+                None,
+                build_unknown_frequencies_message([0, 2]),
+                id="unknown-frequencies",
+            ),
+            pytest.param(
+                partial(build_dephasing_config, 4),
+                ZNE(scale_factors=[1, 3]),
+                "The declared parameter-shift rule does not follow circuits that "
+                "the pipeline's stages rewrote, whose frequencies are unknown.",
+                id="declared-rule-for-folded-circuits",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("method", ["_evaluate_gradients", "_evaluate_hessian"])
+    def test_a_shift_rule_that_does_not_apply_is_refused_before_any_submission(
+        self,
+        mocker,
+        make_maestro_simulator,
+        build_config,
+        qem_protocol,
+        message,
+        method,
+    ):
+        backend = make_maestro_simulator(maestro_config=build_config())
+        submissions = mocker.spy(backend, "submit_circuits")
+        program = _incommensurate_qaoa(backend, qem_protocol=qem_protocol)
+
+        with pytest.raises(ContractViolation, match=exact_match(message)):
+            getattr(program, method)(np.zeros(program.n_params))
+
+        submissions.assert_not_called()
+
+    def test_the_fused_loss_and_gradient_takes_the_shot_budget_of_the_run(
+        self, mocker, default_test_simulator
+    ):
+        program = _gradient_vqe(default_test_simulator)
+        environments = mocker.spy(program, "_build_pipeline_env")
+
+        program._evaluate_losses_and_gradients(np.zeros(program.n_params), shots=64)
+
+        assert environments.call_args.kwargs["shots_override"] == 64
 
     @pytest.mark.parametrize(
         "make_program",
@@ -3346,7 +3404,7 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
 
         (gradient,) = program._evaluate_gradients(params)
 
-        assert program.total_circuit_count == len(shifts)
+        assert program.total_circuit_count == len(shifts) + 1
         np.testing.assert_allclose(
             gradient, central_difference_of_loss(program, params), rtol=0, atol=1e-6
         )
@@ -3386,7 +3444,11 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
         )
 
         with pytest.raises(
-            ContractViolation, match=exact_match(build_unknown_frequencies_message([0]))
+            ContractViolation,
+            match=exact_match(
+                "Pipeline derivatives cannot follow a sampling Trotterization: its "
+                "sampled Hamiltonians differ from run to run."
+            ),
         ):
             qaoa._evaluate_gradients(np.zeros(qaoa.n_params))
 
@@ -3395,22 +3457,20 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
         [
             pytest.param(
                 ("_evaluate_cost_param_sets",),
-                "overrides _evaluate_cost_param_sets, so it must also override "
-                "_loss_gradients_by_observable with its loss's slope in each cost "
-                "observable.",
+                _DERIVATIVES_REQUIRED,
                 id="loss-evaluation",
             ),
             pytest.param(
-                ("_evaluate_cost_param_sets", "_loss_gradients_by_observable"),
+                ("_evaluate_cost_param_sets", "_score_losses"),
                 _CURVATURE_REQUIRED,
-                id="loss-evaluation-and-slope",
+                id="loss-evaluation-and-scoring",
             ),
             pytest.param(
-                ("_loss_gradients_by_observable",), _CURVATURE_REQUIRED, id="slope"
+                ("_evaluate_cost_param_sets", "_compute_loss_curvature"),
+                _DERIVATIVES_REQUIRED,
+                id="loss-evaluation-and-curvature",
             ),
-            pytest.param(
-                ("_compute_loss_slopes",), _CURVATURE_REQUIRED, id="sample-slopes"
-            ),
+            pytest.param(("_score_losses",), _CURVATURE_REQUIRED, id="scoring"),
         ],
     )
     def test_overriding_the_loss_requires_its_derivatives(self, overrides, message):
@@ -3420,6 +3480,19 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
                 (SampleVQAProgram,),
                 {name: _return_nothing for name in overrides},
             )
+
+    def test_an_override_of_the_whole_loss_interface_is_accepted(self):
+        names = (
+            "_evaluate_cost_param_sets",
+            "_score_losses",
+            "_compute_loss_curvature",
+        )
+
+        overriding = type(
+            "_Overriding", (SampleVQAProgram,), dict.fromkeys(names, _return_nothing)
+        )
+
+        assert all(getattr(overriding, name) is _return_nothing for name in names)
 
 
 class _ScriptedOptimizer(CheckpointableOptimizer):
@@ -3538,6 +3611,50 @@ def test_optimizer_evaluators_reach_the_optimizer(mocker, mock_backend):
     np.testing.assert_array_equal(seen["grad"], np.ones(4))
     assert seen["metric_fn"] is metric_fn
     assert seen["jac"] is not jac
+    assert "value_and_jac" not in seen
+
+
+def test_an_optimizer_without_evaluators_receives_the_fused_loss_and_gradient(
+    mocker, mock_backend
+):
+    seen = {}
+
+    def script(cost_fn, callback_fn, kwargs):
+        before = program._evaluation_counter
+        seen["loss"], seen["grad"] = kwargs["value_and_jac"](np.zeros(4))
+        seen["evaluations"] = program._evaluation_counter - before
+        return _iterations((_X0, [-0.5], {}))(cost_fn, callback_fn, kwargs)
+
+    program = _scripted_program(mocker, mock_backend, script)
+    mocker.patch.object(
+        program,
+        "_evaluate_losses_and_gradients",
+        return_value=(np.array([-0.5]), np.ones((1, 4))),
+    )
+
+    program.run(perform_final_computation=False)
+
+    assert type(seen["loss"]) is float
+    assert seen["loss"] == -0.5
+    np.testing.assert_array_equal(seen["grad"], np.ones(4))
+    assert seen["evaluations"] == 1
+
+
+def test_the_fused_loss_and_gradient_passes_the_shot_budget_on(mocker, mock_backend):
+    def script(cost_fn, callback_fn, kwargs):
+        kwargs["value_and_jac"](np.zeros(4), shots=64)
+        return _iterations((_X0, [-0.5], {}))(cost_fn, callback_fn, kwargs)
+
+    program = _scripted_program(mocker, mock_backend, script)
+    fused = mocker.patch.object(
+        program,
+        "_evaluate_losses_and_gradients",
+        return_value=(np.array([-0.5]), np.ones((1, 4))),
+    )
+
+    program.run(perform_final_computation=False)
+
+    assert fused.call_args.kwargs == {"shots": 64}
 
 
 @pytest.mark.parametrize(
@@ -3574,8 +3691,11 @@ def test_grad_norm_threshold_uses_the_reported_gradient(
     )
     mocker.patch.object(
         program,
-        "_evaluate_gradients",
-        side_effect=lambda p: 2.0 * (np.atleast_2d(p) - 1.0),
+        "_evaluate_losses_and_gradients",
+        side_effect=lambda p, **_: (
+            np.sum((np.atleast_2d(p) - 1.0) ** 2, axis=1),
+            2.0 * (np.atleast_2d(p) - 1.0),
+        ),
     )
 
     program.run(max_iterations=20, perform_final_computation=False)

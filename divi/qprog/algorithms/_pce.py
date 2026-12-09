@@ -6,7 +6,7 @@ import hashlib
 import itertools
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass, replace
 from functools import cached_property, lru_cache
 from typing import Any, Literal
@@ -23,6 +23,7 @@ from divi.hamiltonians._ising import _convert_bitstrings_to_array
 from divi.hamiltonians._polynomial import _compute_hard_cvar_energy_jit
 from divi.hamiltonians._term_ops import ObservableLike
 from divi.pipeline import CircuitPreprocessor, ResultFormat, cost_preprocessor
+from divi.pipeline._numerical_derivatives import compute_numeric_loss_curvature
 from divi.pipeline.stages import MeasurementStage
 from divi.qprog import VariationalQuantumAlgorithm
 from divi.qprog.mixins import (
@@ -506,7 +507,8 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             TypeError: If ``problem``, ``encoding`` or ``objective`` has the
                 wrong type, or a :class:`SampleObjective` is paired with an
                 encoding whose bitstrings do not decode to assignments.
-            ValueError: If ``qem_protocol`` is passed.
+            ValueError: If a :class:`SampleObjective` is paired with a
+                ``qem_protocol`` that does not apply to shot counts.
         """
         if not isinstance(problem, BinaryOptimizationProblem):
             raise TypeError(
@@ -518,9 +520,6 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             raise TypeError(
                 f"encoding must be a PCEEncoding, got {type(encoding).__name__}."
             )
-        if kwargs.get("qem_protocol") is not None:
-            raise ValueError("PCE does not currently support qem_protocol.")
-
         self.problem = problem
         self.encoding = encoding
         self._polynomial: BinaryPolynomialProblem = problem.canonical_problem
@@ -558,6 +557,14 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             "ansatz", GenericLayerAnsatz([RYGate, RZGate], entangler=CXGate)
         )
         super().__init__(**kwargs)
+        if isinstance(objective, SampleObjective) and not self._qem_protocol.applies_to(
+            ResultFormat.COUNTS
+        ):
+            raise ValueError(
+                f"{type(self._qem_protocol).__name__} mitigates expectation values, "
+                f"but {type(objective).__name__} scores shot counts. Use an "
+                "ExpectationObjective such as SoftObjective, or drop qem_protocol."
+            )
         self._decode_solution_fn = self._decode_assignment
         self.max_iterations = max_iterations
         self.current_iteration = 0
@@ -644,9 +651,45 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self._cost_expectations = {
             _params_key(row): z for row, z in zip(param_sets, expectations)
         }
-        return {
-            idx: objective.score(z, self.problem) for idx, z in enumerate(expectations)
-        }
+        return self._score_losses(dict(enumerate(expectations)))[0]
+
+    def _score_losses(
+        self, values: Mapping[int, Any]
+    ) -> tuple[dict[int, float], npt.NDArray[np.float64]]:
+        """Each parameter set's loss and its slope in each variable's expectation
+        value: the objective's score and gradient of the variables' expectations.
+
+        Raises:
+            ValueError: If the objective scores samples, which have no gradient.
+        """
+        objective = self._differentiable_objective()
+        expectations = {idx: np.atleast_1d(z) for idx, z in values.items()}
+        return (
+            {idx: objective.score(z, self.problem) for idx, z in expectations.items()},
+            np.array(
+                [objective.gradient(z, self.problem) for z in expectations.values()]
+            ),
+        )
+
+    def _compute_loss_curvature(
+        self, value: Any, jacobian: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.float64]:
+        """The objective's curvature in the variables' expectations, carried
+        through their Jacobian."""
+        objective = self._differentiable_objective()
+        return compute_numeric_loss_curvature(
+            lambda z: objective.score(z, self.problem), np.atleast_1d(value), jacobian.T
+        )
+
+    def _build_loss_seeds(self, param_sets: npt.NDArray[np.float64]) -> Any:
+        """The seeds of the objective's derivative, as the base program builds
+        them.
+
+        Raises:
+            ValueError: If the objective scores samples, which have no gradient.
+        """
+        self._differentiable_objective()
+        return super()._build_loss_seeds(param_sets)
 
     def _score_histogram(
         self, objective: SampleObjective, histogram: dict[str, int]
@@ -709,33 +752,21 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
         Reuses the latest cost evaluation's where it covers a set, which QNG
         runs just before asking for the gradient, and measures the remaining
-        sets in one batch, keeping them for the next request.
+        sets in one batch. Keeps only this request's sets for the next one.
         """
         param_sets = np.atleast_2d(np.asarray(param_sets, dtype=np.float64))
         keys = [_params_key(params) for params in param_sets]
-        missing = [
-            i for i, key in enumerate(keys) if key not in self._cost_expectations
-        ]
+        gathered = {
+            key: self._cost_expectations[key]
+            for key in keys
+            if key in self._cost_expectations
+        }
+        missing = [i for i, key in enumerate(keys) if key not in gathered]
         if missing:
-            measured = self._measure_expectations(param_sets[missing])
-            self._cost_expectations.update(
-                zip((keys[index] for index in missing), measured)
-            )
-        return np.array([self._cost_expectations[key] for key in keys])
-
-    def _compute_loss_curvature(
-        self,
-        center: npt.NDArray[np.float64],
-        expectations: Callable[[], npt.NDArray[np.float64]],
-        jacobian: Callable[[], npt.NDArray[np.float64]],
-    ) -> npt.NDArray[np.float64]:
-        """The objective's curvature in the variables' expectations, carried
-        through their Jacobian."""
-        objective = self._differentiable_objective()
-        (z,) = self._gather_expectations(center)
-        return self._compute_numeric_loss_curvature(
-            lambda values: objective.score(values, self.problem), z, jacobian()
-        )
+            measured = self._variable_expectations(param_sets[missing])
+            gathered.update(zip((keys[index] for index in missing), measured))
+        self._cost_expectations = gathered
+        return np.array([gathered[key] for key in keys])
 
     def _differentiable_objective(self) -> ExpectationObjective:
         """The objective, which must have a gradient.

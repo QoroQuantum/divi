@@ -4,7 +4,7 @@
 
 import itertools
 from abc import ABC, abstractmethod
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from numbers import Integral
 from pathlib import Path
 from typing import Any, Literal, Self, overload
@@ -501,14 +501,17 @@ class QuantumProgram(ABC):
         env._progress = (progress_emitter, self._progress_key)
         return env
 
-    def _execute(self, pipeline: CircuitPipeline, initial_spec: Any, **env_overrides):
-        """Run ``pipeline`` and fold its execution artifacts into program totals.
+    def _execute(
+        self, run: Callable[..., Any], initial_spec: Any, *args: Any, **env_overrides
+    ):
+        """Call ``run(initial_spec, env, *args)``, one of a pipeline's run methods,
+        and fold its execution artifacts into program totals.
 
         The shared run+accounting core. ``env_overrides`` are forwarded to
-        :meth:`_build_pipeline_env`. Returns the raw pipeline result.
+        :meth:`_build_pipeline_env`. Returns what ``run`` returns.
         """
         env = self._build_pipeline_env(**env_overrides)
-        result = pipeline.run(initial_spec=initial_spec, env=env)
+        result = run(initial_spec, env, *args)
         self._record_execution(env)
         return result
 
@@ -733,7 +736,7 @@ class QuantumProgram(ABC):
             env_overrides["collect_variance"] = True
 
         return self._execute(
-            self._build_preprocessor_pipeline(preprocessor),
+            self._build_preprocessor_pipeline(preprocessor).run,
             self._initial_spec(),
             **env_overrides,
         )

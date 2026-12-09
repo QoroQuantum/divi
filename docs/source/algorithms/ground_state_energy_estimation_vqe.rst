@@ -284,7 +284,8 @@ observables through ``transform_observable`` too.
    Unless adjoint differentiation applies (see
    :doc:`/execution_workflows/optimizers`), gradient-based optimizers use a
    parameter-shift rule built from each parameter's frequencies, which Divi
-   derives from one layer's gates. Override
+   derives from one layer's gates, or from the submitted circuits when error
+   mitigation such as ZNE folds them. Override
    :meth:`~divi.qprog.algorithms.Ansatz.parameter_frequencies` where the gates
    overstate them: too many cost extra evaluations, too few give a wrong
    gradient.

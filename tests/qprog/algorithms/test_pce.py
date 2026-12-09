@@ -12,6 +12,8 @@ from qiskit.quantum_info import SparsePauliOp
 
 from divi.backends import MaestroConfig
 from divi.circuits._core import _QISKIT_TO_QASM2
+from divi.circuits.quepp import QuEPP
+from divi.circuits.zne import ZNE
 from divi.hamiltonians._polynomial import _evaluate_binary_polynomial
 from divi.pipeline import ResultFormat
 from divi.pipeline.stages import MeasurementStage
@@ -34,7 +36,7 @@ from divi.qprog.optimizers import (
     ScipyOptimizer,
 )
 from divi.qprog.problems import BinaryOptimizationProblem
-from tests._helpers import exact_match
+from tests._helpers import build_dephasing_config, exact_match
 from tests.qprog._helpers import (
     central_difference_hessian_of_loss,
     central_difference_of_loss,
@@ -313,10 +315,46 @@ def test_pce_lowers_ansatz_gates_outside_the_qasm2_basis(
     assert len(pce.losses_history) == 2
 
 
-def test_pce_qem_protocol_raises(make_pce):
-    """PCE raises when qem_protocol is passed (not supported)."""
-    with pytest.raises(ValueError, match="PCE does not currently support qem_protocol"):
-        make_pce(problem=np.eye(2), qem_protocol=object())
+@pytest.mark.parametrize("protocol", [ZNE(scale_factors=[1, 3]), QuEPP()])
+def test_pce_sample_objective_refuses_a_protocol_for_expectation_values(
+    make_pce, protocol
+):
+    message = (
+        f"{type(protocol).__name__} mitigates expectation values, but CVaRObjective "
+        "scores shot counts. Use an ExpectationObjective such as SoftObjective, or "
+        "drop qem_protocol."
+    )
+    with pytest.raises(ValueError, match=exact_match(message)):
+        make_pce(objective=CVaRObjective(), qem_protocol=protocol)
+
+
+def test_pce_cost_runs_every_circuit_at_each_noise_scale(make_pce):
+    scale_factors = [1, 3, 5]
+    unmitigated = make_pce().dry_run()
+    mitigated = make_pce(qem_protocol=ZNE(scale_factors=scale_factors)).dry_run()
+
+    assert mitigated["cost"].total_circuits == len(scale_factors) * (
+        unmitigated["cost"].total_circuits
+    )
+    assert mitigated["sample"].total_circuits == unmitigated["sample"].total_circuits
+
+
+def test_pce_mitigated_gradient_matches_central_differences(
+    make_maestro_simulator, default_optimizer
+):
+    n_qubits = _entangling_pce(make_maestro_simulator(), default_optimizer).n_qubits
+    pce = _entangling_pce(
+        make_maestro_simulator(maestro_config=build_dephasing_config(n_qubits)),
+        default_optimizer,
+        qem_protocol=ZNE(scale_factors=[1, 3]),
+    )
+    params = np.random.default_rng(5).uniform(0, 2 * np.pi, pce.n_params)
+
+    (gradient,) = pce._evaluate_gradients(params)
+
+    np.testing.assert_allclose(
+        gradient, central_difference_of_loss(pce, params, step=1e-5), atol=1e-6
+    )
 
 
 def test_pce_rejects_a_non_encoding(make_pce):
@@ -1515,12 +1553,12 @@ def test_multi_basis_solution_is_the_sign_of_each_expectation(
 )
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_pce_derivatives_match_central_differences(
-    differentiating_simulator, default_optimizer, encoding
+    route_backend, default_optimizer, encoding
 ):
     """The Jacobian chained through the objective gives the exact gradient and
     Hessian of the non-linear loss."""
     pce = _entangling_pce(
-        differentiating_simulator,
+        route_backend.backend,
         default_optimizer,
         problem=BinaryOptimizationProblem(
             np.array(
@@ -1567,21 +1605,44 @@ def test_pce_slopes_reuse_the_latest_cost_evaluation(
     np.testing.assert_allclose(warm, cold)
 
 
-def test_pce_hessian_reuses_the_latest_cost_evaluation(
-    make_maestro_simulator, default_optimizer, mocker
+def test_pce_hessian_takes_one_submission_of_the_shifted_points(
+    route_backend, default_optimizer, mocker
 ):
-    """At a point the cost was just evaluated, the Hessian measures only by
-    adjoint products, never the expectations at the centre again."""
-    pce = _entangling_pce(make_maestro_simulator(), default_optimizer)
+    """The slopes, the Jacobian and the Hessian come from one forward submission:
+    of the ``2P + 1`` shifted points, followed by one adjoint job of those points
+    where the backend differentiates, or of the second-order shift grid where it
+    does not."""
+    backend = route_backend.backend
+    pce = _entangling_pce(backend, default_optimizer)
     theta = np.random.default_rng(4).uniform(0, 2 * np.pi, pce.n_params)
-    pce._evaluate_cost_param_sets(np.atleast_2d(theta))
-    measure = mocker.spy(pce, "_measure_expectations")
     variables = mocker.spy(pce, "_variable_expectations")
+    n_points = 2 * pce.n_params + 1
 
     pce._evaluate_hessian(theta)
 
-    measure.assert_not_called()
+    backend.submit_circuits.assert_called_once()
     variables.assert_not_called()
+    if route_backend.name == "adjoint":
+        backend.submit_vjp.assert_called_once()
+        assert (pce.total_circuit_count, pce.total_backend_jobs) == (2 * n_points, 2)
+    else:
+        assert (pce.total_circuit_count, pce.total_backend_jobs) == (n_points**2, 1)
+
+
+def test_pce_loss_and_gradient_come_from_one_submission_of_one_sample(
+    mocker, make_maestro_simulator, default_optimizer
+):
+    backend = make_maestro_simulator(maestro_config=build_dephasing_config(2))
+    submissions = mocker.spy(backend, "submit_circuits")
+    pce = _entangling_pce(backend, default_optimizer)
+    theta = np.random.default_rng(4).uniform(0, 2 * np.pi, pce.n_params)
+    scoring = mocker.spy(pce, "_score_losses")
+
+    pce._evaluate_losses_and_gradients(theta)
+
+    submissions.assert_called_once()
+    seeded, reported = (call.args[0] for call in scoring.call_args_list)
+    np.testing.assert_array_equal(seeded[0], reported[0])
 
 
 def test_pce_slopes_measure_every_other_parameter_set_in_one_batch(

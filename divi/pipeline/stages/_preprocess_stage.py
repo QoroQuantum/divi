@@ -45,6 +45,8 @@ class PreprocessStage(BundleStage):
     a single shared pipeline serves the cost, sampling, and metric routines.
     """
 
+    preserves_adjoint = True
+
     def __init__(self, preprocessor: "CircuitPreprocessor") -> None:
         super().__init__(name="PreprocessStage")
         self._preprocessor = preprocessor

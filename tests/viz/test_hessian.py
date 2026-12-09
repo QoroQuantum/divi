@@ -5,7 +5,6 @@
 import numpy as np
 import pytest
 
-from divi.qprog import ParameterSpace
 from divi.viz import GradientMethod, HessianResult, compute_hessian
 
 _QUADRATIC = np.array([[3.0, 1.0], [1.0, 5.0]])
@@ -144,70 +143,6 @@ class TestComputeHessian:
 
         assert result.hessian.shape == (1, 1)
         np.testing.assert_allclose(result.hessian[0, 0], 2.0, atol=1e-8)
-
-    @pytest.mark.parametrize(
-        "frequencies, gradient, expected",
-        [
-            pytest.param(
-                ((0.5, 1), (1.0, 1)),
-                lambda p: [
-                    np.cos(p[0] / 2) * np.cos(p[1]) / 2,
-                    -np.sin(p[0] / 2) * np.sin(p[1]),
-                ],
-                lambda x0, x1: [
-                    [
-                        -np.sin(x0 / 2) * np.cos(x1) / 4,
-                        -np.cos(x0 / 2) * np.sin(x1) / 2,
-                    ],
-                    [-np.cos(x0 / 2) * np.sin(x1) / 2, -np.sin(x0 / 2) * np.cos(x1)],
-                ],
-                id="sin(x0/2)*cos(x1)",
-            ),
-            pytest.param(
-                ((1.0, 2), (0.5, 1)),
-                lambda p: [
-                    -np.sin(p[0]) - 2 * np.sin(2 * p[0]) * np.sin(p[1] / 2),
-                    np.cos(2 * p[0]) * np.cos(p[1] / 2) / 2,
-                ],
-                lambda x0, x1: [
-                    [
-                        -np.cos(x0) - 4 * np.cos(2 * x0) * np.sin(x1 / 2),
-                        -np.sin(2 * x0) * np.cos(x1 / 2),
-                    ],
-                    [
-                        -np.sin(2 * x0) * np.cos(x1 / 2),
-                        -np.cos(2 * x0) * np.sin(x1 / 2) / 4,
-                    ],
-                ],
-                id="cos(x0)+cos(2x0)*sin(x1/2)",
-            ),
-        ],
-    )
-    def test_program_hessian_applies_the_shift_rule_to_the_gradients(
-        self, vqe_program, mocker, frequencies, gradient, expected
-    ):
-        mocker.patch.object(
-            vqe_program,
-            "_grad_shift_rule",
-            ParameterSpace(frequencies).compute_shift_rule(),
-        )
-        gradients = mocker.patch.object(
-            vqe_program,
-            "_evaluate_gradients",
-            side_effect=lambda param_sets, cotangents: np.array(
-                [gradient(p) for p in param_sets]
-            ),
-        )
-        x0, x1 = 0.4, -0.9
-
-        result = compute_hessian(vqe_program, np.array([x0, x1]))
-
-        np.testing.assert_allclose(result.hessian, expected(x0, x1), atol=1e-10)
-        gradients.assert_called_once()
-        shifts, _ = vqe_program._grad_shift_rule
-        np.testing.assert_array_equal(
-            gradients.call_args.args[1], np.ones((len(shifts), 1))
-        )
 
     @pytest.mark.parametrize("program", ["exact_vqe", "supervised_qnn", "pce_program"])
     def test_program_hessian_matches_finite_differences_of_the_loss(

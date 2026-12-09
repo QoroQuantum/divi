@@ -4,6 +4,7 @@
 
 import gc
 import os
+import re
 import threading
 import warnings
 from collections import defaultdict
@@ -238,8 +239,19 @@ class TestProperties:
         sim = _make_simulator(mocker, _make_fake_maestro(mocker), **kwargs)
         assert sim.shots == expected
 
-    @_NON_NATIVE_ESTIMATION
-    def test_vjp_needs_native_noiseless_estimation(
+    @pytest.mark.parametrize(
+        "force_sampling, make_config",
+        [
+            *_NON_NATIVE_ESTIMATION.args[1],
+            pytest.param(
+                False,
+                lambda: MaestroConfig(simulation_type="MatrixProductState"),
+                id="mps",
+            ),
+            pytest.param(False, lambda: MaestroConfig(simulator_type="Gpu"), id="gpu"),
+        ],
+    )
+    def test_vjp_needs_noiseless_estimation_on_an_adjoint_simulator(
         self, make_maestro_simulator, force_sampling, make_config
     ):
         sim = make_maestro_simulator(
@@ -251,10 +263,27 @@ class TestProperties:
             VJPUnavailableError,
             match=exact_match(
                 "MaestroSimulator computes vector-Jacobian products only with "
-                "native, noiseless estimation."
+                "native, noiseless estimation on a simulator Maestro offers "
+                "adjoint differentiation on."
             ),
         ):
             sim.submit_vjp([], ham_ops="Z", cotangents={})
+
+    @pytest.mark.parametrize(
+        "simulation_type, expected",
+        [
+            pytest.param("Statevector", True, id="statevector"),
+            pytest.param("MatrixProductState", False, id="mps"),
+        ],
+    )
+    def test_vjp_follows_maestros_adjoint_capabilities(
+        self, make_maestro_simulator, simulation_type, expected
+    ):
+        sim = make_maestro_simulator(
+            maestro_config=MaestroConfig(simulation_type=simulation_type)
+        )
+
+        assert sim.supports_vjp is expected
 
     @_NON_NATIVE_ESTIMATION
     def test_incremental_evolution_needs_native_noiseless_estimation(
@@ -1691,35 +1720,29 @@ class TestVectorJacobianProducts:
 
         assert [len(batch) for batch in sim.depth_history] == [len(_VJP_ROWS)]
 
-    @pytest.mark.parametrize(
-        "config, reason",
-        [
-            pytest.param(
-                {"simulation_type": "MatrixProductState"},
-                "Adjoint differentiation requires simulation_type=Statevector.",
-                id="mps",
-            ),
-            pytest.param(
-                {"simulator_type": "Gpu"},
-                "Adjoint differentiation runs on the CPU statevector and requires "
-                "simulator_type=QCSim.",
-                id="gpu",
-            ),
-        ],
-    )
-    def test_simulators_maestro_cannot_differentiate_on_are_unavailable(
-        self, make_maestro_simulator, config, reason
+    def test_a_circuit_too_large_to_differentiate_is_unavailable(
+        self, default_test_simulator
     ):
-        sim = make_maestro_simulator(maestro_config=MaestroConfig(**config))
+        """Maestro refuses an entangled 45-qubit state before allocating it."""
+        n_qubits = 45
+        body = "ry(w_0) q[0];\nrz(w_1) q[1];\nry(w_2) q[2];\n" + "".join(
+            f"cx q[{qubit}],q[{qubit + 1}];\n" for qubit in range(n_qubits - 1)
+        )
+        payload = parametric_payload(
+            body, rows=_VJP_ROWS, parameters=_VJP_PARAMETERS, n_qubits=n_qubits
+        )
 
         with pytest.raises(
             VJPUnavailableError,
-            match=exact_match(f"Maestro cannot differentiate the circuit: {reason}"),
+            match=re.escape(
+                "Maestro cannot differentiate the circuit: Adjoint differentiation "
+                "needs about"
+            ),
         ):
-            sim.submit_vjp(
-                [_parametric_payload(_AFFINE_BODY)],
-                ham_ops=_VJP_HAM_OPS,
-                cotangents=_VJP_COTANGENTS,
+            default_test_simulator.submit_vjp(
+                [payload],
+                ham_ops="I" * (n_qubits - 1) + "Z",
+                cotangents={label: np.ones(1) for label in _VJP_COTANGENTS},
             )
 
     def test_cancelled_vjp_raises_before_dispatch(self, default_test_simulator):

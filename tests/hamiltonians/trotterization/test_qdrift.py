@@ -75,13 +75,14 @@ def _exact_expected_step(strategy, spec, mocker) -> SparsePauliOp:
     strategy.process_hamiltonian(spec, rng=probe)
     (n_terms,), kwargs = probe.choice.call_args
     probs = np.full(n_terms, 1 / n_terms) if kwargs["p"] is None else kwargs["p"]
+    draws = list(itertools.product(range(n_terms), repeat=budget))
+    rng = mocker.Mock(spec=np.random.Generator)
+    rng.choice.side_effect = [np.array(draw) for draw in draws]
+    results = strategy.process_hamiltonian_batch(spec, len(draws), rng=rng)
     return SparsePauliOp.sum(
         [
-            np.prod(probs[list(draw)])
-            * _only_step(
-                strategy.process_hamiltonian(spec, rng=_scripted_rng(mocker, draw))
-            )
-            for draw in itertools.product(range(n_terms), repeat=budget)
+            np.prod(probs[list(draw)]) * _only_step(result)
+            for draw, result in zip(draws, results)
         ]
     ).simplify()
 

@@ -9,7 +9,8 @@ dependency.  Groups are returned as tuples of big-endian Pauli label
 strings (qubit 0 on the left), the order backends key histograms in.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from itertools import chain
 from typing import Literal
 
@@ -133,20 +134,45 @@ def _group_qubit_wise_commuting(codes: npt.NDArray[np.uint8]) -> list[list[int]]
     return groups
 
 
-def _create_postprocessing_fn(
+@dataclass(frozen=True, eq=False)
+class _Postprocessor:
+    """Reassembles per-group term results into per-observable expectation values.
+
+    A union term measured in several groups takes the sum of its per-group
+    results. ``slot_weights`` maps the groups' terms, concatenated, to the
+    observables.
+    """
+
+    group_sizes: tuple[int, ...]
+    slot_weights: csr_matrix
+
+    def __call__(self, grouped_results: Sequence[Mapping[int, float]]) -> list[float]:
+        if len(grouped_results) != len(self.group_sizes):
+            raise RuntimeError(
+                f"Expected {len(self.group_sizes)} grouped results, "
+                f"got {len(grouped_results)}."
+            )
+        n_slots = self.slot_weights.shape[1]
+        values = np.fromiter(
+            chain.from_iterable(
+                map(result.__getitem__, range(size))
+                for result, size in zip(grouped_results, self.group_sizes)
+            ),
+            dtype=np.float64,
+            count=n_slots,
+        )
+        return (self.slot_weights @ values).tolist()
+
+
+def _build_postprocessor(
     observables: Sequence[SparsePauliOp],
     per_obs_term_indices: Sequence[list[int]],
     partition_indices: Sequence[list[int]],
     n_union_terms: int,
-) -> Callable[[Sequence[Mapping[int, float]]], list[float]]:
-    """Build a callable that reassembles per-group results into per-observable expvals.
-
-    Returns a function that takes per-group results (one entry per
-    measurement group) and returns a ``list[float]`` of per-observable
-    expectation values. A union term measured in several groups takes the
-    sum of its per-group results.
-    """
-    group_sizes = [len(indices) for indices in partition_indices]
+) -> _Postprocessor:
+    """Build the :class:`_Postprocessor` that reassembles per-group results into
+    per-observable expvals: one ``list[float]`` entry per observable."""
+    group_sizes = tuple(len(indices) for indices in partition_indices)
     n_slots = sum(group_sizes)
     union_index_of_slot = np.fromiter(
         chain.from_iterable(partition_indices), dtype=np.intp, count=n_slots
@@ -166,27 +192,7 @@ def _create_postprocessing_fn(
         (np.ones(n_slots), (union_index_of_slot, np.arange(n_slots))),
         shape=(n_union_terms, n_slots),
     )
-    slot_weights = (weights @ scatter).tocsr()
-
-    def postprocessing_fn(
-        grouped_results: Sequence[Mapping[int, float]],
-    ) -> list[float]:
-        if len(grouped_results) != len(partition_indices):
-            raise RuntimeError(
-                f"Expected {len(partition_indices)} grouped results, "
-                f"got {len(grouped_results)}."
-            )
-        values = np.fromiter(
-            chain.from_iterable(
-                map(result.__getitem__, range(size))
-                for result, size in zip(grouped_results, group_sizes)
-            ),
-            dtype=np.float64,
-            count=n_slots,
-        )
-        return (slot_weights @ values).tolist()
-
-    return postprocessing_fn
+    return _Postprocessor(group_sizes, (weights @ scatter).tocsr())
 
 
 def _build_observable_union(
@@ -250,7 +256,7 @@ def _compute_measurement_groups(
         callers needing shot-allocation weights can avoid recomputing it.
 
         *per_obs_term_indices*: for each input observable, the union term
-        indices of its Pauli terms, as :func:`_create_postprocessing_fn`
+        indices of its Pauli terms, as :func:`_build_postprocessor`
         takes them.
     """
     union, per_obs_term_indices, be_labels = _build_observable_union(

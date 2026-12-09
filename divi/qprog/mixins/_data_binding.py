@@ -497,7 +497,9 @@ class DataBindingMixin(_MixinBase):
         output or any change to optimizer or solution state.
         """
         result = self._execute(
-            self._build_preprocessor_pipeline(self._build_prediction_preprocessor()),
+            self._build_preprocessor_pipeline(
+                self._build_prediction_preprocessor()
+            ).run,
             self._initial_spec(),
             param_sets=np.atleast_2d(param_sets),
             progress_emitter=discard_progress_event,
@@ -516,106 +518,3 @@ class DataBindingMixin(_MixinBase):
             cache_key="predict",
             binds_sample_rows=True,
         )
-
-    def _build_expectation_rows(
-        self, param_sets: npt.NDArray[np.float64]
-    ) -> npt.NDArray[np.float64]:
-        """One ``(data, weights)`` row per sample of each parameter set, set by
-        set, when a feature batch is bound."""
-        feature_batch = self.feature_batch
-        if feature_batch is None:
-            return super()._build_expectation_rows(param_sets)
-        features = self._validate_feature_batch(feature_batch, len(self._data_symbols))
-        return np.hstack(
-            [
-                np.tile(features, (len(param_sets), 1)),
-                np.repeat(param_sets, len(features), axis=0),
-            ]
-        )
-
-    def _build_expectation_preprocessor(self) -> CircuitPreprocessor:
-        """The prediction routine when a feature batch is bound."""
-        if self.feature_batch is None:
-            return super()._build_expectation_preprocessor()
-        return self._build_prediction_preprocessor()
-
-    def _build_loss_of_predictions(
-        self,
-    ) -> Callable[[npt.NDArray[np.float64]], float]:
-        """The data-binding loss as a function of each sample's prediction."""
-        stage, labels = self._build_data_binding_stage(), self.labels
-        return lambda predictions: stage.compute_loss(predictions, labels)
-
-    def _compute_sample_weight(self, n_samples: int) -> float | None:
-        """Each sample's weight in a mean or sum reduction, or ``None`` for a
-        custom reduction."""
-        if self.loss_reduction == "mean":
-            return 1.0 / n_samples
-        if self.loss_reduction == "sum":
-            return 1.0
-        return None
-
-    def _compute_loss_slopes(
-        self,
-        param_sets: npt.NDArray[np.float64],
-        expectations: Callable[[], npt.NDArray[np.float64]],
-    ) -> npt.NDArray[np.float64]:
-        """The loss's slope in each sample's prediction, one row per parameter
-        set, when a feature batch is bound.
-
-        A mean or sum reduction weighs each sample's own slope; a custom
-        reduction is differentiated numerically as a whole.
-        """
-        feature_batch, labels = self.feature_batch, self.labels
-        sample_loss = self._sample_loss_fn
-        if feature_batch is None:
-            return super()._compute_loss_slopes(param_sets, expectations)
-        predictions = expectations()
-        weight = self._compute_sample_weight(len(feature_batch))
-        if weight is None:
-            return self._compute_numeric_loss_slopes(
-                self._build_loss_of_predictions(), predictions
-            )
-        if labels is None or sample_loss is None:
-            return np.full_like(predictions, weight)
-        if sample_loss is resolve_sample_loss("squared_error"):
-            residuals = predictions - labels
-            if self._fit_bias:
-                residuals = residuals - residuals.mean(axis=1, keepdims=True)
-            return 2 * weight * residuals
-        return weight * self._compute_elementwise_slopes(
-            np.vectorize(sample_loss), predictions, (labels,)
-        )
-
-    def _compute_loss_curvature(
-        self,
-        center: npt.NDArray[np.float64],
-        expectations: Callable[[], npt.NDArray[np.float64]],
-        jacobian: Callable[[], npt.NDArray[np.float64]],
-    ) -> npt.NDArray[np.float64]:
-        """The loss's curvature in the predictions, carried through their
-        Jacobian, when a supervised loss or custom reduction is bound.
-
-        A mean or sum reduction curves only along each sample; a custom
-        reduction is differentiated numerically as a whole.
-        """
-        feature_batch, labels = self.feature_batch, self.labels
-        sample_loss = self._sample_loss_fn
-        if feature_batch is None:
-            return super()._compute_loss_curvature(center, expectations, jacobian)
-        weight = self._compute_sample_weight(len(feature_batch))
-        if weight is None:
-            return self._compute_numeric_loss_curvature(
-                self._build_loss_of_predictions(), expectations(), jacobian()
-            )
-        if labels is None or sample_loss is None:
-            return super()._compute_loss_curvature(center, expectations, jacobian)
-        directions = jacobian()
-        if sample_loss is resolve_sample_loss("squared_error"):
-            if self._fit_bias:
-                directions = directions - directions.mean(axis=1, keepdims=True)
-            return 2 * weight * directions @ directions.T
-        curvatures = self._compute_elementwise_curvatures(
-            np.vectorize(sample_loss), expectations(), (labels,)
-        )
-        return (directions * (weight * curvatures)) @ directions.T

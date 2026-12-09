@@ -9,13 +9,21 @@ import re
 import signal
 from io import StringIO
 from threading import Event
+from typing import Literal, NamedTuple
 
+import maestro
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
 from rich.console import Console
 
-from divi.backends import AsyncJobBackend, ExecutionResult, JobStatus
+from divi.backends import (
+    AsyncJobBackend,
+    ExecutionResult,
+    JobStatus,
+    MaestroConfig,
+    MaestroSimulator,
+)
 from divi.circuits._payloads import flatten_bound_payloads
 from divi.exceptions import ExecutionCancelledError
 from divi.qprog.initial_states import (
@@ -30,6 +38,69 @@ from divi.qprog.initial_states import (
 from divi.reporting._events import ProgressEvent, discard_progress_event
 from divi.reporting._session import ProgressSession, RunScope, bind_run_scope
 from divi.reporting._state import ProgressState
+
+
+def build_dephasing_config(n_qubits: int, p: float = 0.05) -> MaestroConfig:
+    """Density-matrix Maestro with dephasing of probability ``p`` on every qubit."""
+    noise_model = maestro.NoiseModel()
+    for qubit in range(n_qubits):
+        noise_model.set_kraus_channel(
+            [qubit],
+            [
+                [[np.sqrt(1 - p), 0], [0, np.sqrt(1 - p)]],
+                [[np.sqrt(p), 0], [0, -np.sqrt(p)]],
+            ],
+        )
+    return MaestroConfig(simulation_type="DensityMatrix", noise_model=noise_model)
+
+
+class DerivativeRoute(NamedTuple):
+    """A backend that differentiates by the named route, its submissions spied."""
+
+    backend: MaestroSimulator
+    name: Literal["adjoint", "shift"]
+
+
+def spy_route(mocker, backend, name: str) -> DerivativeRoute:
+    """``backend``, whose adjoint and ordinary submissions are spied, as the
+    backend of the route ``name``."""
+    mocker.spy(backend, "submit_vjp")
+    mocker.spy(backend, "submit_circuits")
+    return DerivativeRoute(backend, name)
+
+
+def build_route(mocker, make_maestro_simulator, name: str) -> DerivativeRoute:
+    """A Maestro backend that differentiates by the route ``name``: exact
+    statevector for ``"adjoint"``, matrix product state (which refuses adjoint
+    jobs) for ``"shift"``, the parameter-shift rule."""
+    config = (
+        MaestroConfig(simulation_type="MatrixProductState")
+        if name == "shift"
+        else MaestroConfig()
+    )
+    return spy_route(mocker, make_maestro_simulator(maestro_config=config), name)
+
+
+def compute_central_difference_gradient(fn, x, step: float = 1e-4) -> np.ndarray:
+    """The central-difference gradient at ``x`` of ``fn``, which maps an array of
+    points to their values in one call; for vector values, their Jacobian."""
+    eye = step * np.eye(len(x))
+    plus, minus = np.split(np.asarray(fn(np.concatenate([x + eye, x - eye]))), 2)
+    return np.moveaxis((plus - minus) / (2 * step), 0, -1)
+
+
+def compute_central_difference_hessian(fn, x, step: float = 1e-4) -> np.ndarray:
+    """The central-difference Hessian at ``x`` of the scalar ``fn``, which maps an
+    array of points to their values in one call."""
+    eye = step * np.eye(len(x))
+    points = np.concatenate(
+        [
+            (x + s * eye[:, None] + t * eye[None, :]).reshape(-1, len(x))
+            for s, t in ((1, 1), (1, -1), (-1, 1), (-1, -1))
+        ]
+    )
+    both, first, second, neither = np.asarray(fn(points)).reshape(4, len(x), len(x))
+    return (both - first - second + neither) / (4 * step**2)
 
 
 class FakeAsyncBackend(AsyncJobBackend):
@@ -227,12 +298,13 @@ def build_degenerate_orbital_integrals(exchange, coulomb=1.0):
     return one_body, two_body, n_orb
 
 
-def unitary(simulator, circuit: QuantumCircuit) -> np.ndarray:
+def unitary(simulator, circuit: QuantumCircuit, inputs=None) -> np.ndarray:
     """``circuit``'s unitary, column ``j`` its output state on basis input ``j``,
-    with qubit 0 the least-significant bit."""
+    with qubit 0 the least-significant bit; only the columns of ``inputs`` when
+    given."""
     n = circuit.num_qubits
     columns = []
-    for index in range(2**n):
+    for index in range(2**n) if inputs is None else inputs:
         prepared = circuit.copy_empty_like()
         prepared.global_phase = 0
         for qubit in range(n):

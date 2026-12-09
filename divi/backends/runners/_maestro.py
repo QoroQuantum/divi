@@ -5,6 +5,7 @@
 import atexit
 import copy
 import functools
+import json
 import os
 import re
 import time
@@ -19,6 +20,7 @@ from typing import Any
 
 import maestro
 import numpy as np
+from maestro import maestro as _raw_maestro
 from pydantic import BaseModel, ConfigDict, SkipValidation, model_validator
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
@@ -195,6 +197,20 @@ def _compile_adjoint_programs(
             raise VJPUnavailableError(program)
         compiled.append(program)
     return compiled
+
+
+@functools.cache
+def _list_adjoint_configurations() -> frozenset[tuple[int, str]]:
+    """The ``(simulator type, method name)`` pairs Maestro offers adjoint
+    differentiation on, the name lowercase without underscores."""
+    capabilities = json.loads(_raw_maestro._capabilities_json())
+    backend_ids = {
+        entry["name"]: entry["legacy_id"] for entry in capabilities["backends"]
+    }
+    return frozenset(
+        (backend_ids[entry["backend"]], entry["method"].replace("_", ""))
+        for entry in capabilities["adjoint"]["supported_configurations"]
+    )
 
 
 def _vjp_inputs(
@@ -573,11 +589,15 @@ class MaestroSimulator(CircuitRunner):
 
     @property
     def supports_vjp(self) -> bool:
-        """Whether estimation is native and noiseless, as adjoint differentiation needs.
-
-        Maestro itself refuses simulators it cannot differentiate on.
-        """
-        return self.supports_expval and self.maestro_config.noise_model is None
+        """Whether estimation is native and noiseless on a simulator Maestro
+        offers adjoint differentiation on."""
+        config = self.maestro_config
+        return (
+            self.supports_expval
+            and config.noise_model is None
+            and (int(config.simulator_type), config.simulation_type.name.lower())
+            in _list_adjoint_configurations()
+        )
 
     def submit_vjp(
         self,
@@ -594,12 +614,14 @@ class MaestroSimulator(CircuitRunner):
 
         Raises:
             VJPUnavailableError: If :attr:`supports_vjp` is False, or Maestro cannot
-                differentiate a payload's circuit on the configured simulator.
+                differentiate a payload's circuit, such as one too wide or too
+                large for memory.
         """
         if not self.supports_vjp:
             raise VJPUnavailableError(
                 "MaestroSimulator computes vector-Jacobian products only with "
-                "native, noiseless estimation."
+                "native, noiseless estimation on a simulator Maestro offers "
+                "adjoint differentiation on."
             )
         config = self.maestro_config._simulator_config()
         raise_if_cancelled(

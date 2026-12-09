@@ -1641,10 +1641,8 @@ def _one_particle_from_gates(simulator, params, n_orb, spin=0):
     """
     circuit = QuantumCircuit(2 * n_orb)
     _emit_rotation_block(circuit, list(params), n_orb, spin)
-    matrix = unitary(simulator, circuit)
-
     occupied = [1 << (2 * p + spin) for p in range(n_orb)]
-    return np.array([[matrix[row, column] for column in occupied] for row in occupied])
+    return unitary(simulator, circuit, inputs=occupied)[occupied]
 
 
 def _near_identity_rotation(n_orb: int, seed: int) -> np.ndarray:

@@ -64,7 +64,7 @@ from tests.pipeline._helpers import (
     meta_with_observable,
     ones_execute_fn,
     param_set_execute_fn,
-    reduce_by_group,
+    reduce_table,
     two_group_meta,
     two_group_pipeline_stages,
 )
@@ -200,9 +200,7 @@ class TestMeasurementStageExpvalBackendReduce:
         token = MeasurementToken({base_key: _MeasuredItem(_postprocess, (0.0,))})
         env = PipelineEnv(backend=dummy_expval_backend)
 
-        reduced = reduce_by_group(
-            stage, results, env, token, input_axes=frozenset({"spec"})
-        )
+        reduced = reduce_table(stage, results, env, token)
 
         assert base_key in reduced
         # 0.5 + (-0.3) + 0.2 = 0.4
@@ -282,12 +280,11 @@ class TestMeasurementStageResultFormatOverride:
         base_key = (("spec", "circ"),)
         token = MeasurementToken({base_key: _MeasuredItem(None, (0.0,))})
 
-        reduced = reduce_by_group(
+        reduced = reduce_table(
             stage,
             {base_key + ((OBS_GROUP_AXIS, 0),): {"00": 50, "11": 50}},
             PipelineEnv(backend=dummy_expval_backend),
             token,
-            input_axes=frozenset({"spec"}),
         )
 
         assert reduced == {base_key: {"00": 50, "11": 50}}
@@ -1779,10 +1776,12 @@ class TestMeasurementStageEstimatorSamples:
         entry = _MeasuredItem(lambda groups: [groups[0][0]], (0.0,), plans)
         env = PipelineEnv(backend=dummy_expval_backend)
 
-        values = []
-        for index in (0, 1):
-            env.param_set_index = index
-            values.append(MeasurementStage().reduce({0: {0: 1.0}}, env, entry))
+        values = [
+            MeasurementStage().reduce(
+                {0: {0: 1.0}}, env, entry, key={"param_set": index}
+            )
+            for index in (0, 1)
+        ]
 
         assert values == [[0.5], [2.0]]
 
@@ -1799,7 +1798,7 @@ class TestMeasurementStageEstimatorSamples:
             ),
         ):
             MeasurementStage().reduce(
-                {0: {0: 1.0}}, PipelineEnv(backend=dummy_expval_backend), entry
+                {0: {0: 1.0}}, PipelineEnv(backend=dummy_expval_backend), entry, key={}
             )
 
     def test_a_plain_run_after_estimator_sampling_measures_afresh(self):
@@ -2062,6 +2061,7 @@ class TestMeasurementStageShadows:
             observable=SparsePauliOp.from_list([("IZ", 1.0), ("ZI", 1.0), ("XX", 0.5)]),
         )
         n_runs = 200
+        pipeline = build_measurement_pipeline(meta, grouping_strategy=strategy)
         estimates, variances = [], []
         for seed in range(n_runs):
             # Independent shot noise per run, or the spread understates it.
@@ -2069,11 +2069,7 @@ class TestMeasurementStageShadows:
             env = PipelineEnv(
                 backend=sampler, rng=np.random.default_rng(seed), collect_variance=True
             )
-            estimates.append(
-                build_measurement_pipeline(meta, grouping_strategy=strategy)
-                .run("ignored", env)
-                .value
-            )
+            estimates.append(pipeline.run("ignored", env).value)
             variances.append(read_cost_variance(env))
 
         # Four standard errors of a sample variance; dropping the never-submitted

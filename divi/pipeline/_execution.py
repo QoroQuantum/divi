@@ -11,6 +11,7 @@ from operator import itemgetter
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 from qiskit import QuantumCircuit
 from qiskit.converters import circuit_to_dag
 
@@ -20,11 +21,7 @@ from divi.backends._cancellation import (
     _require_async_backend,
     raise_if_cancelled,
 )
-from divi.circuits._conversions import (
-    _format_bound_param,
-    _sparse_pauli_op_to_ham_string,
-    dag_to_qasm_body,
-)
+from divi.circuits._conversions import _format_bound_param, dag_to_qasm_body
 from divi.circuits._core import lower_to_basis_gates
 from divi.circuits._payloads import CircuitPayload, flatten_bound_payloads, is_bound
 from divi.exceptions import (
@@ -43,6 +40,7 @@ from .abc import (
     ChildResults,
     ContractViolation,
     MetaCircuitBatch,
+    NodeKey,
     PipelineEnv,
     PipelineTrace,
     ResultFormat,
@@ -157,18 +155,24 @@ def _measurement_artifacts(batch: MetaCircuitBatch) -> dict[str, Any]:
 
 def _record_submission_resources(
     env: PipelineEnv,
-    circuit_count: int,
-    ham_ops: str | None,
-    shot_groups: Sequence[list[int]] | None,
+    payloads: Sequence[CircuitPayload],
+    submit_kwargs: Mapping[str, Any],
 ) -> None:
-    """Record samples requested by one pending backend submission."""
+    """Add the circuits and samples of one accepted backend submission to the
+    run's counts."""
+    circuit_count = sum(len(payload.parameter_sets) for payload in payloads)
+    env.artifacts["circuit_count"] = (
+        env.artifacts.get("circuit_count", 0) + circuit_count
+    )
+    ham_ops = submit_kwargs.get("ham_ops")
+    shot_groups = submit_kwargs.get("shot_groups")
     if ham_ops is not None:
         device_shots = 0
     elif shot_groups is not None:
         device_shots = sum((end - start) * shots for start, end, shots in shot_groups)
     else:
         device_shots = circuit_count * env.effective_shots
-    env.artifacts["device_shots"] = device_shots
+    env.artifacts["device_shots"] = env.artifacts.get("device_shots", 0) + device_shots
 
     if env.estimator_samples is not None:
         env.artifacts["estimator_samples_requested"] = sum(
@@ -176,11 +180,8 @@ def _record_submission_resources(
         )
 
 
-def _record_no_submission(env: PipelineEnv) -> None:
-    """Record the resources of a run that submits no circuit, unless cancelled."""
-    raise_if_cancelled(
-        env.cancellation_event, "Pipeline execution cancelled before dispatch"
-    )
+def _reset_submission_counts(env: PipelineEnv) -> None:
+    """Zero the circuit, job and shot counts the submissions of one run add to."""
     env.artifacts.update(circuit_count=0, backend_jobs=0, device_shots=0)
     env.artifacts.setdefault("run_time", 0.0)
 
@@ -207,10 +208,45 @@ def _default_execute_fn(
     result = backend.submit_circuits(
         payloads, cancellation_event=env.cancellation_event, **submit_kwargs
     )
-    entries = _await_completed_entries(result, env)
+    entries = _await_completed_entries(result, env, payloads, submit_kwargs)
     return _collapse_to_parent_results(
         {entry["label"]: entry["results"] for entry in entries}, lineage_by_label
     )
+
+
+def _resolve_vjp_circuit(
+    before_binding: MetaCircuitBatch,
+) -> tuple[MetaCircuitBatch, dict[str, Any]]:
+    """The measured nodes of the batch submitted just before parameter binding,
+    and their measurement artifacts.
+
+    Raises:
+        VJPUnavailableError: If those nodes do not fit one vector-Jacobian product
+            job: not one circuit, not measured by the backend as expectation
+            values, or measured under per-group shot allocations.
+    """
+    measured = {
+        key: node for key, node in before_binding.items() if not node.is_unmeasured
+    }
+    if not measured:
+        return measured, {}
+    if len(measured) != 1:
+        raise VJPUnavailableError(
+            "Vector-Jacobian products need exactly one measured circuit."
+        )
+    artifacts = _measurement_artifacts(measured)
+    (node,) = measured.values()
+    if artifacts.get("ham_ops") is None or node.observable is None:
+        raise VJPUnavailableError(
+            "Vector-Jacobian products need the backend to compute expectation values."
+        )
+    if node.group_shots:
+        raise VJPUnavailableError(
+            "Vector-Jacobian products cannot follow per-group shot allocations."
+        )
+    if node.result_format is not ResultFormat.EXPVALS:
+        raise VJPUnavailableError("Vector-Jacobian products need expectation values.")
+    return measured, artifacts
 
 
 def _execute_vjp(
@@ -218,88 +254,70 @@ def _execute_vjp(
     env: PipelineEnv,
     *,
     binding: ParameterBindingStage,
-    cotangents: np.ndarray,
-    vjps: dict[int, np.ndarray],
-) -> ChildResults:
-    """Submit the traced circuits for vector-Jacobian products, filling ``vjps``."""
-    measured = {
-        key: node
-        for key, node in trace.stage_expansions[-2].batch.items()
-        if not node.is_unmeasured
-    }
-    artifacts = _measurement_artifacts(measured)
-    ham_ops = artifacts.get("ham_ops")
-    # Backend expectation values are chosen only when every node shares one.
-    observable = next(iter(measured.values())).observable
-    if ham_ops is None or observable is None:
-        raise VJPUnavailableError(
-            "Vector-Jacobian products need the backend to compute expectation values."
-        )
-    if any(node.group_shots for node in measured.values()):
-        raise VJPUnavailableError(
-            "Vector-Jacobian products cannot follow per-group shot allocations."
-        )
-    if any(
-        node.result_format is not ResultFormat.EXPVALS for node in measured.values()
-    ):
-        raise VJPUnavailableError("Vector-Jacobian products need expectation values.")
+    circuit: tuple[MetaCircuitBatch, dict[str, Any]],
+    cotangents: Mapping[NodeKey, npt.NDArray[np.float64]],
+) -> tuple[ChildResults, npt.NDArray[np.float64]]:
+    """Submit the traced circuits for vector-Jacobian products.
 
-    payloads, lineage_by_label, _ = _lower_batch(
+    ``circuit`` is what :func:`_resolve_vjp_circuit` gave for ``trace``.
+    ``cotangents`` weighs the ``ham_ops`` terms of each circuit's expectation
+    values by its branch key, zero where it has none.
+
+    Returns:
+        The raw results and the ``(n_param_sets, n_params)`` sums of the
+        circuits' products by parameter set.
+    """
+    measured, artifacts = circuit
+    ham_ops = artifacts["ham_ops"]
+    payloads, lineage_by_label, submit_kwargs = _lower_batch(
         binding._run_qasm_payloads(measured), env, artifacts
     )
-    param_set_of = {
-        label: _read_param_set_index(branch)
-        for label, branch in lineage_by_label.items()
-    }
-    if sorted(param_set_of.values()) != list(range(len(cotangents))):
-        raise VJPUnavailableError(
-            "Vector-Jacobian products need exactly one circuit per parameter set."
-        )
-
     (node,) = measured.values()
-    (payload,) = payloads
-    if cotangents.shape[1] != len(observable):
-        raise ValueError(
-            f"Got {cotangents.shape[1]} cotangents per parameter set for "
-            f"{len(observable)} observables."
-        )
-    terms = ham_ops.split(";")
-    slot = {term: i for i, term in enumerate(terms)}
-    weights = np.zeros((len(observable), len(terms)))
-    for row, obs in enumerate(observable):
-        for term, coeff in zip(
-            _sparse_pauli_op_to_ham_string(obs).split(";"), obs.coeffs
-        ):
-            weights[row, slot[term]] += coeff.real
-
+    no_cotangent = np.zeros(len(ham_ops.split(";")))
     # Rounded as bound circuits render them, so cost and gradient share a point.
-    rounded = tuple(
-        (
-            label,
-            tuple(float(_format_bound_param(v, node.precision)) for v in values),
+    rounded = [
+        replace(
+            payload,
+            parameter_sets=tuple(
+                (
+                    label,
+                    tuple(
+                        float(_format_bound_param(v, node.precision)) for v in values
+                    ),
+                )
+                for label, values in payload.parameter_sets
+            ),
         )
-        for label, values in payload.parameter_sets
-    )
+        for payload in payloads
+    ]
     result = env.backend.submit_vjp(
-        [replace(payload, parameter_sets=rounded)],
+        rounded,
         ham_ops=ham_ops,
         cotangents={
-            label: cotangents[idx] @ weights for label, idx in param_set_of.items()
+            label: cotangents.get(branch, no_cotangent)
+            for label, branch in lineage_by_label.items()
         },
         cancellation_event=env.cancellation_event,
     )
-    entries = _await_completed_entries(result, env)
-    # A parameter the circuit does not reference has zero derivative.
+    entries = _await_completed_entries(result, env, payloads, submit_kwargs)
+    # A parameter a circuit does not reference has zero derivative.
     column_of = {parameter: i for i, parameter in enumerate(node.parameters)}
-    columns = [column_of[parameter] for parameter in payload.parameters]
+    parameters_of = {
+        label: payload.parameters
+        for payload in payloads
+        for label, _values in payload.parameter_sets
+    }
+    gradients = np.zeros(np.shape(env.param_sets))
     for entry in entries:
-        vjp = np.zeros(len(node.parameters))
-        vjp[columns] = entry["metadata"]["vjp"]
-        vjps[param_set_of[entry["label"]]] = vjp
-    return _collapse_to_parent_results(
+        idx = _read_param_set_index(lineage_by_label[entry["label"]])
+        gradients[
+            idx, [column_of[parameter] for parameter in parameters_of[entry["label"]]]
+        ] += entry["metadata"]["vjp"]
+    raw = _collapse_to_parent_results(
         {entry["label"]: entry["results"] for entry in entries},
         lineage_by_label,
     )
+    return raw, gradients
 
 
 def _execute_incremental(
@@ -322,7 +340,7 @@ def _execute_incremental(
         raise IncrementalEvolutionUnavailableError(
             "Incremental evolution needs the backend to compute expectation values."
         )
-    payloads, lineage_by_label, _ = _lower_batch(
+    payloads, lineage_by_label, submit_kwargs = _lower_batch(
         trace.final_batch, env, trace.env_artifacts
     )
     labels = [label for p in payloads for label, _values in p.parameter_sets]
@@ -344,7 +362,7 @@ def _execute_incremental(
     )
     by_step = {
         int(entry["label"]): entry["results"]
-        for entry in _await_completed_entries(result, env)
+        for entry in _await_completed_entries(result, env, payloads, submit_kwargs)
     }
     return [
         _collapse_to_parent_results({label: by_step[k]}, lineage_by_label)
@@ -355,7 +373,7 @@ def _execute_incremental(
 def _lower_batch(
     batch: MetaCircuitBatch, env: PipelineEnv, artifacts: Mapping[str, Any]
 ) -> tuple[list[CircuitPayload], dict[str, tuple], dict[str, Any]]:
-    """Compile ``batch`` to payloads and record what their submission requests.
+    """Compile ``batch`` to payloads for one backend submission.
 
     Returns the payloads, their ``label -> branch key`` lineage, and the
     ``ham_ops``/``shot_groups`` keyword arguments for the backend.
@@ -364,9 +382,6 @@ def _lower_batch(
         ExecutionCancelledError: If the run was cancelled before dispatch.
     """
     payloads, lineage_by_label, shots_by_label = _compile_batch(batch, env.param_sets)
-    env.artifacts["circuit_count"] = sum(
-        len(payload.parameter_sets) for payload in payloads
-    )
 
     submit_kwargs: dict[str, Any] = {}
     ham_ops = artifacts.get("ham_ops")
@@ -388,21 +403,24 @@ def _lower_batch(
         if shot_groups is not None:
             submit_kwargs["shot_groups"] = shot_groups
 
-    _record_submission_resources(
-        env,
-        env.artifacts["circuit_count"],
-        ham_ops,
-        shot_groups,
-    )
     raise_if_cancelled(
         env.cancellation_event, "Pipeline execution cancelled before dispatch"
     )
     return payloads, lineage_by_label, submit_kwargs
 
 
-def _await_completed_entries(result: ExecutionResult, env: PipelineEnv) -> list[dict]:
-    """Wait for ``result``, record its jobs and run time, and return its entries."""
-    env.artifacts["backend_jobs"] = result.backend_jobs
+def _await_completed_entries(
+    result: ExecutionResult,
+    env: PipelineEnv,
+    payloads: Sequence[CircuitPayload],
+    submit_kwargs: Mapping[str, Any],
+) -> list[dict]:
+    """Wait for ``result`` of the submission of ``payloads``, add its circuits,
+    samples, jobs and run time to the run's counts, and return its entries."""
+    _record_submission_resources(env, payloads, submit_kwargs)
+    env.artifacts["backend_jobs"] = (
+        env.artifacts.get("backend_jobs", 0) + result.backend_jobs
+    )
 
     if result.is_async():
         backend = _require_async_backend(env.backend)

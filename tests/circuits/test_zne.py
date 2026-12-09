@@ -475,6 +475,13 @@ def test_local_fold_defaults_to_random_selection_from_rng(h_rz_cx_dag, seed):
     assert default_scale == explicit_scale == pytest.approx(7 / 3)
 
 
+class _MeanExtrapolator:
+    """An extrapolator that is not a built-in linear one."""
+
+    def extrapolate(self, scale_factors, results):
+        return float(np.mean(results))
+
+
 class TestZNEProtocol:
     def test_applies_to_expvals_only(self):
         zne = ZNE([1.0, 3.0])
@@ -701,6 +708,47 @@ class TestZNE:
 
         with pytest.raises(ValueError, match=exact_match(_NOTHING_TO_EXTRAPOLATE)):
             zne.expand(circuit_to_dag(QuantumCircuit(1)))
+
+    @pytest.mark.parametrize(
+        ("extrapolator", "expected"),
+        [
+            pytest.param(
+                LinearExtrapolator(), [1 / 3 + 3 / 4, 1 / 3, 1 / 3 - 3 / 4], id="linear"
+            ),
+            pytest.param(
+                RichardsonExtrapolator(), [1.875, -1.25, 0.375], id="richardson"
+            ),
+        ],
+    )
+    def test_built_in_extrapolators_give_the_weight_of_each_result(
+        self, extrapolator, expected
+    ):
+        zne = ZNE([1.0, 3.0, 5.0], extrapolator=extrapolator)
+
+        assert zne._build_extrapolation_weights([1.0, 3.0, 5.0]) == pytest.approx(
+            expected
+        )
+
+    def test_results_at_a_repeated_scale_share_its_weight(self):
+        zne = ZNE([1.0, 1.5, 3.0], extrapolator=RichardsonExtrapolator())
+
+        weights = zne._build_extrapolation_weights([1.0, 1.0, 3.0])
+
+        assert weights == pytest.approx([0.75, 0.75, -0.5])
+
+    def test_an_extrapolator_that_is_not_built_in_has_no_weights(self):
+        zne = ZNE([1.0, 3.0], extrapolator=_MeanExtrapolator())
+
+        assert zne._build_extrapolation_weights([1.0, 3.0]) is None
+
+    def test_an_extrapolator_that_refuses_the_scales_raises(self):
+        zne = ZNE([1.0, 3.0], extrapolator=LinearExtrapolator())
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match("LinearExtrapolator requires at least 2 data points."),
+        ):
+            zne._build_extrapolation_weights([1.0, 1.0])
 
 
 @pytest.mark.parametrize(

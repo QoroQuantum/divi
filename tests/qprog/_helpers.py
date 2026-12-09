@@ -4,12 +4,18 @@
 
 """Shared program stubs and pipeline stages for ``qprog`` tests."""
 
+from functools import partial
+
 import numpy as np
 
 from divi.pipeline import BundleStage, StageOutput, average_values
 from divi.qprog.quantum_program import QuantumProgram
 from divi.reporting._events import ProgressEvent
 from divi.reporting._state import ProgressState
+from tests._helpers import (
+    compute_central_difference_gradient,
+    compute_central_difference_hessian,
+)
 
 
 def build_unknown_frequencies_message(unknown: list[int]) -> str:
@@ -24,26 +30,25 @@ def build_unknown_frequencies_message(unknown: list[int]) -> str:
     )
 
 
+def _evaluate_losses(program, points) -> np.ndarray:
+    """``program``'s loss at each of ``points``, from one evaluation."""
+    losses = program._evaluate_cost_param_sets(points)
+    return np.array([losses[index] for index in range(len(points))])
+
+
 def central_difference_of_loss(program, params, step=1e-4):
     """Central differences of ``program``'s loss at ``params``, one per parameter."""
-    rows = np.vstack(
-        [params + step * np.eye(len(params)), params - step * np.eye(len(params))]
+    return compute_central_difference_gradient(
+        partial(_evaluate_losses, program), params, step
     )
-    losses = np.array(list(program._evaluate_cost_param_sets(rows).values()))
-    return (losses[: len(params)] - losses[len(params) :]) / (2 * step)
 
 
 def central_difference_hessian_of_loss(program, params, step=1e-3):
-    """Central differences of :func:`central_difference_of_loss` at ``params``,
-    symmetrised."""
-    hessian = np.array(
-        [
-            central_difference_of_loss(program, params + step * unit, step)
-            - central_difference_of_loss(program, params - step * unit, step)
-            for unit in np.eye(len(params))
-        ]
-    ) / (2 * step)
-    return (hessian + hessian.T) / 2
+    """Central differences of ``program``'s loss at ``params``, two per pair of
+    parameters."""
+    return compute_central_difference_hessian(
+        partial(_evaluate_losses, program), params, step
+    )
 
 
 class ReplicaBundleStage(BundleStage):
@@ -74,7 +79,7 @@ class ReplicaBundleStage(BundleStage):
             }
         )
 
-    def reduce(self, results, env, token):
+    def reduce(self, results, env, token, *, key):
         return average_values(list(results.values()))
 
 

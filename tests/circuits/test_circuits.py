@@ -359,3 +359,47 @@ def test_common_frequency_is_the_largest_shared_divisor(values, expected):
 )
 def test_incommensurate_frequencies_have_no_common_frequency(values):
     assert _core._compute_common_frequency(values) is None
+
+
+def _build_theta_meta(*angles):
+    """A MetaCircuit whose single body applies one ``rx`` per angle."""
+    circuit = QuantumCircuit(1)
+    for angle in angles:
+        circuit.rx(angle, 0)
+    return _meta_of(circuit, parameters=(_THETA,))
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        pytest.param((_THETA,), (_THETA,), (1.0, 1), id="equal"),
+        pytest.param((_THETA,), (_THETA, _THETA), (1.0, 2), id="larger-order"),
+        pytest.param((_THETA,), (_THETA / 2,), (0.5, 2), id="finer-base-frequency"),
+        pytest.param((_THETA,), (np.sqrt(2) * _THETA,), None, id="incommensurate"),
+        pytest.param((_THETA,), (_THETA * _THETA,), None, id="unknown"),
+    ],
+)
+def test_batch_frequencies_cover_every_circuit(first, second, expected):
+    combined = _core.combine_batch_frequencies(
+        [_build_theta_meta(*first), _build_theta_meta(*second)]
+    )
+
+    assert combined == (expected,)
+
+
+def test_batch_frequencies_combine_each_parameter_on_its_own():
+    first = QuantumCircuit(1)
+    first.rx(_THETA, 0)
+    first.ry(_PHI, 0)
+    second = QuantumCircuit(1)
+    second.rx(_THETA, 0)
+    second.ry(_PHI * _PHI, 0)
+
+    combined = _core.combine_batch_frequencies(
+        [
+            _meta_of(first, parameters=(_THETA, _PHI)),
+            _meta_of(second, parameters=(_THETA, _PHI)),
+        ]
+    )
+
+    assert combined == ((1.0, 1), None)

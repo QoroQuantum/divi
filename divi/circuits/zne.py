@@ -15,6 +15,7 @@ from numbers import Real
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
+import numpy.typing as npt
 from qiskit import QuantumCircuit
 from qiskit.circuit import Barrier
 from qiskit.converters import circuit_to_dag
@@ -54,6 +55,14 @@ def _count_foldable_gates(
         and node.op.name not in exclude_names
         and len(node.qargs) not in exclude_arities
     )
+
+
+def _merge_repeated_scales(scales: Sequence[float]) -> tuple[list[float], list[int]]:
+    """The distinct ``scales`` in order of first appearance, and each scale's
+    position among them."""
+    positions: dict[float, int] = {}
+    point_of_scale = [positions.setdefault(float(s), len(positions)) for s in scales]
+    return list(positions), point_of_scale
 
 
 def _check_effective_scales(
@@ -601,14 +610,36 @@ class ZNE(QEMProtocol):
 
         if np.ndim(selected[0]) == 0:
             selected = [[v] for v in selected]
-        rows_by_scale: dict[float, list[Any]] = {}
-        for scale, row in zip(scales, selected, strict=True):
-            rows_by_scale.setdefault(float(scale), []).append(row)
-        distinct_scales = list(rows_by_scale)
-        points = np.array([np.mean(rows, axis=0) for rows in rows_by_scale.values()])
+        distinct_scales, point_of_result = _merge_repeated_scales(scales)
+        rows_by_scale: list[list[Any]] = [[] for _ in distinct_scales]
+        for point, row in zip(point_of_result, selected, strict=True):
+            rows_by_scale[point].append(row)
+        points = np.array([np.mean(rows, axis=0) for rows in rows_by_scale])
         return [
             float(
                 self._extrapolator.extrapolate(distinct_scales, points[:, i].tolist())
             )
             for i in range(points.shape[1])
         ]
+
+    def _build_extrapolation_weights(
+        self, scales: Sequence[float]
+    ) -> npt.NDArray[np.float64] | None:
+        """The weight each result takes in :meth:`reduce`'s zero-noise value, by
+        position along ``scales``; ``None`` unless the extrapolator is a built-in
+        linear one. Results at a repeated scale share its weight equally.
+
+        Raises:
+            ValueError: If the extrapolator refuses the scales.
+        """
+        if type(self._extrapolator) not in (LinearExtrapolator, RichardsonExtrapolator):
+            return None
+        distinct_scales, point_of_result = _merge_repeated_scales(scales)
+        point_weights = np.array(
+            [
+                self._extrapolator.extrapolate(distinct_scales, unit.tolist())
+                for unit in np.eye(len(distinct_scales))
+            ]
+        )
+        n_results = np.bincount(point_of_result)
+        return point_weights[point_of_result] / n_results[point_of_result]

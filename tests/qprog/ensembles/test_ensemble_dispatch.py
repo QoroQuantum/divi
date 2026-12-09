@@ -2637,8 +2637,9 @@ class TestEnsembleCountAccounting:
     def test_merged_gradients_are_one_vjp_each_and_counted_exactly(
         self, mocker, make_maestro_simulator, _reset_after
     ):
-        """Gradients bypass the merge as one VJP each, cost evaluations still
-        merge, and the optimisation matches one taken on the shift rule."""
+        """Each evaluation is one VJP bypassing the merge, the programs' final
+        samplings merge into one call, and the optimisation matches one taken on
+        the shift rule."""
         backend = make_maestro_simulator()
         submit_circuits = mocker.spy(backend, "submit_circuits")
         submit_vjp = mocker.spy(backend, "submit_vjp")
@@ -2658,21 +2659,18 @@ class TestEnsembleCountAccounting:
         ensemble.run_one_round(blocking=True)
         shift_rule.run_one_round(blocking=True)
 
-        gradients = sum(p.optimize_result.njev for p in ensemble.programs.values())
-        assert gradients > 0
-        assert submit_vjp.call_count == gradients
-        submitted_rows = sum(
+        evaluations = sum(p.optimize_result.nfev for p in ensemble.programs.values())
+        assert evaluations > 0
+        assert submit_vjp.call_count == evaluations
+        assert submit_circuits.call_count == 1
+        assert len(flatten_bound_payloads(submit_circuits.call_args.args[0])) > 1
+        assert ensemble.total_circuit_count == sum(
             len(flatten_bound_payloads(call.args[0]))
             for call in submit_circuits.call_args_list
         ) + sum(
             len(payload.parameter_sets)
             for call in submit_vjp.call_args_list
             for payload in call.args[0]
-        )
-        assert ensemble.total_circuit_count == submitted_rows
-        assert any(
-            len(flatten_bound_payloads(call.args[0])) > 1
-            for call in submit_circuits.call_args_list
         )
         assert {key: p.best_loss for key, p in ensemble.programs.items()} == (
             pytest.approx(

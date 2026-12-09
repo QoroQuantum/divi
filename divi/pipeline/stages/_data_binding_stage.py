@@ -22,14 +22,16 @@ weight-only parametric DAG.
 """
 
 import hashlib
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
 from qiskit.circuit import Parameter
 from qiskit.dagcircuit import DAGCircuit
+from scipy.sparse import csr_matrix
 
 from divi.circuits import MetaCircuit, QASMTemplate, render_template
 from divi.circuits._conversions import (
@@ -39,6 +41,18 @@ from divi.circuits._conversions import (
     bind_parameters_in_dag,
 )
 from divi.circuits._qasm_template import _template_cached
+from divi.pipeline._chain import (
+    _Centre,
+    _DenseOnly,
+    _Groups,
+    _Operation,
+    _Pointwise,
+    build_mean_affine,
+)
+from divi.pipeline._numerical_derivatives import (
+    compute_elementwise_curvatures,
+    compute_elementwise_slopes,
+)
 from divi.pipeline.abc import (
     BundleStage,
     GroupResults,
@@ -73,6 +87,31 @@ def _sum_reduction(arr: npt.NDArray[np.float64]) -> float:
 
 def _squared_error(prediction: float, label: float) -> float:
     return (prediction - label) ** 2
+
+
+def compute_squared_error_slope(
+    prediction: npt.NDArray[np.float64], label: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    return 2 * (prediction - label)
+
+
+def compute_squared_error_curvature(
+    prediction: npt.NDArray[np.float64], label: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    return np.full_like(prediction, 2.0)
+
+
+def _evaluate_sample_loss(
+    loss: Callable[[float, float], float],
+    predictions: npt.NDArray[np.float64],
+    labels: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """``loss`` of each prediction against its label."""
+    return np.fromiter(
+        (loss(float(pred), float(label)) for pred, label in zip(predictions, labels)),
+        dtype=np.float64,
+        count=len(predictions),
+    )
 
 
 def _fn_name(fn: Callable) -> str:
@@ -146,6 +185,8 @@ class DataBindingStage(BundleStage):
         fit_bias: Shift predictions by ``mean(labels - predictions)`` before
             ``sample_loss``.
     """
+
+    preserves_adjoint = True
 
     @property
     def axis_name(self) -> str:
@@ -330,10 +371,98 @@ class DataBindingStage(BundleStage):
         results: GroupResults,
         env: PipelineEnv,
         token: StageToken,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """The loss over the samples, in sample order (robust to a dropped one)."""
         return self._reduce_one(
             [results[idx] for idx in sorted(results)], labels=env.labels
+        )
+
+    def _build_operations(
+        self, groups: _Groups, token: StageToken, env: PipelineEnv
+    ) -> list[_Operation] | None:
+        """The loss as operations: the unsupervised reduction as one map; a
+        supervised mean or sum as centring (with ``fit_bias``), the sample loss
+        pointwise, then the sum or mean."""
+        if self.loss_reduction not in (_mean_reduction, _sum_reduction):
+            raise _DenseOnly("a custom loss reduction is not known to be linear")
+        reduction = build_mean_affine(
+            groups, divide=self.loss_reduction is _mean_reduction, vector_only=True
+        )
+        if env.labels is None and not self.fit_bias:
+            return [reduction]
+        if env.labels is None or self.sample_loss is None:
+            raise _DenseOnly("a supervised loss needs labels and a sample loss")
+        labels = np.asarray(env.labels, dtype=np.float64).reshape(-1)
+        sample_labels = groups.read_labels()
+        if (
+            (groups.layout.sizes[groups.rows] != 1).any()
+            or (groups.sizes != len(labels)).any()
+            or not self._is_one_label_per_sample(groups, sample_labels, len(labels))
+        ):
+            raise _DenseOnly("a group does not hold one prediction per label")
+        n_numbers = int(groups.layout.offsets[-1])
+        slots = groups.layout.offsets[groups.rows]
+        label_of_slot = np.empty(n_numbers)
+        label_of_slot[slots] = labels[sample_labels]
+        operations: list[_Operation] = []
+        if self.fit_bias:
+            group_of_slot = np.empty(n_numbers, dtype=np.intp)
+            group_of_slot[slots] = groups.group_ids
+            operations.append(
+                _Centre(
+                    csr_matrix(
+                        (np.ones(n_numbers), (group_of_slot, np.arange(n_numbers))),
+                        shape=(len(groups.first), n_numbers),
+                    ),
+                    groups.sizes.astype(np.float64),
+                    np.full(n_numbers, labels.mean()),
+                    groups.layout,
+                )
+            )
+        operations.append(
+            self._build_pointwise_loss(groups, label_of_slot, self.sample_loss)
+        )
+        operations.append(reduction)
+        return operations
+
+    @staticmethod
+    def _is_one_label_per_sample(
+        groups: _Groups, sample_labels: npt.NDArray[np.intp], n_samples: int
+    ) -> bool:
+        """Whether every group holds each sample label ``0 .. n_samples - 1``
+        once."""
+        if ((sample_labels < 0) | (sample_labels >= n_samples)).any():
+            return False
+        keyed = groups.group_ids * n_samples + sample_labels
+        return len(np.unique(keyed)) == len(keyed)
+
+    @staticmethod
+    def _build_pointwise_loss(
+        groups: _Groups,
+        label_of_slot: npt.NDArray[np.float64],
+        loss: Callable[[float, float], float],
+    ) -> _Pointwise:
+        """``loss`` as an operation on each prediction beside its label."""
+        args, param_labels = (label_of_slot,), groups.read_param_labels()
+        if loss is _squared_error:
+            return _Pointwise(
+                _squared_error,
+                compute_squared_error_slope,
+                compute_squared_error_curvature,
+                args,
+                param_labels,
+                groups.layout,
+            )
+        elementwise = np.vectorize(loss, otypes=[np.float64])
+        return _Pointwise(
+            partial(_evaluate_sample_loss, loss),
+            lambda x, y: compute_elementwise_slopes(elementwise, x, (y,)),
+            lambda x, y: compute_elementwise_curvatures(elementwise, x, (y,)),
+            args,
+            param_labels,
+            groups.layout,
         )
 
     def _reduce_one(self, samples: Sequence[Any], labels: npt.ArrayLike | None) -> Any:

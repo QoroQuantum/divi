@@ -6,12 +6,11 @@
 
 from dataclasses import dataclass
 from numbers import Integral
-from typing import cast
 
 import numpy as np
 import numpy.typing as npt
 
-from divi.pipeline import ContractViolation
+from divi.pipeline._shift_rule import build_shift_rule, require_known_frequencies
 
 #: Longest period a search spans; longer and unknown periods fall back to
 #: ``2 pi``.
@@ -97,19 +96,7 @@ class ParameterSpace:
             ~divi.pipeline.ContractViolation: If a parameter's frequencies are
                 unknown.
         """
-        unknown = [
-            index for index, entry in enumerate(self.frequencies) if entry is None
-        ]
-        if unknown:
-            raise ContractViolation(
-                f"Parameters {unknown} have no known frequencies: each drives a "
-                "gate outside the supported rotations, enters an angle "
-                "non-linearly or through another symbol, carries incommensurate "
-                "frequencies, or is a cost angle under stochastic or approximate "
-                "trotterisation. Use an optimizer that does not need them, such "
-                "as SPSA, or adjoint differentiation for gradients."
-            )
-        return cast(tuple[tuple[float, int], ...], self.frequencies)
+        return require_known_frequencies(self.frequencies)
 
     def compute_shift_rule(
         self,
@@ -126,25 +113,4 @@ class ParameterSpace:
             ~divi.pipeline.ContractViolation: If a parameter's frequencies are
                 unknown.
         """
-        families = self.require_known_frequencies()
-        n_params = len(families)
-        n_evaluations = sum(2 * order for _, order in families)
-        shifts_out = np.zeros((n_evaluations, n_params))
-        weights_out = np.zeros((n_params, n_evaluations))
-        offset = 0
-        for index, (omega, order) in enumerate(families):
-            term = np.arange(1, 2 * order + 1)
-            shifts = (2 * term - 1) * np.pi / (2 * order * omega)
-            # Fold the shifts into one period, centred on zero.
-            period = 2.0 * np.pi / omega
-            shifts = (shifts + 0.5 * period) % period - 0.5 * period
-            coefficients = (
-                (-1.0) ** (term - 1)
-                * omega
-                / (4 * order * np.sin((2 * term - 1) * np.pi / (4 * order)) ** 2)
-            )
-            stop = offset + len(shifts)
-            shifts_out[offset:stop, index] = shifts
-            weights_out[index, offset:stop] = coefficients
-            offset = stop
-        return shifts_out, weights_out
+        return build_shift_rule(self.frequencies)

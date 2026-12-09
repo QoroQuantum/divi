@@ -4,9 +4,10 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from threading import Event
-from typing import Any, ClassVar, Generic, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -15,6 +16,9 @@ from divi.backends import CircuitRunner
 from divi.circuits import AxisLabel, MetaCircuit
 from divi.circuits._types import ResultFormat
 from divi.reporting._events import ProgressEmitter
+
+if TYPE_CHECKING:
+    from divi.pipeline._chain import _Groups, _Operation
 
 __all__ = [
     "BundleStage",
@@ -278,6 +282,10 @@ class PipelineTrace:
     """Measurement artifacts (``ham_ops``, ``per_group_shots``) reconstructed
     from the final batch for backend submission and dry-run reporting."""
 
+    def select_input_batch(self, idx: int) -> MetaCircuitBatch:
+        """The batch the bundle stage at position ``idx`` of the pipeline received."""
+        return self.initial_batch if idx == 1 else self.stage_expansions[idx - 2].batch
+
 
 @dataclass
 class PipelineEnv:
@@ -362,11 +370,6 @@ class PipelineEnv:
     """Stage axes that should not be reduced away. Advanced callers use this
     when they need branch-level results after normal downstream reductions."""
 
-    param_set_index: int | None = field(default=None, init=False)
-    """The reduced group's row in the run's ``param_sets``. Set only on the env
-    :meth:`Stage.reduce` receives, whose ``param_sets`` then holds that row alone;
-    ``None`` otherwise."""
-
     @property
     def effective_shots(self) -> int:
         """The shot budget to use for this run.
@@ -384,6 +387,32 @@ class PipelineEnv:
 class ContractViolation(ValueError):
     """Raised when a program does not meet what a stage, optimizer or metric
     requires of it."""
+
+
+def _select_item_entry(
+    stage: "Stage", token: StageToken, labels: NodeKey, input_axes: AbstractSet[str]
+) -> Any:
+    """``token``'s entry for the input item of ``stage`` that a result with
+    ``labels`` descends from: those of its labels on the stage's input axes.
+
+    Raises:
+        ContractViolation: If ``token`` has no entry for the item.
+    """
+    item = tuple(label for label in labels if label[0] in input_axes)
+    if item not in token:
+        raise ContractViolation(
+            f"{type(stage).__name__} has no token entry for the input item of "
+            f"result {labels!r}; known items: {list(token)!r}."
+        )
+    return token[item]
+
+
+def _list_token_axes(stage: "Stage", token: StageToken) -> frozenset[str]:
+    """The axes of the input items ``token`` has entries for: the stage's input
+    axes for a stage with ``tokens_by_item``, none otherwise."""
+    if not stage.tokens_by_item:
+        return frozenset()
+    return frozenset(axis for item in token for axis, _ in item)
 
 
 class DiviPerformanceWarning(UserWarning):
@@ -406,6 +435,11 @@ class Stage(ABC, Generic[InT, OutT]):
     token. An item label is the key of an input circuit as this stage saw it: the
     node key then the body tag it was handed, as it appears in the stage's input
     batch."""
+
+    preserves_adjoint: ClassVar[bool] = False
+    """Whether the stage leaves the circuits' dependence on their parameters as the
+    backend sees it, so the backend may differentiate them itself. A stage that
+    rewrites circuits keeps ``False``; a subclass that does so sets it again."""
 
     def __init__(self, name: str) -> None:
         self._name = name
@@ -498,6 +532,8 @@ class Stage(ABC, Generic[InT, OutT]):
         results: GroupResults,
         env: PipelineEnv,
         token: StageToken,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """One group's reduced value. Define it to have the pipeline group this
         stage's results and call it once per group.
@@ -505,14 +541,31 @@ class Stage(ABC, Generic[InT, OutT]):
         Args:
             results: The group's values, by their value on this stage's axis, in
                 arrival order.
-            env: Pipeline environment, its ``param_sets`` narrowed to the
-                group's own row, and ``param_set_index`` set to that row's
-                index, when the group belongs to one parameter set that is not
-                this stage's axis.
+            env: Pipeline environment.
             token: The stage's token, or its entry for the group's input item
                 when :attr:`tokens_by_item` is set.
+            key: The group's value on every other axis its results carry, by
+                axis name, such as its parameter set under ``"param_set"``.
         """
         raise NotImplementedError(f"{type(self).__name__} defines no reduce.")
+
+    def _build_operations(
+        self, groups: "_Groups", token: StageToken, env: PipelineEnv
+    ) -> "list[_Operation] | None":
+        """The operations, applied in turn, that :meth:`reduce` amounts to on
+        ``groups``.
+
+        ``None``, or raising ``_DenseOnly``, has the pipeline call :meth:`reduce`
+        as written, group by group, as it does for any stage without operations
+        of its own. A subclass that overrides :meth:`reduce` is never given these
+        operations.
+        """
+        return None
+
+    def reject_derivative(self, env: PipelineEnv) -> None:
+        """Raise a :class:`ContractViolation` if a run of this stage in ``env`` has
+        no derivative, before any circuit is submitted. Accepts every run by
+        default."""
 
     def introspect(
         self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken

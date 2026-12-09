@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property, lru_cache
@@ -211,6 +211,24 @@ def _combine_occurrence_frequencies(
         for body in occurrences_per_body
     )
     return omega, order
+
+
+def combine_batch_frequencies(
+    metas: Iterable[MetaCircuit],
+) -> tuple[tuple[float, int] | None, ...]:
+    """Each parameter's ``(omega, order)`` across circuits sharing their parameters.
+
+    ``omega`` divides every circuit's; ``order`` is the largest circuit's, in
+    units of ``omega``. An entry is ``None`` where any circuit's is.
+    """
+    return tuple(
+        None
+        if None in entries
+        else _combine_occurrence_frequencies(
+            [[[omega]] * order for omega, order in entries]
+        )
+        for entries in zip(*(meta.parameter_frequencies for meta in metas))
+    )
 
 
 def _compute_common_frequency(values: Sequence[float]) -> float | None:

@@ -12,7 +12,7 @@ from qiskit.converters import circuit_to_dag
 from divi.circuits import MetaCircuit
 from divi.pipeline.abc import PipelineEnv
 from divi.pipeline.stages import CircuitSpecStage
-from tests.pipeline._helpers import reduce_by_group
+from tests.pipeline._helpers import reduce_table
 
 
 def _make_meta(n_wires: int = 1) -> MetaCircuit:
@@ -151,7 +151,7 @@ class TestCircuitSpecStageReduce:
         env = PipelineEnv(backend=dummy_expval_backend)
         results = {(("circuit", 0), ("obs_group", 0)): 1.5}
 
-        reduced = reduce_by_group(stage, results, env, token="single")
+        reduced = reduce_table(stage, results, env, token="single")
 
         assert reduced == {(("obs_group", 0),): 1.5}
 
@@ -163,7 +163,7 @@ class TestCircuitSpecStageReduce:
             (("circuit", "meas"), ("obs_group", 0)): 2.0,
         }
 
-        reduced = reduce_by_group(stage, results, env, token="mapping")
+        reduced = reduce_table(stage, results, env, token="mapping")
 
         assert reduced == {(("obs_group", 0),): [1.0, 2.0]}
 

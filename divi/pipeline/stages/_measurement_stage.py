@@ -6,24 +6,36 @@ import math
 import warnings
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple, get_args
+from typing import Any, NamedTuple, cast, get_args
 
 import numpy as np
+import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
+from scipy.sparse import coo_matrix, csr_matrix
 
 from divi.backends import CircuitRunner
 from divi.circuits import measurement_qasms_from_groups
 from divi.circuits._conversions import _sparse_pauli_op_to_ham_string
 from divi.hamiltonians._term_ops import _split_identity_terms
+from divi.pipeline._chain import _Affine, _DenseOnly, _Groups, _Operation
 from divi.pipeline._compilation import _list_item_labels
 from divi.pipeline._grouping import (
     BACKEND_EXPVAL,
     GroupingStrategy,
     _build_observable_union,
+    _build_postprocessor,
     _compute_measurement_groups,
-    _create_postprocessing_fn,
     _encode_paulis,
+    _Postprocessor,
     _ResolvedGroupingStrategy,
+)
+from divi.pipeline._layout import (
+    build_layout,
+    build_vector_template,
+    cumulate,
+    enumerate_runs,
+    gather_slots,
+    is_term_vector,
 )
 from divi.pipeline._postprocessing import (
     _counts_to_cost_variance,
@@ -46,6 +58,7 @@ from divi.pipeline._shot_distribution import (
 )
 from divi.pipeline.abc import (
     OBS_GROUP_AXIS,
+    PARAM_SET_AXIS,
     BundleStage,
     ChildResults,
     ContractViolation,
@@ -315,7 +328,7 @@ def _warn_analytic_backend_ignores(
 class _MeasuredItem(NamedTuple):
     """What reducing one input item's measurement groups needs."""
 
-    postprocess_fn: Callable | None = None
+    postprocessor: _Postprocessor | None = None
     """Combines the groups' term results; ``None`` for an item read as its raw
     histogram (a probabilities measurement, or a COUNTS/PROBS override)."""
     constant_offsets: tuple[float, ...] = ()
@@ -385,6 +398,104 @@ class _ObservableMemo(NamedTuple):
         return self.groupings[strategy, n_qubits]
 
 
+def _weigh_item_groups(
+    groups: _Groups,
+    labels: npt.NDArray[np.intp],
+    postprocessor: _Postprocessor,
+    plan: _GroupShotPlan | None,
+    item_groups: list[int],
+    out_offsets: npt.NDArray[np.intp],
+) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp], npt.NDArray[np.float64]]:
+    """The ``(output slot, input slot, weight)`` entries of the groups ``item_groups``,
+    which read their term results through one item's postprocessor and plan.
+
+    Raises:
+        _DenseOnly: If the groups do not all hold the same measurement groups, or
+            not those the item expects, or a result is not a term vector.
+    """
+    layout = groups.layout
+    sizes = np.asarray(postprocessor.group_sizes, dtype=np.intp)
+    base = cumulate(sizes)
+    group_index = np.asarray(item_groups)
+    members = np.flatnonzero(np.isin(groups.group_ids, group_index))
+    label = labels[members]
+    present, position = np.unique(label, return_inverse=True)
+    occupied = np.zeros((len(group_index), len(present)), dtype=np.intp)
+    np.add.at(
+        occupied, (np.searchsorted(group_index, groups.group_ids[members]), position), 1
+    )
+    if (occupied != 1).any():
+        raise _DenseOnly("the groups do not all hold the same measurement groups")
+    missing = {} if plan is None else plan.missing_group_results
+    if len(np.union1d(present, list(missing))) != len(sizes):
+        raise _DenseOnly("the groups do not hold every measurement group")
+    rows = groups.rows[members]
+    member_sizes = sizes[label]
+    if (layout.sizes[rows] != member_sizes).any() or not all(
+        is_term_vector(layout.templates[i])
+        for i in set(layout.template_ids[rows].tolist())
+    ):
+        raise _DenseOnly("a result is not a term vector of its group's size")
+
+    factor = np.ones(int(base[-1]))
+    for group_label, scale in (
+        {} if plan is None else plan.compute_term_factors()
+    ).items():
+        factor[base[group_label] : base[group_label + 1]] = scale
+    scaled = postprocessor.slot_weights.multiply(factor[None, :]).tocsc()
+
+    item_slots = np.repeat(base[label], member_sizes) + enumerate_runs(member_sizes)
+    picked = coo_matrix(scaled[:, item_slots])
+    group_of_slot = np.repeat(groups.group_ids[members], member_sizes)
+    return (
+        out_offsets[group_of_slot[picked.col]] + picked.row,
+        gather_slots(layout, rows)[picked.col],
+        picked.data,
+    )
+
+
+def _build_measurement_affine(
+    groups: _Groups,
+    labels: npt.NDArray[np.intp],
+    variants: Sequence[tuple[_MeasuredItem, _GroupShotPlan | None, list[int]]],
+) -> _Affine:
+    """Each group's measurement groups combined into its observables' values, every
+    term scaled by its estimator factor and the unmeasured groups counting zero.
+
+    Args:
+        variants: Each item and plan that some of the groups read their results
+            through, with those groups.
+
+    Raises:
+        _DenseOnly: As :func:`_weigh_item_groups`.
+    """
+    n_observables = np.zeros(len(groups.first), dtype=np.intp)
+    for item, _, item_groups in variants:
+        n_observables[item_groups] = len(item.constant_offsets)
+    out_offsets = cumulate(n_observables)
+    offset = np.zeros(int(out_offsets[-1]))
+    entries = []
+    for item, plan, item_groups in variants:
+        postprocessor = cast(_Postprocessor, item.postprocessor)
+        n_item_observables = postprocessor.slot_weights.shape[0]
+        starts = out_offsets[item_groups]
+        offset[(starts[:, None] + np.arange(n_item_observables)).ravel()] = np.tile(
+            item.constant_offsets, len(item_groups)
+        )
+        entries.append(
+            _weigh_item_groups(
+                groups, labels, postprocessor, plan, item_groups, out_offsets
+            )
+        )
+    out_slots, in_slots, data = map(np.concatenate, zip(*entries))
+    weights = csr_matrix(
+        (data, (out_slots, in_slots)),
+        shape=(int(out_offsets[-1]), int(groups.layout.offsets[-1])),
+    )
+    templates = [build_vector_template(int(n)) for n in n_observables]
+    return _Affine(weights, offset, build_layout(templates))
+
+
 class MeasurementStage(BundleStage):
     """Unified measurement stage for all circuit measurement types.
 
@@ -405,6 +516,7 @@ class MeasurementStage(BundleStage):
     """
 
     tokens_by_item = True
+    preserves_adjoint = True
 
     @property
     def axis_name(self) -> str:
@@ -759,14 +871,14 @@ class MeasurementStage(BundleStage):
                     .set_measurement_groups(((),))
                     .set_result_format(ResultFormat.EXPVALS)
                 )
-                postprocessing_fn = _create_postprocessing_fn(
+                postprocessor = _build_postprocessor(
                     observable, [[] for _ in observable], [[]], 0
                 )
                 items.update(
                     dict.fromkeys(
                         item_labels,
                         _MeasuredItem(
-                            None if reads_raw else postprocessing_fn, constant_offsets
+                            None if reads_raw else postprocessor, constant_offsets
                         ),
                     )
                 )
@@ -806,7 +918,7 @@ class MeasurementStage(BundleStage):
                 )
             if sample_union is None:
                 sample_union = union_obs
-            postprocessing_fn = _create_postprocessing_fn(
+            postprocessor = _build_postprocessor(
                 observable, per_obs_term_indices, partition_indices, len(union_obs)
             )
             surviving_indices = sorted(
@@ -858,7 +970,7 @@ class MeasurementStage(BundleStage):
                 dict.fromkeys(
                     item_labels,
                     _MeasuredItem(
-                        None if reads_raw else postprocessing_fn,
+                        None if reads_raw else postprocessor,
                         constant_offsets,
                         plans,
                     ),
@@ -1012,18 +1124,41 @@ class MeasurementStage(BundleStage):
         results: GroupResults,
         env: PipelineEnv,
         token: _MeasuredItem,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """One circuit's expectation values from its groups' term results, or its
         one histogram when it is read raw."""
-        postprocess_fn = token.postprocess_fn
-        if postprocess_fn is None:
+        postprocessor = token.postprocessor
+        if postprocessor is None:
             (histogram,) = results.values()
             return histogram
         grouped = _apply_group_shot_plan(
-            dict(results), token.select_plan(env.param_set_index)
+            dict(results), token.select_plan(key.get(PARAM_SET_AXIS))
         )
-        combined = postprocess_fn([grouped[idx] for idx in sorted(grouped)])
+        combined = postprocessor([grouped[idx] for idx in sorted(grouped)])
         return [
             value + offset
             for value, offset in zip(combined, token.constant_offsets, strict=True)
+        ]
+
+    def _build_operations(
+        self, groups: _Groups, token: StageToken, env: PipelineEnv
+    ) -> list[_Operation] | None:
+        entries = groups.select_entries(self, token)
+        plans = [
+            entry.select_plan(groups.read_param_set(group))
+            for group, entry in enumerate(entries)
+        ]
+        variants: dict[
+            tuple[int, int], tuple[_MeasuredItem, _GroupShotPlan | None, list[int]]
+        ] = {}
+        for group, (entry, plan) in enumerate(zip(entries, plans)):
+            variants.setdefault((id(entry), id(plan)), (entry, plan, []))[2].append(
+                group
+            )
+        return [
+            _build_measurement_affine(
+                groups, groups.read_labels(), list(variants.values())
+            )
         ]

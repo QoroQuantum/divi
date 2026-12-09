@@ -12,6 +12,7 @@ import numpy as np
 import numpy.typing as npt
 
 from divi.circuits import MetaCircuit
+from divi.pipeline._chain import _Groups, _Operation, build_stack_affine
 from divi.pipeline._dry_run import _two_qubit_depth
 from divi.pipeline.abc import (
     GroupResults,
@@ -43,6 +44,8 @@ class CircuitSpecStage(SpecStage[CircuitSpec]):
     Use this when the MetaCircuit(s) are already constructed and don't
     need Hamiltonian decomposition.
     """
+
+    preserves_adjoint = True
 
     @property
     def axis_name(self) -> str:
@@ -116,7 +119,14 @@ class CircuitSpecStage(SpecStage[CircuitSpec]):
         results: GroupResults,
         env: PipelineEnv,
         token: StageToken,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """The one circuit's value, or every circuit's in order."""
         values = list(results.values())
         return values[0] if len(values) == 1 else values
+
+    def _build_operations(
+        self, groups: _Groups, token: StageToken, env: PipelineEnv
+    ) -> list[_Operation] | None:
+        return [build_stack_affine(groups)]

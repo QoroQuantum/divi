@@ -53,7 +53,7 @@ from divi.circuits.quepp import SymbolicAngleWarning
 from divi.pipeline import DiviPerformanceWarning, PipelineEnv
 from divi.qprog.optimizers import MonteCarloOptimizer
 from divi.reporting._session import ProgressSession
-from tests._helpers import FakeAsyncBackend, RecordingProgressSession
+from tests._helpers import FakeAsyncBackend, RecordingProgressSession, build_route
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -267,6 +267,13 @@ def make_maestro_simulator():
 @pytest.fixture
 def default_test_simulator(make_maestro_simulator):
     return make_maestro_simulator()
+
+
+@pytest.fixture(params=["adjoint", "shift"])
+def route_backend(request, mocker, make_maestro_simulator):
+    """A :class:`~tests._helpers.DerivativeRoute` for each way a program
+    differentiates, with ``submit_vjp`` and ``submit_circuits`` spied."""
+    return build_route(mocker, make_maestro_simulator, request.param)
 
 
 @pytest.fixture

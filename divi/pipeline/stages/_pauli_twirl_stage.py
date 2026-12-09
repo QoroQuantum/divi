@@ -51,6 +51,7 @@ from qiskit.quantum_info import Clifford, Pauli
 
 from divi.circuits import MetaCircuit, build_template, dag_to_qasm_body, render_template
 from divi.circuits._conversions import _format_bound_param
+from divi.pipeline._chain import _Groups, _Operation, build_mean_affine
 from divi.pipeline.abc import (
     PARAM_SET_AXIS,
     BundleStage,
@@ -459,6 +460,13 @@ class PauliTwirlStage(BundleStage):
         results: GroupResults,
         env: PipelineEnv,
         token: StageToken,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """The mean over the twirls."""
         return average_values(list(results.values()))
+
+    def _build_operations(
+        self, groups: _Groups, token: StageToken, env: PipelineEnv
+    ) -> list[_Operation] | None:
+        return [build_mean_affine(groups)]

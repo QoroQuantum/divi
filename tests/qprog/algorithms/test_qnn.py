@@ -635,11 +635,9 @@ class TestQNNPipelines:
     @_SUPERVISIONS
     @pytest.mark.filterwarnings("error::RuntimeWarning")
     def test_loss_gradient_matches_central_differences(
-        self, make_qnn, differentiating_simulator, supervision
+        self, make_qnn, route_backend, supervision
     ):
-        program = _build_supervised_qnn(
-            make_qnn, differentiating_simulator, supervision
-        )
+        program = _build_supervised_qnn(make_qnn, route_backend.backend, supervision)
         params = _draw_params(program)
 
         (gradient,) = program._evaluate_gradients(params)
@@ -651,11 +649,9 @@ class TestQNNPipelines:
     @_SUPERVISIONS
     @pytest.mark.filterwarnings("error::RuntimeWarning")
     def test_loss_hessian_matches_central_differences(
-        self, make_qnn, differentiating_simulator, supervision
+        self, make_qnn, route_backend, supervision
     ):
-        program = _build_supervised_qnn(
-            make_qnn, differentiating_simulator, supervision
-        )
+        program = _build_supervised_qnn(make_qnn, route_backend.backend, supervision)
         params = _draw_params(program)
 
         hessian = program._evaluate_hessian(params)
@@ -674,7 +670,9 @@ class TestQNNPipelines:
             backend=default_test_simulator,
         )
         params = _draw_params(program)
-        program.labels = program._measure_expectations(params[None])[0]
+        program.labels = program.predict(
+            program.feature_batch, params, return_scores=True
+        )
 
         with pytest.warns(
             RuntimeWarning,

@@ -3,29 +3,33 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-import math
 import warnings
-from collections import Counter
-from collections.abc import Callable, Hashable, Mapping, Sequence
-from collections.abc import Set as AbstractSet
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 from qiskit import QuantumCircuit
 
-from divi.backends._cancellation import _funnel_sigint_to
+from divi.backends._cancellation import _funnel_sigint_to, raise_if_cancelled
 from divi.circuits import MetaCircuit
+from divi.circuits._core import combine_batch_frequencies
 from divi.exceptions import VJPUnavailableError
-from divi.hamiltonians.trotterization import ExactTrotterization
 from divi.reporting._events import ShowEvent
 
+from ._chain import (
+    CompiledChain,
+    _NeedsValues,
+    list_reduction_levels,
+    prepare_chain,
+)
 from ._compilation import (
     _insert_unmeasured_rows,
-    _list_item_labels,
     _map_rows_to_nodes,
     batch_lineage,
     reject_colliding_body_tags,
@@ -35,8 +39,10 @@ from ._execution import (
     _execute_incremental,
     _execute_vjp,
     _measurement_artifacts,
-    _record_no_submission,
+    _reset_submission_counts,
+    _resolve_vjp_circuit,
 )
+from ._layout import UnflattenableError, is_term_vector
 from ._postprocessing import (
     _build_cost_key,
     _check_histogram,
@@ -45,6 +51,8 @@ from ._postprocessing import (
     _counts_to_probs,
     _expval_dicts_to_indexed,
 )
+from ._result_table import ResultTable, gather_points, move_to_points
+from ._shift_rule import Frequencies, build_shift_rule
 from .abc import (
     PARAM_SET_AXIS,
     BundleStage,
@@ -63,24 +71,12 @@ from .abc import (
     Stage,
     StageOutput,
     StageToken,
+    _list_token_axes,
+    _select_item_entry,
 )
-from .stages import (
-    CircuitSpecStage,
-    MeasurementStage,
-    ParameterBindingStage,
-    PreprocessStage,
-    TrotterSpecStage,
-)
+from .stages import ParameterBindingStage, QEMStage
 
 logger = logging.getLogger(__name__)
-
-_DIFFERENTIABLE_STAGES = (
-    CircuitSpecStage,
-    TrotterSpecStage,
-    PreprocessStage,
-    MeasurementStage,
-    ParameterBindingStage,
-)
 
 #: ``(id(initial_spec), stage_instance_ids, per_stage_cache_key_extras)``.
 _ForwardCacheKey = tuple[
@@ -91,11 +87,7 @@ _ForwardCacheKey = tuple[
 
 
 def _report_pipeline_stage(env: "PipelineEnv", stage_name: str | None) -> None:
-    """Emit a classical-pipeline phase event when reporting is bound.
-
-    Passing ``None`` clears any lingering phase once the forward pass is
-    complete and execution is about to begin.
-    """
+    """Show ``stage_name`` as the pipeline phase, or clear it for ``None``."""
     if env._progress is None:
         return
     emit, key = env._progress
@@ -109,17 +101,8 @@ def _has_custom_dry_expand(stage: Stage) -> bool:
 
 
 def _unsafe_downstream_dag_consumers(stages: Sequence[Stage], idx: int) -> list[Stage]:
-    """Downstream stages that would corrupt ``stages[idx]``'s dry placeholders.
-
-    Returns stages after ``idx`` that both (a) declare
-    ``consumes_dag_bodies=True`` — so their real :meth:`~Stage.expand` may
-    mutate circuit-body DAGs in place — and (b) have not overridden
-    :meth:`~Stage.dry_expand` — so they would run that real expand over the
-    shared DAG references an upstream dry path emits.  When this list is
-    non-empty for some upstream stage, the pipeline demotes that upstream
-    stage to its real ``expand`` under :meth:`CircuitPipeline.run_forward_pass`
-    dry mode, so downstream mutation stays safely sandboxed per branch.
-    """
+    """Later stages whose real ``expand`` would mutate ``stages[idx]``'s shared
+    dry placeholder DAGs."""
     return [
         s
         for s in stages[idx + 1 :]
@@ -129,13 +112,7 @@ def _unsafe_downstream_dag_consumers(stages: Sequence[Stage], idx: int) -> list[
 
 
 def _warn_dry_fallback(stage: Stage, unsafe_stages: Sequence[Stage]) -> None:
-    """Emit a :class:`DiviPerformanceWarning` for a demoted dry-mode stage.
-
-    Called by :meth:`CircuitPipeline._resolve_expand_fns` when ``stage``'s
-    analytic ``dry_expand`` can't be used safely because one or more
-    downstream stages lack a ``dry_expand`` override while claiming to
-    consume DAG bodies — see :func:`_unsafe_downstream_dag_consumers`.
-    """
+    """Warn that ``stage`` runs its real ``expand`` in a dry run."""
     culprits = ", ".join(type(s).__name__ for s in unsafe_stages)
     stage_name = type(stage).__name__
     warnings.warn(
@@ -195,11 +172,7 @@ def _build_cost_variance(
     row_node: Mapping[NodeKey, NodeKey],
     n_param_sets: int,
 ) -> dict[tuple, CostVariance]:
-    """Shot-noise variance of every cost value, zero for unmeasured constants.
-
-    Delegates the variance semantics to the pipeline's measurement stage, handing
-    it the plan each raw row was measured under.
-    """
+    """Shot-noise variance of every cost value, zero for unmeasured constants."""
     idx, stage = next(
         (idx, stage)
         for idx, stage in enumerate(stages)
@@ -207,11 +180,10 @@ def _build_cost_variance(
     )
     row_plans = {}
     if stage.tokens_by_item:
-        input_axes = _list_input_axes(_select_input_batch(plan, idx))
+        token = plan.stage_tokens[idx]
+        input_axes = _list_token_axes(stage, token)
         for branch_key in raw:
-            entry = _select_item_entry(
-                stage, plan.stage_tokens[idx], branch_key, input_axes
-            )
+            entry = _select_item_entry(stage, token, branch_key, input_axes)
             row_plans[branch_key] = entry.select_plan(
                 dict(branch_key).get(PARAM_SET_AXIS)
             )
@@ -227,23 +199,16 @@ def _build_cost_variance(
     return variance | constants
 
 
-def _select_input_batch(plan: PipelineTrace, idx: int) -> MetaCircuitBatch:
-    """The batch the bundle stage at position ``idx`` of the pipeline received."""
-    return plan.initial_batch if idx == 1 else plan.stage_expansions[idx - 2].batch
-
-
-def _select_item_entry(
-    stage: Stage, token: StageToken, labels: NodeKey, input_axes: AbstractSet[str]
-) -> Any:
-    """``token``'s entry for the input item of ``stage`` that a result with
-    ``labels`` descends from: those of its labels on the stage's input axes."""
-    item = tuple(label for label in labels if label[0] in input_axes)
-    if item not in token:
-        raise ContractViolation(
-            f"{type(stage).__name__} has no token entry for input item "
-            f"{item!r}; known items: {list(token)!r}."
-        )
-    return token[item]
+def _read_result_format(plan: PipelineTrace) -> ResultFormat | None:
+    """The result format recorded on the plan's circuits, ``None`` if none is."""
+    return next(
+        (
+            meta.result_format
+            for meta in plan.final_batch.values()
+            if meta.result_format is not None
+        ),
+        None,
+    )
 
 
 def _build_zero_variance(node: MetaCircuit) -> CostVariance:
@@ -252,16 +217,61 @@ def _build_zero_variance(node: MetaCircuit) -> CostVariance:
     return 0.0 if n_observables <= 1 else np.zeros((n_observables, n_observables))
 
 
+def _resolve_seeds(
+    seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+    result: PipelineResult | None,
+) -> npt.NDArray[np.float64]:
+    """``seeds`` as ``(n_sets, n_outputs)``, called on ``result`` if a function."""
+    if callable(seeds):
+        if result is None:
+            raise ValueError("Seeds given as a function need the run's result.")
+        seeds = seeds(result)
+    return np.atleast_2d(np.asarray(seeds, dtype=np.float64))
+
+
+def _pull_back_seeds(
+    chain: CompiledChain,
+    values: Sequence[npt.NDArray[np.float64]] | None,
+    seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+    result: PipelineResult | None,
+    env: PipelineEnv,
+    stride: int = 1,
+) -> list[npt.NDArray[np.float64]]:
+    """``chain``'s cotangents for ``seeds``, ``env`` holding ``stride`` points a set."""
+    n_sets = len(env.param_sets) // stride
+    cotangent = chain.build_cotangent(_resolve_seeds(seeds, result), n_sets, stride)
+    return chain.pull_back(values, cotangent, env)
+
+
+def _finish_hessians(
+    hessians: npt.NDArray[np.float64],
+    curvature: Mapping[int, npt.NDArray[np.float64]],
+    stride: int,
+) -> npt.NDArray[np.float64]:
+    """``hessians`` plus each set's block of ``curvature``, symmetrised."""
+    n_params = hessians.shape[-1]
+    for label, matrix in curvature.items():
+        hessians[label // stride] += matrix[:n_params, -n_params:]
+    return (hessians + hessians.swapaxes(-1, -2)) / 2
+
+
+@contextmanager
+def _track_run(env: PipelineEnv) -> Iterator[None]:
+    """Zero ``env``'s submission counts, and clear its phase when the run ends."""
+    _reset_submission_counts(env)
+    try:
+        yield
+    finally:
+        _report_pipeline_stage(env, None)
+
+
 def _execute_measured(
     plan: PipelineTrace,
     env: PipelineEnv,
     execute_fn: Callable[[PipelineTrace, PipelineEnv], Any],
     no_submission: Any,
 ) -> Any:
-    """Run ``execute_fn`` on ``plan``'s measured nodes.
-
-    Returns ``no_submission`` when every node is unmeasured.
-    """
+    """``execute_fn`` on ``plan``'s measured nodes, ``no_submission`` if none are."""
     measured = replace(
         plan,
         final_batch={
@@ -271,10 +281,22 @@ def _execute_measured(
         },
     )
     if not measured.final_batch:
-        _record_no_submission(env)
+        raise_if_cancelled(
+            env.cancellation_event, "Pipeline execution cancelled before dispatch"
+        )
         return no_submission
     with _funnel_sigint_to(env.cancellation_event):
         return execute_fn(measured, env)
+
+
+class _PointsRun(NamedTuple):
+    """One submission of every parameter set at its points, the set itself first:
+    the sets' result, chain and level values, and every point's raw numbers."""
+
+    result: PipelineResult
+    chain: CompiledChain
+    values: list[npt.NDArray[np.float64]]
+    numbers: npt.NDArray[np.float64]
 
 
 class CircuitPipeline:
@@ -305,7 +327,16 @@ class CircuitPipeline:
             for i, stage in enumerate(stages):
                 stage.validate(before=tuple(stages[:i]), after=tuple(stages[i + 1 :]))
         self._stages = list(stages)
+        self._binding: tuple[int, ParameterBindingStage] | None = next(
+            (
+                (i, stage)
+                for i, stage in enumerate(stages)
+                if isinstance(stage, ParameterBindingStage)
+            ),
+            None,
+        )
         self._forward_cache: dict[_ForwardCacheKey, PipelineTrace] = {}
+        self._chain_cache: OrderedDict[tuple, CompiledChain] = OrderedDict()
 
     @property
     def stages(self) -> tuple[Stage, ...]:
@@ -345,75 +376,434 @@ class CircuitPipeline:
             For single-circuit pipelines, use ``result.value`` to get the
             result directly.
         """
-
-        try:
+        with _track_run(env):
             plan = self.run_forward_pass(initial_spec, env, bypass_cache=bypass_cache)
-
-            # Forward pass is done — clear the classical-pipeline indicator so
-            # the spinner shows only execution/polling state from here on.
+            # The spinner shows only execution and polling from here on.
             _report_pipeline_stage(env, None)
-
             raw = _execute_measured(plan, env, execute_fn, {})
             return self._build_result(raw, env, plan)
-        finally:
-            # A pipeline run owns only its transient stage/polling phase;
-            # clear it so no run leaks a live spinner.
-            _report_pipeline_stage(env, None)
 
-    def run_vjp(
-        self, initial_spec: Any, env: PipelineEnv, cotangents: np.ndarray
-    ) -> tuple[PipelineResult, dict[int, np.ndarray]]:
-        """Run the pipeline, submitting its circuits for vector-Jacobian products.
+    def run_gradient(
+        self,
+        initial_spec: Any,
+        env: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+        frequencies: Frequencies | None = None,
+    ) -> tuple[PipelineResult, npt.NDArray[np.float64]]:
+        """Run the pipeline and differentiate its output.
 
-        The circuits go to ``env.backend``'s
-        :meth:`~divi.backends.CircuitRunner.submit_vjp`.
+        The seeds are carried back through the compiled chain of the stages'
+        operations to a cotangent per raw result, which weighs the raw results'
+        derivatives. These come from adjoint jobs when ``env.backend`` offers them
+        for the circuits and every stage lets it differentiate them (see
+        :attr:`~divi.pipeline.Stage.preserves_adjoint`): before anything runs
+        when every operation is affine and the seeds are given, so no forward run
+        is made, and after a forward run otherwise. If it does not, they come from
+        the parameter-shift rule, every shifted point in one submission, whose
+        centre also gives the result.
 
         Args:
             initial_spec: Input for the spec stage.
             env: Pipeline environment.
-            cotangents: ``(n_param_sets, n_observables)`` weights of each
-                parameter set's expectation values.
+            seeds: ``(n_param_sets, n_outputs)`` weights of each set's output
+                values, or a function of the result, for weights that follow its
+                values.
+            frequencies: Each parameter's declared ``(omega, order)``, or ``None``,
+                in the order ``env.param_sets`` lists them, for the circuits the
+                spec stage builds. The parameter-shift rule follows these while
+                the later stages leave the frequencies derived from those
+                circuits' gates unchanged, and the submitted circuits' own
+                otherwise.
 
         Returns:
-            The result :meth:`run` gives, and ``cotangents[i] @ d<O>/dθ`` for
-            each parameter set ``i``, one entry per parameter in the circuit's
-            order.
+            The result :meth:`run` gives, and the ``(n_param_sets, n_params)``
+            gradients of the seeded outputs.
 
         Raises:
-            VJPUnavailableError: Before the forward pass, if a stage has no
-                vector-Jacobian product (stochastic Trotterization has none);
-                after it, if the circuits it submits are not one
-                expectation-value circuit per parameter set, or the backend
-                refuses.
+            ContractViolation: If the run has no derivative: a stage refuses it
+                (see :meth:`~divi.pipeline.Stage.reject_derivative`), ``env``
+                draws estimator samples, or the measurement reads out
+                histograms; or no stage binds parameters; or the parameter-shift
+                rule is needed and does not apply.
+            ValueError: If ``seeds`` do not match the outputs.
         """
-        foreign = [
-            type(s).__name__
-            for s in self._stages
-            if type(s) not in _DIFFERENTIABLE_STAGES
-            or (
-                isinstance(s, TrotterSpecStage)
-                and not isinstance(s._trotterization_strategy, ExactTrotterization)
+        with _track_run(env):
+            plan = self._plan_differentiation(initial_spec, env, seeds)
+            if self._fits_adjoint(env):
+                centre = move_to_points(env, np.zeros((1, np.shape(env.param_sets)[1])))
+                try:
+                    run, gradients, _ = self._differentiate_by_adjoint(
+                        plan, initial_spec, env, centre, seeds
+                    )
+                    return run.result, gradients[:, 0]
+                except VJPUnavailableError:
+                    pass
+            return self._differentiate_by_shifts(
+                plan,
+                initial_spec,
+                env,
+                seeds,
+                self._resolve_shift_rule(plan, frequencies),
             )
-        ]
-        if foreign:
-            raise VJPUnavailableError(
-                f"Stages {foreign} have no vector-Jacobian product."
+
+    def run_hessian(
+        self,
+        initial_spec: Any,
+        env: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+        frequencies: Frequencies | None = None,
+    ) -> tuple[
+        PipelineResult,
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+    ]:
+        """Run the pipeline and differentiate its output twice.
+
+        Like :meth:`run_gradient`, and also returns each parameter set's
+        symmetric ``(n_params, n_params)`` Hessian and its outputs'
+        ``(n_outputs, n_params)`` Jacobian. Where adjoint jobs apply, the Hessian
+        is the parameter-shift rule applied to the gradients, which one job gives
+        at each shifted point with the cotangents the chain has at the set, plus
+        the curvature the chain's non-affine operations add along the raw results'
+        Jacobian; a forward submission of the same points comes first when the
+        cotangents need the values. The gradient is the one at the set itself.
+        Otherwise it comes from one submission of every set moved by each pair of
+        shifts: the rule applied twice to the raw results, weighted by their
+        cotangents at the set, plus that curvature along two independent
+        estimates of each tangent, whose symmetrised product is free of the bias a
+        noisy estimate multiplied by itself has and whose mean gives the gradient
+        and the Jacobian.
+        """
+        with _track_run(env):
+            plan = self._plan_differentiation(initial_spec, env, seeds)
+            rule = self._resolve_shift_rule(plan, frequencies)
+            if self._fits_adjoint(env):
+                try:
+                    return self._differentiate_by_adjoint_shifts(
+                        plan, initial_spec, env, seeds, rule
+                    )
+                except VJPUnavailableError:
+                    pass
+            return self._differentiate_by_shift_pairs(
+                plan, initial_spec, env, seeds, rule
             )
-        binding = self._stages[-1]
-        if not isinstance(binding, ParameterBindingStage):
-            raise VJPUnavailableError(
-                "The pipeline must bind parameters in its last stage."
+
+    def _plan_differentiation(
+        self,
+        initial_spec: Any,
+        env: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+    ) -> PipelineTrace:
+        """The forward pass to differentiate, after refusing runs with no derivative."""
+        for stage in self._stages:
+            stage.reject_derivative(env)
+        if env.estimator_samples is not None:
+            raise ContractViolation(
+                "Pipeline derivatives cannot follow estimator_samples: every shifted "
+                "point would draw its own operator samples."
             )
-        vjps: dict[int, np.ndarray] = {}
-        execute = partial(
-            _execute_vjp, binding=binding, cotangents=cotangents, vjps=vjps
+        binding_index, _ = self._require_binding()
+        if any(isinstance(s, QEMStage) for s in self._stages[binding_index + 1 :]):
+            raise ContractViolation(
+                "Pipeline derivatives need ParameterBindingStage after QEMStage: the "
+                "parameter-shift rule follows the circuits binding receives, which "
+                "mitigation after it would still rewrite."
+            )
+        plan = self.run_forward_pass(initial_spec, env)
+        if _read_result_format(plan) in (ResultFormat.PROBS, ResultFormat.COUNTS):
+            raise ContractViolation(
+                "Pipeline derivatives cannot follow a histogram readout: use an "
+                "expectation-value measurement."
+            )
+        _report_pipeline_stage(env, None)
+        if not callable(seeds):
+            chain = self._prepare_placeholder_chain(plan, env)
+            if chain is not None:
+                chain.build_cotangent(_resolve_seeds(seeds, None), len(env.param_sets))
+        return plan
+
+    def _require_binding(self) -> tuple[int, ParameterBindingStage]:
+        """The position and stage that bind parameters, which must exist."""
+        if self._binding is None:
+            raise ContractViolation(
+                "Pipeline derivatives need each result to carry its parameter set; "
+                "add a ParameterBindingStage."
+            )
+        return self._binding
+
+    def _fits_adjoint(self, env: PipelineEnv) -> bool:
+        """Whether ``env.backend`` may differentiate the circuits by adjoint jobs."""
+        return (
+            env.backend.supports_vjp
+            and self._binding is not None
+            and self._binding[0] == len(self._stages) - 1
+            and all(stage.preserves_adjoint for stage in self._stages)
         )
-        result = self.run(initial_spec, env, execute_fn=execute)
-        # Identity-only observables run no circuit and have zero derivatives.
-        n_params = len(env.param_sets[0])
-        for idx in range(len(cotangents)):
-            vjps.setdefault(idx, np.zeros(n_params))
-        return result, vjps
+
+    def _resolve_shift_rule(
+        self, plan: PipelineTrace, frequencies: Frequencies | None
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """``(points, weights)``: the centre then each shift, from the declared
+        ``frequencies`` while the stages keep the spec circuits' own for the
+        parameters still to bind, else from the submitted circuits'."""
+        metas = list(plan.select_input_batch(self._require_binding()[0]).values())
+        parameters = metas[0].parameters
+        if any(meta.parameters != parameters for meta in metas):
+            raise ContractViolation(
+                "The circuits submitted for differentiation do not share their "
+                "parameters."
+            )
+        submitted = combine_batch_frequencies(metas)
+        spec = list(plan.initial_batch.values())
+        spec_frequencies = dict(
+            zip(spec[0].parameters, combine_batch_frequencies(spec))
+        )
+        declared = (
+            frequencies is not None
+            and set(parameters) <= spec_frequencies.keys()
+            and submitted == tuple(spec_frequencies[p] for p in parameters)
+        )
+        if frequencies is not None and not declared and None in submitted:
+            raise ContractViolation(
+                "The declared parameter-shift rule does not follow circuits that "
+                "the pipeline's stages rewrote, whose frequencies are unknown."
+            )
+        shifts, weights = build_shift_rule(frequencies if declared else submitted)
+        return np.vstack([np.zeros(shifts.shape[1]), shifts]), weights
+
+    def _differentiate_by_adjoint(
+        self,
+        plan: PipelineTrace,
+        initial_spec: Any,
+        env: PipelineEnv,
+        moved: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+    ) -> tuple[_PointsRun, npt.NDArray[np.float64], list[npt.NDArray[np.float64]]]:
+        """One adjoint job's gradients at every point of ``moved``, weighted by the
+        set's cotangents; a forward run first unless the chain is affine and the
+        seeds fixed."""
+        n_sets, n_params = np.shape(env.param_sets)
+        stride = len(moved.param_sets) // n_sets
+        moved_plan = self.run_forward_pass(initial_spec, moved)
+        circuit = _resolve_vjp_circuit(
+            moved_plan.select_input_batch(self._require_binding()[0])
+        )
+        chain = self._prepare_placeholder_chain(moved_plan, moved, stride)
+        if chain is not None and chain.is_affine and not callable(seeds):
+            cotangents = _pull_back_seeds(chain, None, seeds, None, moved, stride)
+            gradients, raw = self._submit_vjp(
+                moved_plan, moved, circuit, chain, cotangents, stride
+            )
+            run = self._read_points(raw, plan, moved, moved_plan, stride)
+        else:
+            run = self._submit_points(plan, moved_plan, moved, stride)
+            cotangents = _pull_back_seeds(
+                run.chain, run.values, seeds, run.result, moved, stride
+            )
+            gradients, _ = self._submit_vjp(
+                moved_plan, moved, circuit, run.chain, cotangents, stride
+            )
+        return run, gradients.reshape(n_sets, stride, n_params), cotangents
+
+    def _build_placeholder_rows(
+        self, plan: PipelineTrace, env: PipelineEnv, stride: int = 1
+    ) -> ChildResults:
+        """Zero raw results of every ``stride``-th parameter set, for the chain's
+        structure."""
+        ham_ops = plan.env_artifacts.get("ham_ops")
+        n_sets = len(env.param_sets)
+        raw: ChildResults = {}
+        for key, node in plan.final_batch.items():
+            if node.is_unmeasured:
+                continue
+            for branch in batch_lineage({key: node}, n_sets).values():
+                raw[branch] = (
+                    dict.fromkeys(ham_ops.split(";"), 0.0)
+                    if ham_ops is not None
+                    else {"0" * node.n_qubits: 1}
+                )
+        silent = copy(env)
+        silent.collect_variance = False
+        return {
+            key: value
+            for key, value in self._convert_raw(raw, silent, plan).items()
+            if dict(key).get(PARAM_SET_AXIS, 0) % stride == 0
+        }
+
+    def _submit_vjp(
+        self,
+        plan: PipelineTrace,
+        env: PipelineEnv,
+        circuit: tuple[MetaCircuitBatch, dict[str, Any]],
+        chain: CompiledChain,
+        cotangents: Sequence[npt.NDArray[np.float64]],
+        n_points: int = 1,
+    ) -> tuple[npt.NDArray[np.float64], ChildResults]:
+        """One adjoint job's gradients and raw results, each set's ``n_points``
+        points weighted by its cotangent."""
+        layout, sets = chain.source_layout, chain.source.read_param_labels()
+        terms = {
+            tuple(
+                (axis, int(sets[row]) + point if axis == PARAM_SET_AXIS else value)
+                for axis, value in chain.source.build_key(row)
+            ): cotangents[0][start : start + size]
+            for row, (start, size, template) in enumerate(
+                zip(layout.offsets, layout.sizes, layout.template_ids)
+            )
+            if size and is_term_vector(layout.templates[template])
+            for point in range(n_points)
+        }
+        raw, gradients = _execute_measured(
+            plan,
+            env,
+            partial(
+                _execute_vjp,
+                binding=self._require_binding()[1],
+                circuit=circuit,
+                cotangents=terms,
+            ),
+            ({}, np.zeros(np.shape(env.param_sets))),
+        )
+        return gradients, raw
+
+    def _differentiate_by_shifts(
+        self,
+        plan: PipelineTrace,
+        initial_spec: Any,
+        env: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+        rule: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
+    ) -> tuple[PipelineResult, npt.NDArray[np.float64]]:
+        """The result and gradients from one submission of the ``rule``'s points."""
+        points, weights = rule
+        stride, n_sets = len(points), len(env.param_sets)
+        moved = move_to_points(env, points)
+        run = self._submit_points(
+            plan, self.run_forward_pass(initial_spec, moved), moved, stride
+        )
+        cotangent = _pull_back_seeds(
+            run.chain, run.values, seeds, run.result, moved, stride
+        )[0]
+        gradients = np.zeros((n_sets, points.shape[1]))
+        np.add.at(
+            gradients,
+            run.chain.read_number_sets(stride),
+            ((weights @ run.numbers[1:]) * cotangent).T,
+        )
+        return run.result, gradients
+
+    def _differentiate_by_shift_pairs(
+        self,
+        plan: PipelineTrace,
+        initial_spec: Any,
+        env: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+        rule: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
+    ) -> tuple[
+        PipelineResult,
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+    ]:
+        """Derivatives from one submission of every pair of the ``rule``'s points,
+        whose two tangent estimates keep the curvature free of noise bias."""
+        points, weights = rule
+        stride, n_params = len(points), points.shape[1]
+        pairs = (points[:, None, :] + points[None, :, :]).reshape(-1, n_params)
+        n_points, n_sets = len(pairs), len(env.param_sets)
+        moved = move_to_points(env, pairs)
+        result, chain, values, numbers = self._submit_points(
+            plan, self.run_forward_pass(initial_spec, moved), moved, n_points
+        )
+        first = weights @ numbers[1:stride]
+        second = weights @ numbers[stride * np.arange(1, stride)]
+        sets = chain.read_number_sets(n_points)
+        pushed = chain.push_forward(values, np.vstack([first, second]), moved)
+        cotangents = _pull_back_seeds(chain, values, seeds, result, moved, n_points)
+        gradients = np.zeros((n_sets, n_params))
+        np.add.at(gradients, sets, ((first + second) / 2 * cotangents[0]).T)
+        hessians = np.zeros((n_sets, n_params, n_params))
+        for idx in range(n_sets):
+            mine = sets == idx
+            grid = (numbers[:, mine] @ cotangents[0][mine]).reshape(stride, stride)
+            hessians[idx] += weights @ grid[1:, 1:] @ weights.T
+        hessians = _finish_hessians(
+            hessians,
+            chain.compute_curvature(values, pushed, cotangents, moved),
+            n_points,
+        )
+        output = pushed[-1]
+        jacobians = chain.build_output_jacobian(
+            (output[:n_params] + output[n_params:]) / 2, n_sets, n_points
+        )
+        return result, gradients, hessians, jacobians
+
+    def _differentiate_by_adjoint_shifts(
+        self,
+        plan: PipelineTrace,
+        initial_spec: Any,
+        env: PipelineEnv,
+        seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
+        rule: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
+    ) -> tuple[
+        PipelineResult,
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+    ]:
+        """Derivatives from the ``rule`` applied to adjoint gradients at its points,
+        plus the chain's curvature."""
+        points, weights = rule
+        stride, n_sets = len(points), len(env.param_sets)
+        moved = move_to_points(env, points)
+        (result, chain, values, numbers), gradients, cotangents = (
+            self._differentiate_by_adjoint(plan, initial_spec, env, moved, seeds)
+        )
+        pushed = chain.push_forward(values, weights @ numbers[1:], moved)
+        hessians = _finish_hessians(
+            np.einsum("ps,isq->ipq", weights, gradients[:, 1:]),
+            chain.compute_curvature(values, pushed, cotangents, moved),
+            stride,
+        )
+        jacobians = chain.build_output_jacobian(pushed[-1], n_sets, stride)
+        return result, gradients[:, 0], hessians, jacobians
+
+    def _submit_points(
+        self,
+        plan: PipelineTrace,
+        moved_plan: PipelineTrace,
+        moved: PipelineEnv,
+        stride: int,
+    ) -> _PointsRun:
+        """``moved_plan`` submitted and read."""
+        raw = _execute_measured(moved_plan, moved, _default_execute_fn, {})
+        return self._read_points(raw, plan, moved, moved_plan, stride)
+
+    def _read_points(
+        self,
+        raw: ChildResults,
+        plan: PipelineTrace,
+        moved: PipelineEnv,
+        moved_plan: PipelineTrace,
+        stride: int,
+    ) -> _PointsRun:
+        """``raw`` at each set's ``stride`` points, reduced for the sets themselves."""
+        centre, numbers = gather_points(
+            self._convert_raw(raw, moved, moved_plan), stride
+        )
+        chain, values = self._prepare_chain(centre, moved, moved_plan)
+        result = self._wrap_result(
+            {
+                tuple(
+                    (axis, value // stride if axis == PARAM_SET_AXIS else value)
+                    for axis, value in key
+                ): output
+                for key, output in chain.read(values[-1]).items()
+            },
+            plan,
+        )
+        return _PointsRun(result, chain, values, numbers)
 
     def run_incremental(
         self,
@@ -442,7 +832,7 @@ class CircuitPipeline:
                 not backend expectation values of exactly one bound circuit, or
                 the backend refuses.
         """
-        try:
+        with _track_run(env):
             plan = self.run_forward_pass(initial_spec, env)
             _report_pipeline_stage(env, None)
             execute = partial(
@@ -450,24 +840,22 @@ class CircuitPipeline:
             )
             per_step = _execute_measured(plan, env, execute, [{} for _ in steps])
             return [self._build_result(raw, env, plan) for raw in per_step]
-        finally:
-            _report_pipeline_stage(env, None)
 
     def _build_result(
         self, raw: ChildResults, env: PipelineEnv, plan: PipelineTrace
     ) -> PipelineResult:
         """Convert ``raw`` to the recorded result format and reduce it."""
+        reduced = self._reduce(self._convert_raw(raw, env, plan), env, plan)
+        return self._wrap_result(reduced, plan)
+
+    def _convert_raw(
+        self, raw: ChildResults, env: PipelineEnv, plan: PipelineTrace
+    ) -> ChildResults:
+        """``raw`` in the recorded result format, unmeasured circuits included."""
         unmeasured = {
             key: node for key, node in plan.final_batch.items() if node.is_unmeasured
         }
-        result_format = next(
-            (
-                meta.result_format
-                for meta in plan.final_batch.values()
-                if meta.result_format is not None
-            ),
-            None,
-        )
+        result_format = _read_result_format(plan)
         ham_ops = plan.env_artifacts.get("ham_ops")
         counts_to_expvals = result_format is ResultFormat.EXPVALS and ham_ops is None
         row_node = (
@@ -494,8 +882,12 @@ class CircuitPipeline:
             raw = _insert_unmeasured_rows(
                 raw, plan.final_batch, row_node, len(env.param_sets)
             )
+        return raw
 
-        result = PipelineResult(self._reduce(raw, env, plan))
+    @staticmethod
+    def _wrap_result(outputs: ChildResults, plan: PipelineTrace) -> PipelineResult:
+        """``outputs`` as the result of a run of ``plan``."""
+        result = PipelineResult(outputs)
         if any(meta._was_multi_obs for meta in plan.initial_batch.values()):
             result._squeeze = False
         return result
@@ -524,13 +916,6 @@ class CircuitPipeline:
         The circuit count stays correct; only the analytic speedup is
         lost for the affected stage.
         """
-
-        # Pair each stage with the expand callable to use for this run.
-        # In dry mode, some stages may be demoted back to their real expand
-        # to keep the trace correct when a non-dry-aware downstream stage
-        # would otherwise mutate shared DAG references.  Keeping stage and
-        # callable zipped together eliminates any index-drift footgun when
-        # the list is sliced below.
         plan: list[tuple[Stage, Callable[[Any, PipelineEnv], StageOutput[Any]]]] = list(
             zip(self._stages, self._resolve_expand_fns(dry=dry))
         )
@@ -555,12 +940,7 @@ class CircuitPipeline:
                 )
             return data, tokens, expansions
 
-        stage_ids = tuple(id(stage) for stage in self._stages)
-        stage_extras = tuple(stage.cache_key_extras(env) for stage in self._stages)
-        cache_key = (id(initial_spec), stage_ids, stage_extras)
-
-        # Dry traces carry placeholder bodies — never cache them, and never
-        # serve a real-run request from a dry trace (or vice versa).
+        cache_key = self._build_forward_cache_key(initial_spec, env)
         cached = None if (bypass_cache or dry) else self._forward_cache.get(cache_key)
 
         recompute_from_idx = next(
@@ -591,11 +971,10 @@ class CircuitPipeline:
                 self._forward_cache[cache_key] = trace
             return trace
 
-        # A cached trace carries its measurement metadata on each MetaCircuit.
         if recompute_from_idx is None:
             return cached
 
-        data = _select_input_batch(cached, recompute_from_idx)
+        data = cached.select_input_batch(recompute_from_idx)
 
         final_batch, rerun_tokens, rerun_expansions = run_bundle_stages(
             data, plan[recompute_from_idx:]
@@ -616,6 +995,16 @@ class CircuitPipeline:
 
         return trace
 
+    def _build_forward_cache_key(
+        self, initial_spec: Any, env: PipelineEnv
+    ) -> _ForwardCacheKey:
+        """The key the forward pass of ``initial_spec`` under ``env`` is cached by."""
+        return (
+            id(initial_spec),
+            tuple(id(stage) for stage in self._stages),
+            tuple(stage.cache_key_extras(env) for stage in self._stages),
+        )
+
     def run_spec_stage(
         self,
         initial_spec: Any,
@@ -630,10 +1019,9 @@ class CircuitPipeline:
         per-evaluation seeding means that recompute reproduces the same batch.
         """
         stage = self._stages[0]
-        stage_ids = tuple(id(s) for s in self._stages)
-        stage_extras = tuple(s.cache_key_extras(env) for s in self._stages)
-        cache_key = (id(initial_spec), stage_ids, stage_extras)
-        cached = self._forward_cache.get(cache_key)
+        cached = self._forward_cache.get(
+            self._build_forward_cache_key(initial_spec, env)
+        )
         if cached is not None:
             return StageOutput(cached.initial_batch, cached.stage_tokens[0])
         _report_pipeline_stage(env, stage.name)
@@ -642,25 +1030,14 @@ class CircuitPipeline:
     def _resolve_expand_fns(
         self, *, dry: bool
     ) -> list[Callable[[Any, PipelineEnv], StageOutput[Any]]]:
-        """Build the per-stage expand callables for one forward pass.
-
-        Real runs always route through :meth:`Stage.expand`.  Dry runs route
-        through :meth:`Stage.dry_expand`, except that any stage with a custom
-        ``dry_expand`` whose downstream neighbours would mutate its shared
-        placeholder DAGs is demoted back to the real path — with a
-        :class:`DiviPerformanceWarning` naming the upstream stage and the
-        downstream culprit(s).  The circuit count stays correct regardless;
-        only the affected stage loses its analytic speedup.
-        """
+        """Each stage's expand for one forward pass: ``dry_expand`` in a dry run
+        unless a later stage would mutate its placeholders."""
         if not dry:
             return [stage.expand for stage in self._stages]
 
         fns: list[Callable[[Any, PipelineEnv], StageOutput[Any]]] = []
         for idx, stage in enumerate(self._stages):
             if not _has_custom_dry_expand(stage):
-                # No analytic override — the default ``dry_expand`` already
-                # delegates to ``expand``; call ``expand`` directly for a
-                # cleaner stack trace under debugging.
                 fns.append(stage.expand)
                 continue
 
@@ -678,227 +1055,60 @@ class CircuitPipeline:
         env: PipelineEnv,
         plan: PipelineTrace,
     ) -> ChildResults:
-        """``raw_results`` reduced through every stage: bundle stages bottom-up,
-        then the spec stage."""
-        tokens = plan.stage_tokens
-        axes = {stage.axis_name for stage in self._stages[1:]}
-        table = _ResultTable(raw_results, env)
-        for idx in range(len(self._stages) - 1, 0, -1):
-            stage = self._stages[idx]
-            table.reduce(
-                stage,
-                tokens[idx],
-                axes - {stage.axis_name},
-                (
-                    _list_input_axes(_select_input_batch(plan, idx))
-                    if stage.tokens_by_item
-                    else frozenset()
-                ),
+        """``raw_results`` reduced by the compiled chain, or by each stage's own
+        ``reduce`` for histograms and values that are not numbers."""
+        if raw_results and _read_result_format(plan) is ResultFormat.EXPVALS:
+            try:
+                chain, values = self._prepare_chain(raw_results, env, plan)
+                return chain.read(values[-1])
+            except UnflattenableError:
+                pass
+        return self._reduce_python(raw_results, env, plan)
+
+    def _prepare_chain(
+        self,
+        raw_results: ChildResults,
+        env: PipelineEnv,
+        plan: PipelineTrace,
+        *,
+        apply: bool = True,
+    ) -> tuple[CompiledChain, list[npt.NDArray[np.float64]]]:
+        """The cached chain for ``raw_results``' structure, and its levels' values."""
+        return prepare_chain(
+            self._chain_cache,
+            self._stages,
+            plan.stage_tokens,
+            ResultTable(raw_results),
+            env,
+            apply=apply,
+        )
+
+    def _prepare_placeholder_chain(
+        self, plan: PipelineTrace, env: PipelineEnv, stride: int = 1
+    ) -> CompiledChain | None:
+        """The chain for ``plan``'s results before any run, ``None`` if it needs
+        their values."""
+        try:
+            chain, _ = self._prepare_chain(
+                self._build_placeholder_rows(plan, env, stride), env, plan, apply=False
             )
-        table.reduce(self._stages[0], tokens[0], frozenset(), frozenset())
+            return chain
+        except (UnflattenableError, _NeedsValues):
+            return None
+
+    def _reduce_python(
+        self,
+        raw_results: ChildResults,
+        env: PipelineEnv,
+        plan: PipelineTrace,
+    ) -> ChildResults:
+        """``raw_results`` reduced by calling each stage's ``reduce`` per group."""
+        table = ResultTable(raw_results)
+        for idx, foreign_axes in list_reduction_levels(self._stages):
+            table.reduce_stage(
+                env,
+                self._stages[idx],
+                plan.stage_tokens[idx],
+                foreign_axes,
+            )
         return table.to_results()
-
-
-def _list_input_axes(batch: MetaCircuitBatch) -> frozenset[str]:
-    """The axes of the labels of ``batch``'s bodies."""
-    return frozenset(
-        axis
-        for key, meta in batch.items()
-        for label in _list_item_labels(key, meta)
-        for axis, _ in label
-    )
-
-
-def _build_coordinates(
-    keys: Sequence[tuple],
-) -> tuple[dict[str, np.ndarray], dict[str, list]]:
-    """Each axis' integer coordinate of every key, ``0`` where a key lacks it, and
-    each axis' label values by coordinate (``values[axis][c - 1]`` for ``c > 0``)."""
-    interned: dict[str, dict[Any, int]] = {}
-    columns: dict[str, np.ndarray] = {}
-    for row, key in enumerate(keys):
-        for axis, value in key:
-            if axis not in columns:
-                columns[axis] = np.zeros(len(keys), dtype=np.int64)
-                interned[axis] = {}
-            codes = interned[axis]
-            columns[axis][row] = codes.setdefault(value, len(codes) + 1)
-    return columns, {axis: list(codes) for axis, codes in interned.items()}
-
-
-def _group_rows(
-    columns: Sequence[np.ndarray], n_rows: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Each row's group id, rows sharing every column forming a group, and each
-    group's first row. Ids follow the groups' first appearance."""
-    if not columns:
-        return np.zeros(n_rows, dtype=np.intp), np.zeros(1, dtype=np.intp)
-    dims = [int(column.max()) + 1 for column in columns]
-    if math.prod(dims) < np.iinfo(np.int64).max:
-        _, first, inverse = np.unique(
-            np.ravel_multi_index(tuple(columns), dims),
-            return_index=True,
-            return_inverse=True,
-        )
-    else:
-        order = np.lexsort(columns[::-1])
-        stacked = np.stack(columns)[:, order]
-        starts = np.concatenate(([True], (stacked[:, 1:] != stacked[:, :-1]).any(0)))
-        first = order[starts]
-        inverse = np.empty(n_rows, dtype=np.intp)
-        inverse[order] = np.cumsum(starts) - 1
-    by_appearance = np.argsort(first)
-    relabel = np.empty_like(by_appearance)
-    relabel[by_appearance] = np.arange(len(first))
-    return relabel[inverse.reshape(-1)], first[by_appearance]
-
-
-class _ResultTable:
-    """Pipeline results as rows: each row's value, its integer coordinate on every
-    axis (``0`` where it has none) and the order its axes take in its key.
-
-    Interned once from the raw keys; each stage's reduction regroups the rows by
-    dropping its own axis column and keeps one row per group, so keys are built
-    only when :meth:`to_results` reads the table out.
-    """
-
-    def __init__(self, results: Mapping[NodeKey, Any], env: PipelineEnv) -> None:
-        keys = list(results)
-        self.values: list[Any] = list(results.values())
-        self.coordinates, self.labels = _build_coordinates(keys)
-        self.layouts: list[tuple[str, ...]] = [
-            tuple(axis for axis, _ in key) for key in keys
-        ]
-        self._env = env
-        self._narrowed_envs: dict[int, PipelineEnv] = {}
-
-    def to_results(self) -> ChildResults:
-        """The rows keyed by their ``(axis, value)`` labels, in each row's order."""
-        return {self._build_key(row): value for row, value in enumerate(self.values)}
-
-    def _build_key(self, row: int) -> NodeKey:
-        """The row's ``(axis, value)`` labels, in its order."""
-        return tuple((axis, self._read_label(axis, row)) for axis in self.layouts[row])
-
-    def _read_label(self, axis: str, row: int) -> Any:
-        """The row's value on ``axis``, ``None`` where it has none."""
-        column = self.coordinates.get(axis)
-        code = 0 if column is None else column[row]
-        return self.labels[axis][code - 1] if code else None
-
-    def reduce(
-        self,
-        stage: Stage,
-        token: StageToken,
-        foreign_axes: AbstractSet[str],
-        input_axes: AbstractSet[str],
-    ) -> None:
-        """Reduce the rows through ``stage``.
-
-        Rows sharing every coordinate but the stage's own form a group; its
-        ``reduce`` gets the group's values by own-axis value, and one row, keyed by
-        the group's own labels then its foreign ones, replaces it. A stage with no
-        ``reduce``, or whose axis is preserved, passes each row through with its
-        foreign labels moved to the end of its key. Groups follow their foreign
-        labels' first appearance, then their own.
-
-        Args:
-            foreign_axes: Axes of the pipeline's other bundle stages.
-            input_axes: Axes of the labels in the stage's input batch. For a stage
-                with ``tokens_by_item``, a row's labels on them name the input
-                item whose token entry the stage gets.
-
-        Raises:
-            ContractViolation: If a stage with ``tokens_by_item`` has no entry for a
-                group's input item.
-        """
-        if not self.values:
-            return
-        reduces = (
-            type(stage).reduce is not Stage.reduce
-            and stage.axis_name not in self._env.axes_to_preserve
-        )
-        own_axis = stage.axis_name if reduces else None
-        group_order, first, members = self._group(own_axis, foreign_axes)
-        self.values = [
-            self._reduce_group(
-                stage, token, stage.axis_name, members[group], input_axes
-            )
-            if reduces
-            else self.values[first[group]]
-            for group in group_order
-        ]
-        self._keep_rows(first[group_order], own_axis, foreign_axes)
-
-    def _group(
-        self, own_axis: str | None, foreign_axes: AbstractSet[str]
-    ) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp], list[npt.NDArray[np.intp]]]:
-        """The groups in reduce order, each group's first row, and its rows."""
-        n_rows = len(self.values)
-        foreign_ids, _ = _group_rows(
-            [c for axis, c in self.coordinates.items() if axis in foreign_axes], n_rows
-        )
-        group_ids, first = _group_rows(
-            [c for axis, c in self.coordinates.items() if axis != own_axis], n_rows
-        )
-        members = np.split(
-            np.argsort(group_ids, kind="stable"),
-            np.cumsum(np.bincount(group_ids))[:-1],
-        )
-        return np.lexsort((first, foreign_ids[first])), first, members
-
-    def _reduce_group(
-        self,
-        stage: Stage,
-        token: StageToken,
-        own_axis: str,
-        rows: npt.NDArray[np.intp],
-        input_axes: AbstractSet[str],
-    ) -> Any:
-        """``stage``'s reduction of one group's rows."""
-        results = {self._read_label(own_axis, row): self.values[row] for row in rows}
-        row = rows[0]
-        if stage.tokens_by_item:
-            token = _select_item_entry(stage, token, self._build_key(row), input_axes)
-        return stage.reduce(results, self._narrow_env(own_axis, row), token)
-
-    def _keep_rows(
-        self,
-        rows: npt.NDArray[np.intp],
-        own_axis: str | None,
-        foreign_axes: AbstractSet[str],
-    ) -> None:
-        """Keep ``rows``, in order, without ``own_axis`` and with their foreign
-        labels last."""
-        self.layouts = [
-            tuple(
-                axis
-                for axis in self.layouts[row]
-                if axis not in foreign_axes and axis != own_axis
-            )
-            + tuple(axis for axis in self.layouts[row] if axis in foreign_axes)
-            for row in rows
-        ]
-        self.coordinates = {
-            axis: column[rows]
-            for axis, column in self.coordinates.items()
-            if axis != own_axis
-        }
-
-    def _narrow_env(self, own_axis: str | None, row: int) -> PipelineEnv:
-        """The env with ``param_sets`` cut to the one row ``row`` belongs to and
-        ``param_set_index`` naming it, or the env itself when the row names no
-        parameter set or the stage reduces them."""
-        index = (
-            None
-            if own_axis == PARAM_SET_AXIS
-            else self._read_label(PARAM_SET_AXIS, row)
-        )
-        if index is None:
-            return self._env
-        if index not in self._narrowed_envs:
-            narrowed = copy(self._env)
-            narrowed.param_sets = self._env.param_sets[index : index + 1]
-            narrowed.param_set_index = index
-            self._narrowed_envs[index] = narrowed
-        return self._narrowed_envs[index]

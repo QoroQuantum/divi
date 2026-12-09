@@ -10,8 +10,8 @@ from qiskit.quantum_info import PauliList, SparsePauliOp
 from divi.circuits import measurement_qasms_from_groups
 from divi.circuits._core import flatten_observable_tuple
 from divi.pipeline._grouping import (
+    _build_postprocessor,
     _compute_measurement_groups,
-    _create_postprocessing_fn,
     _group_qubit_wise_commuting,
     _wire_grouping_from_labels,
 )
@@ -33,7 +33,7 @@ def _group_and_build_postprocessing(observable, strategy, n_qubits):
     groups, partition, union, per_obs_term_indices = _compute_measurement_groups(
         observable, strategy, n_qubits
     )
-    postproc = _create_postprocessing_fn(
+    postproc = _build_postprocessor(
         observable, per_obs_term_indices, partition, len(union)
     )
     return groups, partition, postproc, union
@@ -409,7 +409,7 @@ def test_group_qubit_wise_commuting_places_heaviest_terms_first(labels, expected
 
 
 def test_postprocessing_sums_a_term_over_every_group_measuring_it():
-    postproc = _create_postprocessing_fn(
+    postproc = _build_postprocessor(
         (SparsePauliOp.from_list([("Z", 2.0), ("X", 1.0)]),),
         per_obs_term_indices=[[0, 1]],
         partition_indices=[[0], [0, 1]],

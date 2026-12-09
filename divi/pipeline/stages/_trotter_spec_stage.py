@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping
 from numbers import Integral
 from typing import Any
 
@@ -10,8 +10,15 @@ import numpy as np
 
 from divi.circuits import MetaCircuit
 from divi.hamiltonians._term_ops import _split_identity_terms
-from divi.hamiltonians.trotterization import QDrift, TrotterizationStrategy, TrotterSpec
+from divi.hamiltonians.trotterization import (
+    ExactTrotterization,
+    QDrift,
+    TrotterizationStrategy,
+    TrotterSpec,
+)
+from divi.pipeline._chain import _Groups, _Operation, build_mean_affine
 from divi.pipeline.abc import (
+    ContractViolation,
     GroupResults,
     MetaCircuitBatch,
     PipelineEnv,
@@ -29,6 +36,8 @@ class TrotterSpecStage(SpecStage[TrotterSpec]):
     it to obtain one or more trotterization results, and invokes
     ``meta_circuit_factory(result, ham_id)`` for each.
     """
+
+    preserves_adjoint = True
 
     @property
     def axis_name(self) -> str:
@@ -179,6 +188,22 @@ class TrotterSpecStage(SpecStage[TrotterSpec]):
         results: GroupResults,
         env: PipelineEnv,
         token: StageToken,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """The mean over the sampled Hamiltonians."""
         return average_values(list(results.values()))
+
+    def _build_operations(
+        self, groups: _Groups, token: StageToken, env: PipelineEnv
+    ) -> list[_Operation] | None:
+        return [build_mean_affine(groups)]
+
+    def reject_derivative(self, env: PipelineEnv) -> None:
+        """Refuse a sampling Trotterization, whose sampled Hamiltonians differ from
+        run to run."""
+        if not isinstance(self._trotterization_strategy, ExactTrotterization):
+            raise ContractViolation(
+                "Pipeline derivatives cannot follow a sampling Trotterization: "
+                "its sampled Hamiltonians differ from run to run."
+            )

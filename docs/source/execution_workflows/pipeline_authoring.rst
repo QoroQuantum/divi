@@ -149,14 +149,15 @@ A ``SpecStage`` must implement ``expand``; combining results is optional:
 - ``expand(spec, env)`` — Convert an input specification into a keyed batch of
   :class:`~divi.circuits.MetaCircuit` objects and return a
   :class:`~divi.pipeline.StageOutput`.
-- ``reduce(results, env, token)`` — Combine one group of results: ``results``
-  maps each child's value on the stage's axis to its result, in arrival order.
-  Defining it has the pipeline group the results that differ only on that axis
-  and call it once per group; a stage without it passes its results through
-  unchanged. ``env.param_sets`` holds only the group's own row when the group
-  belongs to one parameter set, so a stage can read ``env.param_sets[0]`` to
-  bind values for it, and ``env.param_set_index`` is that row's index in the
-  run's ``param_sets``. ``token`` is the stage's own token from ``expand``. A
+- ``reduce(results, env, token, *, key)`` — Combine one group of results:
+  ``results`` maps each child's value on the stage's axis to its result, in
+  arrival order. Defining it has the pipeline group the results that differ only
+  on that axis and call it once per group; a stage without it passes its results
+  through unchanged. ``env`` is the run's environment, the same for every group.
+  ``key`` maps each other axis the group's results carry to its value there, so
+  a group belonging to one parameter set finds that set's row of
+  ``env.param_sets`` under ``key["param_set"]``. ``token`` is the stage's
+  own token from ``expand``. A
   stage that sets ``tokens_by_item = True`` returns from ``expand`` a dict from
   the label of each circuit it received (its node key then the body tag it was
   handed) to that circuit's entry, and its ``reduce`` gets the entry of the
@@ -219,7 +220,7 @@ Bell-state circuit and measures its probabilities:
            batch: MetaCircuitBatch = {(("bell", 0),): meta}
            return StageOutput(batch=batch)
 
-       def reduce(self, results, env, token):
+       def reduce(self, results, env, token, *, key):
            # One group per key without the "bell" axis, so the single
            # circuit's result collapses to key ().
            (value,) = results.values()
@@ -318,7 +319,7 @@ The following minimal example replicates each circuit body twice along a
                out[parent_key] = meta.set_circuit_bodies(tuple(new_bodies))
            return StageOutput(batch=out)
 
-       def reduce(self, results, env, token):
+       def reduce(self, results, env, token, *, key):
            # Average one circuit's replicas in any result format.
            return average_values(list(results.values()))
 
@@ -581,6 +582,45 @@ stage just produced:
        self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken
    ) -> dict[str, Any]:
        return {"n_variants": self._n}
+
+
+.. _differentiating-through-a-stage:
+
+Differentiating Through a Stage
+-------------------------------
+
+A program's gradients and Hessians pass through the ``reduce`` of every stage in
+its pipeline. The pipeline compiles the stages, once per structure of results it
+sees, into a chain of operations over one flat array of numbers, and each stage
+contributes the derivative of its operation. How a stage's operation is found
+depends on the stage:
+
+- **Built-in stages** hold their own weights: stacking a spec stage's circuits,
+  averaging twirls or sampled Hamiltonians, the measurement stage's combination of
+  terms into expectation values, ZNE's built-in linear and Richardson
+  extrapolators, and a data-binding mean, sum or supervised loss. A subclass that
+  overrides ``reduce`` loses them and is treated like any custom stage.
+- **A custom ``reduce``** is called as written, group by group, and
+  differentiated numerically by calling it at nearby values. It should be a smooth
+  function of its group's values: where it is not, the derivative is unreliable
+  and a warning says so. It runs many times, but a warning it raises itself shows
+  once, on the run that gives the value, not on every call made to differentiate
+  it.
+
+Results that are histograms, and runs that draw ``estimator_samples``, have no
+derivative, and a stage cannot change that. A stage can refuse a derivative of
+its own by overriding ``reject_derivative(env)`` to raise
+:class:`~divi.pipeline.ContractViolation`, which the pipeline calls before
+submitting anything.
+
+Where the backend offers adjoint differentiation, the pipeline lets it
+differentiate the circuits only if every stage leaves them as they are. A custom
+stage does not by default: it is differentiated by the parameter-shift rule. If
+yours only reads the results, or adds an axis that leaves the one measured
+circuit as it is, set the class attribute ``preserves_adjoint = True``. Its
+``reduce`` is then part of the chain the adjoint job is weighted by, and Divi
+runs the circuits once before the adjoint job, so that the weights follow the
+values.
 
 
 Stage Validation

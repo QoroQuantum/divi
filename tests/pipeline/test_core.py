@@ -4,6 +4,7 @@
 
 """Tests for CircuitPipeline: validation, compilation, execution and format_pipeline_tree."""
 
+import re
 import warnings
 from dataclasses import replace
 from functools import partial
@@ -24,10 +25,14 @@ from divi.backends import (
     JobCancelledError,
     JobFailedError,
     JobStatus,
+    MaestroConfig,
 )
 from divi.circuits import MetaCircuit
 from divi.circuits._conversions import _format_bound_param
 from divi.circuits._payloads import flatten_bound_payloads
+from divi.circuits.qem import _NoMitigation
+from divi.circuits.quepp import QuEPP
+from divi.circuits.zne import ZNE, LinearExtrapolator, RichardsonExtrapolator
 from divi.exceptions import (
     ExecutionCancelledError,
     IncrementalEvolutionUnavailableError,
@@ -48,6 +53,7 @@ from divi.pipeline import (
     cost_preprocessor,
     format_pipeline_tree,
 )
+from divi.pipeline import _core as pipeline_core
 from divi.pipeline._compilation import (
     _batch_has_free_parameters,
     _collapse_to_parent_results,
@@ -56,7 +62,6 @@ from divi.pipeline._compilation import (
     batch_lineage,
     reject_colliding_body_tags,
 )
-from divi.pipeline._core import _build_coordinates, _group_rows
 from divi.pipeline._execution import (
     _build_shot_groups,
     _default_execute_fn,
@@ -65,37 +70,49 @@ from divi.pipeline._execution import (
 from divi.pipeline.abc import BundleStage, _EstimatorSamplePlan
 from divi.pipeline.stages import (
     CircuitSpecStage,
+    DataBindingStage,
     MeasurementStage,
     ParameterBindingStage,
     PauliTwirlStage,
     PreprocessStage,
+    QEMStage,
     TrotterSpecStage,
+    resolve_loss_reduction,
+    resolve_sample_loss,
 )
 from divi.reporting._events import ProgressEvent, ShowEvent, build_polling_event
 from tests._helpers import (
     FakeAsyncBackend,
     block_until_cancelled,
+    build_dephasing_config,
+    build_route,
+    compute_central_difference_gradient,
+    compute_central_difference_hessian,
     exact_match,
     press_ctrl_c,
     raise_after_running,
+    spy_route,
 )
+from tests.qprog._helpers import build_unknown_frequencies_message
 
 from ._helpers import (
+    DROPPED_RESULT_MESSAGE,
     DummySpecStage,
     ExpvalBackendSpy,
     FakeBackend,
     FanoutAndSumStage,
+    ItemTokenStage,
     MisTaggedFanoutStage,
     RecordingBackend,
     RecordingVJPBackend,
     ShotsBackendSpy,
     StatefulFanoutStage,
     assert_builds_without_performance_warning,
+    build_zne_pipeline,
     fill_measurement_groups,
     meta_from_circuit,
     ones_execute_fn,
     parametric_twirlable_meta,
-    reduce_table,
     run_binding_pipeline,
     two_group_meta,
     two_group_pipeline_stages,
@@ -140,233 +157,11 @@ def _parametric_meta_one_body():
     )
 
 
-class _AxisStage(BundleStage):
-    """Stage on one axis that passes its results through (it defines no reduce)."""
-
-    def __init__(self, axis: str = "x") -> None:
-        super().__init__(name=axis)
-        self._axis = axis
-
-    @property
-    def axis_name(self) -> str:
-        return self._axis
-
-    def expand(self, batch, env):
-        return StageOutput(batch=batch)
-
-
-class _SummingStage(_AxisStage):
-    """Sums each group and records what its ``reduce`` was handed."""
-
-    def __init__(self, axis: str = "x") -> None:
-        super().__init__(axis)
-        self.calls: list[tuple[dict, object, list]] = []
-        self.param_set_indices: list[int | None] = []
-
-    def reduce(self, results, env, token):
-        self.calls.append((dict(results), token, np.asarray(env.param_sets).tolist()))
-        self.param_set_indices.append(env.param_set_index)
-        return sum(results.values())
-
-
-class _ItemTokenStage(_SummingStage):
-    tokens_by_item = True
-
-    def expand(self, batch, env):
-        return StageOutput(batch=batch, token={})
-
-
 class _KeyFanoutStage(FanoutAndSumStage):
     """Fans out the node key, then averages the fan-out."""
 
-    def reduce(self, results, env, token):
+    def reduce(self, results, env, token, *, key):
         return average_values(list(results.values()))
-
-
-_SPEC = ("spec", 0)
-
-
-@pytest.fixture
-def two_param_set_env(dummy_expval_backend):
-    return PipelineEnv(backend=dummy_expval_backend, param_sets=[[0.1], [0.2]])
-
-
-class TestReduceStage:
-    """Spec: a stage's groups are the results differing only on its own axis; each
-    gets its token entry and its own parameter-set row."""
-
-    def test_item_token_stage_gets_the_entry_of_its_input_item(self, two_param_set_env):
-        """The item is the group's labels on the input batch's axes, whichever
-        order the key lists them in; the stage's own and later axes do not name it."""
-        keys = [
-            (_SPEC, ("param_set", ps), ("early", 4), ("x", child), ("y", 0))
-            for ps in (0, 1)
-            for child in (0, 1)
-        ]
-        stage = _ItemTokenStage()
-
-        reduced = reduce_table(
-            stage,
-            dict.fromkeys(keys, 1.0),
-            two_param_set_env,
-            {(_SPEC, ("early", 4)): "entry"},
-            {"early", "param_set", "y"},
-            frozenset({"spec", "early"}),
-        )
-
-        assert [token for _, token, _ in stage.calls] == ["entry", "entry"]
-        assert reduced == {
-            (_SPEC, ("param_set", 0), ("early", 4), ("y", 0)): 2.0,
-            (_SPEC, ("param_set", 1), ("early", 4), ("y", 0)): 2.0,
-        }
-
-    def test_a_missing_item_entry_raises(self, two_param_set_env):
-        with pytest.raises(
-            ContractViolation,
-            match=exact_match(
-                "_ItemTokenStage has no token entry for input item "
-                "(('spec', 0), ('early', 4)); known items: [(('spec', 0),)]."
-            ),
-        ):
-            reduce_table(
-                _ItemTokenStage(),
-                {(_SPEC, ("early", 4), ("x", 0)): 1.0},
-                two_param_set_env,
-                {(_SPEC,): "entry"},
-                {"early"},
-                frozenset({"spec", "early"}),
-            )
-
-    def test_stage_without_item_tokens_gets_its_whole_token(self, two_param_set_env):
-        token = {(_SPEC,): "entry"}
-        stage = _SummingStage()
-
-        reduce_table(
-            stage,
-            {(_SPEC, ("x", 0)): 1.0, (_SPEC, ("x", 1)): 2.0},
-            two_param_set_env,
-            token,
-            frozenset(),
-            frozenset(),
-        )
-
-        assert [seen for _, seen, _ in stage.calls] == [token]
-
-    def test_each_group_sees_only_its_own_param_set_row(self, two_param_set_env):
-        stage = _SummingStage()
-        keys = [(_SPEC, ("x", 0), ("param_set", ps)) for ps in (1, 0)]
-
-        reduce_table(
-            stage,
-            dict.fromkeys(keys, 1.0),
-            two_param_set_env,
-            None,
-            {"param_set"},
-            frozenset(),
-        )
-
-        assert [rows for _, _, rows in stage.calls] == [[[0.2]], [[0.1]]]
-        assert stage.param_set_indices == [1, 0]
-        assert two_param_set_env.param_sets == [[0.1], [0.2]]
-        assert two_param_set_env.param_set_index is None
-
-    def test_a_group_without_a_param_set_sees_the_full_env(self, two_param_set_env):
-        stage = _SummingStage()
-
-        reduce_table(
-            stage,
-            {(_SPEC, ("x", 0)): 1.0},
-            two_param_set_env,
-            None,
-            {"param_set"},
-            frozenset(),
-        )
-
-        assert [rows for _, _, rows in stage.calls] == [[[0.1], [0.2]]]
-        assert stage.param_set_indices == [None]
-
-    def test_the_param_set_stage_sees_every_row(self, two_param_set_env):
-        stage = _SummingStage("param_set")
-        keys = [(_SPEC, ("param_set", ps)) for ps in (0, 1)]
-
-        reduce_table(
-            stage,
-            dict.fromkeys(keys, 1.0),
-            two_param_set_env,
-            None,
-            frozenset(),
-            frozenset(),
-        )
-
-        assert [rows for _, _, rows in stage.calls] == [[[0.1], [0.2]]]
-        assert stage.param_set_indices == [None]
-
-    def test_groups_follow_their_foreign_labels_then_their_own(self, two_param_set_env):
-        keys = [
-            (_SPEC, ("x", 0), ("param_set", 0)),
-            (_SPEC, ("x", 0), ("param_set", 1)),
-            (("spec", 1), ("x", 0), ("param_set", 0)),
-            (_SPEC, ("x", 1), ("param_set", 1)),
-        ]
-
-        reduced = reduce_table(
-            _SummingStage(),
-            dict(zip(keys, [1.0, 2.0, 3.0, 4.0])),
-            two_param_set_env,
-            None,
-            {"param_set"},
-            frozenset(),
-        )
-
-        assert list(reduced.items()) == [
-            ((_SPEC, ("param_set", 0)), 1.0),
-            ((("spec", 1), ("param_set", 0)), 3.0),
-            ((_SPEC, ("param_set", 1)), 6.0),
-        ]
-
-    def test_a_group_without_the_axis_is_its_own_group(self, two_param_set_env):
-        stage = _SummingStage()
-
-        reduced = reduce_table(
-            stage,
-            {(_SPEC, ("x", 0)): 1.0, (("spec", 1),): 5.0},
-            two_param_set_env,
-            None,
-            frozenset(),
-            frozenset(),
-        )
-
-        assert reduced == {(_SPEC,): 1.0, (("spec", 1),): 5.0}
-        assert [results for results, _, _ in stage.calls] == [{0: 1.0}, {None: 5.0}]
-
-    @pytest.mark.parametrize("preserved", [False, True], ids=["no-reduce", "preserved"])
-    def test_passed_through_values_move_foreign_labels_last(
-        self, two_param_set_env, preserved
-    ):
-        stage = _SummingStage() if preserved else _AxisStage()
-        if preserved:
-            two_param_set_env.axes_to_preserve = ("x",)
-
-        reduced = reduce_table(
-            stage,
-            {(_SPEC, ("param_set", 1), ("x", 0)): "kept"},
-            two_param_set_env,
-            None,
-            {"param_set"},
-            frozenset(),
-        )
-
-        assert reduced == {(_SPEC, ("x", 0), ("param_set", 1)): "kept"}
-        if preserved:
-            assert stage.calls == []
-
-    def test_no_values_reduce_to_nothing(self, two_param_set_env):
-        assert (
-            reduce_table(
-                _SummingStage(), {}, two_param_set_env, None, frozenset(), frozenset()
-            )
-            == {}
-        )
 
 
 class TestItemTokensThroughRun:
@@ -411,7 +206,7 @@ class TestItemTokensThroughRun:
         pipeline = CircuitPipeline(
             stages=[
                 DummySpecStage(meta=two_group_meta()),
-                _ItemTokenStage(),
+                ItemTokenStage(),
                 MeasurementStage(),
             ]
         )
@@ -419,30 +214,11 @@ class TestItemTokensThroughRun:
         with pytest.raises(
             ContractViolation,
             match=exact_match(
-                "_ItemTokenStage has no token entry for input item "
+                "ItemTokenStage has no token entry for the input item of result "
                 "(('spec', 'circ'),); known items: []."
             ),
         ):
             pipeline.run("ignored", dummy_pipeline_env, execute_fn=ones_execute_fn)
-
-
-@pytest.mark.parametrize("n_axes", [2, 8], ids=["dense", "overflowing-range"])
-def test_group_rows_groups_rows_sharing_every_column(n_axes):
-    """Rows with 300 values on each of ``n_axes`` axes: eight of them overflow the
-    int64 an encoded row fits in."""
-    rng = np.random.default_rng(0)
-    rows = rng.integers(0, 300, size=(1500, n_axes))
-    keys = [tuple((f"a{j}", int(v)) for j, v in enumerate(row)) for row in rows]
-    keys += keys[:400]
-    first_seen: dict[tuple, int] = {}
-    expected = [first_seen.setdefault(key, len(first_seen)) for key in keys]
-
-    group_ids, first_rows = _group_rows(
-        list(_build_coordinates(keys)[0].values()), len(keys)
-    )
-
-    assert group_ids.tolist() == expected
-    assert [keys[row] for row in first_rows] == list(first_seen)
 
 
 _SPEC_ORDER_ERROR = (
@@ -1499,7 +1275,7 @@ class _TokenSpecStage(DummySpecStage):
     def expand(self, items, env):
         return StageOutput(batch=super().expand(items, env).batch, token=_SPEC_TOKEN)
 
-    def reduce(self, results, env, token):
+    def reduce(self, results, env, token, *, key):
         self.reduce_tokens.append(token)
         (value,) = results.values()
         return value
@@ -1512,9 +1288,9 @@ class _EnvRecordingMeasurementStage(MeasurementStage):
         super().__init__()
         self.reduce_envs: list = []
 
-    def reduce(self, results, env, token):
+    def reduce(self, results, env, token, *, key):
         self.reduce_envs.append(env)
-        return super().reduce(results, env, token)
+        return super().reduce(results, env, token, key=key)
 
 
 class _VarianceFreeMeasurementStage(MeasurementStage):
@@ -1534,9 +1310,10 @@ def test_run_hands_each_stage_its_own_token_and_the_env(dummy_pipeline_env):
         "x", dummy_pipeline_env, execute_fn=ones_execute_fn
     )
 
-    assert spec.reduce_tokens == [_SPEC_TOKEN]
-    assert len(measurement.reduce_envs) == 1
-    assert measurement.reduce_envs[0] is dummy_pipeline_env
+    assert spec.reduce_tokens
+    assert all(token is _SPEC_TOKEN for token in spec.reduce_tokens)
+    assert measurement.reduce_envs
+    assert all(env is dummy_pipeline_env for env in measurement.reduce_envs)
 
 
 def test_a_preserved_axis_passes_through_its_stage(dummy_pipeline_env):
@@ -2145,16 +1922,619 @@ def _stack_by_param_set(result) -> np.ndarray:
     return np.array(list(result.group_by_param_set().values()))
 
 
-class TestCircuitPipelineRunVJP:
-    def test_submits_the_unbound_template_at_bound_precision_with_term_cotangents(
-        self,
+_DATA = ParameterVector("x", 2)
+_WEIGHTS = ParameterVector("w", 3)
+_FEATURES = np.array([[0.2, -0.4], [0.9, 0.5], [-0.7, 0.3], [0.1, 1.2]])
+_LABELS = np.array([0.3, -0.5, 0.8, 0.1])
+_SEEDS_PER_LOSS = np.array([[2.5], [-1.0]])
+_SHIFT_ROUTE_CONFIG = MaestroConfig(simulation_type="MatrixProductState")
+
+
+def _build_qnn_meta() -> MetaCircuit:
+    qc = QuantumCircuit(2)
+    qc.ry(_DATA[0], 0)
+    qc.ry(_DATA[1], 1)
+    qc.rz(_WEIGHTS[0], 0)
+    qc.rx(_WEIGHTS[1], 1)
+    qc.cx(0, 1)
+    qc.ry(_WEIGHTS[2], 0)
+    return MetaCircuit(
+        circuit_bodies=(((), circuit_to_dag(qc)),),
+        parameters=(*_DATA, *_WEIGHTS),
+        observable=SparsePauliOp.from_list([("ZI", 1.0), ("XX", 0.5)]),
+    )
+
+
+def _build_qnn_pipeline(
+    *, fit_bias: bool = False, sample_loss="squared_error", reduction="mean"
+) -> CircuitPipeline:
+    return CircuitPipeline(
+        stages=[
+            CircuitSpecStage(),
+            DataBindingStage(
+                data_params=tuple(_DATA),
+                loss_reduction=resolve_loss_reduction(reduction),
+                sample_loss=resolve_sample_loss(sample_loss),
+                fit_bias=fit_bias,
+            ),
+            MeasurementStage(),
+            ParameterBindingStage(),
+        ]
+    )
+
+
+def _build_rotation_meta(*, first_angle, second_angle, n_first=1) -> MetaCircuit:
+    """``⟨ZZ⟩`` of two qubits rotated about y by the given multiples of two
+    parameters, the first applied ``n_first`` times."""
+    first, second = Parameter("a"), Parameter("b")
+    qc = QuantumCircuit(2)
+    for _ in range(n_first):
+        qc.ry(first_angle * first, 0)
+    qc.ry(second_angle * second, 1)
+    return MetaCircuit(
+        circuit_bodies=(((), circuit_to_dag(qc)),),
+        parameters=(first, second),
+        observable=(SparsePauliOp("ZZ"),),
+    )
+
+
+def _build_incommensurate_meta() -> MetaCircuit:
+    """``<Z>`` after rotations by ``a`` and ``sqrt(2) a``, frequencies with no common
+    period."""
+    angle = Parameter("a")
+    qc = QuantumCircuit(1)
+    qc.ry(angle, 0)
+    qc.rx(np.sqrt(2) * angle, 0)
+    return MetaCircuit(
+        circuit_bodies=(((), circuit_to_dag(qc)),),
+        parameters=(angle,),
+        observable=(SparsePauliOp("Z"),),
+    )
+
+
+class _CopiesStage(BundleStage):
+    """Fans every circuit out into ``n`` copies on its own axis."""
+
+    def __init__(self, axis: str, n: int) -> None:
+        super().__init__(name=axis)
+        self._n = n
+
+    @property
+    def consumes_dag_bodies(self) -> bool:
+        return False
+
+    def expand(self, batch, env):
+        return StageOutput(
+            batch={
+                (*key, (self.axis_name, idx)): meta
+                for key, meta in batch.items()
+                for idx in range(self._n)
+            }
+        )
+
+
+class _SquaredSumStage(_CopiesStage):
+    """Sums the squares of the copies' values: not linear, so it stays dense."""
+
+    def reduce(self, results, env, token, *, key):
+        return [sum(value**2 for value in column) for column in zip(*results.values())]
+
+
+class _AdjointSquaredSumStage(_SquaredSumStage):
+    """A dense stage that leaves the circuits for the backend to differentiate."""
+
+    preserves_adjoint = True
+
+
+class _BoundParametersProtocol(_NoMitigation):
+    """A protocol whose circuits are built from bound parameters."""
+
+    requires_bound_params = True
+
+
+_SEED_WIDTH_MESSAGE = "Got 3 seeds per parameter set for 2 outputs."
+
+
+def _vjp_env(backend, **env_kw) -> PipelineEnv:
+    """An env of ``backend`` at :data:`_VJP_PARAM_SETS`."""
+    return PipelineEnv(backend=backend, param_sets=_VJP_PARAM_SETS, **env_kw)
+
+
+def _evaluate_outputs(pipeline, spec, backend, points, **env_kw) -> np.ndarray:
+    """The plain run's outputs at each of ``points``, one row per point."""
+    env = PipelineEnv(backend=backend, param_sets=points, **env_kw)
+    result = _stack_by_param_set(pipeline.run(spec, env))
+    return result.reshape(len(points), -1)
+
+
+def _compute_central_gradients(
+    pipeline, spec, backend, param_sets, seeds, step=1e-4, **env_kw
+):
+    """Central differences of each set's seeded outputs."""
+    evaluate = partial(_evaluate_outputs, pipeline, spec, backend, **env_kw)
+    return np.array(
+        [
+            compute_central_difference_gradient(
+                lambda points, seed=seed: evaluate(points) @ seed, point, step
+            )
+            for point, seed in zip(param_sets, seeds)
+        ]
+    )
+
+
+def _compute_central_hessians(
+    pipeline, spec, backend, param_sets, seeds, step=1e-4, **env_kw
+):
+    """Central differences, twice, of each set's seeded outputs."""
+    evaluate = partial(_evaluate_outputs, pipeline, spec, backend, **env_kw)
+    return np.array(
+        [
+            compute_central_difference_hessian(
+                lambda points, seed=seed: evaluate(points) @ seed, point, step
+            )
+            for point, seed in zip(param_sets, seeds)
+        ]
+    )
+
+
+def _assert_derivatives_match_differences(
+    pipeline,
+    spec,
+    route,
+    param_sets,
+    seeds,
+    *,
+    step=1e-4,
+    gradient_atol=1e-7,
+    hessian_atol=1e-6,
+    **env_kw,
+):
+    """Run both methods, check the gradient went by ``route``, and compare with
+    central differences of the seeded output and of the outputs at ``step``, and
+    the values with a plain run."""
+    backend = route.backend
+    param_sets = np.asarray(param_sets)
+
+    def env():
+        return PipelineEnv(backend=backend, param_sets=param_sets, **env_kw)
+
+    _, only_gradients = pipeline.run_gradient(spec, env(), seeds)
+    if route.name == "adjoint":
+        backend.submit_vjp.assert_called_once()
+        assert backend.submit_vjp.spy_exception is None
+    else:
+        backend.submit_circuits.assert_called()
+        assert not backend.submit_vjp.call_count or isinstance(
+            backend.submit_vjp.spy_exception, VJPUnavailableError
+        )
+    result, gradients, hessians, jacobians = pipeline.run_hessian(spec, env(), seeds)
+    np.testing.assert_allclose(gradients, only_gradients, rtol=0, atol=gradient_atol)
+    np.testing.assert_allclose(
+        _stack_by_param_set(result),
+        _stack_by_param_set(pipeline.run(spec, env())),
+        rtol=0,
+        atol=1e-9,
+    )
+    differences = (pipeline, spec, backend)
+    np.testing.assert_allclose(
+        gradients,
+        _compute_central_gradients(*differences, param_sets, seeds, step, **env_kw),
+        rtol=0,
+        atol=gradient_atol,
+    )
+    np.testing.assert_allclose(
+        hessians,
+        _compute_central_hessians(*differences, param_sets, seeds, step, **env_kw),
+        rtol=0,
+        atol=hessian_atol,
+    )
+    evaluate = partial(_evaluate_outputs, *differences, **env_kw)
+    np.testing.assert_allclose(
+        jacobians,
+        [
+            compute_central_difference_gradient(evaluate, point, step)
+            for point in param_sets
+        ],
+        rtol=0,
+        atol=gradient_atol,
+    )
+
+
+class _WrappedBackend:
+    """Delegates all it does not override to ``backend``."""
+
+    def __init__(self, backend):
+        self._backend = backend
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+
+class _DroppingBackend(_WrappedBackend):
+    """Answers every circuit submission without its last result."""
+
+    def submit_circuits(self, *args, **kwargs):
+        result = self._backend.submit_circuits(*args, **kwargs)
+        return replace(result, results=result.results[:-1])
+
+
+class _SecondPointsOffsetBackend(_WrappedBackend):
+    """Adds ``delta`` times ``a`` to every term of the results of the points of a
+    Hessian grid of ``stride ** 2`` points that are the ``a``-th shift's second
+    move alone, at index ``a * stride``. The offsets differ between shifts, so the
+    tangents that the grid's points give change."""
+
+    def __init__(self, backend, read_stride, delta):
+        super().__init__(backend)
+        self._read_stride = read_stride
+        self._delta = delta
+
+    def submit_circuits(self, *args, **kwargs):
+        result = self._backend.submit_circuits(*args, **kwargs)
+        stride = self._read_stride()
+
+        def read_offset(entry):
+            point = int(re.search(r"param_set:(\d+)", entry["label"]).group(1))
+            point_in_grid = point % stride**2
+            return (
+                self._delta * (point_in_grid // stride) * (point_in_grid % stride == 0)
+            )
+
+        return replace(
+            result,
+            results=[
+                {
+                    **entry,
+                    "results": {
+                        term: value + read_offset(entry)
+                        for term, value in entry["results"].items()
+                    },
+                }
+                for entry in result.results
+            ],
+        )
+
+
+_LOOSE = {"gradient_atol": 1e-6, "hessian_atol": 1e-5}
+
+
+def _build_qnn_case(*, labels=_LABELS, tolerances=None, **pipeline_kwargs):
+    """The QNN pipeline's derivative case at :data:`_VJP_PARAM_SETS`."""
+    return dict(
+        pipeline=_build_qnn_pipeline(**pipeline_kwargs),
+        spec=_build_qnn_meta(),
+        param_sets=_VJP_PARAM_SETS,
+        seeds=_SEEDS_PER_LOSS,
+        feature_batch=_FEATURES,
+        labels=labels,
+        **(tolerances or {}),
+    )
+
+
+def _build_vjp_case(pipeline, **kwargs):
+    """``pipeline``'s derivative case on :func:`_vjp_meta` at
+    :data:`_VJP_PARAM_SETS`."""
+    return dict(
+        pipeline=pipeline,
+        spec=_vjp_meta(),
+        param_sets=_VJP_PARAM_SETS,
+        seeds=_COTANGENTS,
+        **kwargs,
+    )
+
+
+def _build_rotation_case(**angles):
+    """The cost pipeline's derivative case on :func:`_build_rotation_meta`."""
+    return dict(
+        pipeline=_cost_pipeline(),
+        spec=_build_rotation_meta(**angles),
+        param_sets=np.array([[0.4, -0.9], [1.1, 0.3]]),
+        seeds=np.array([[1.0], [-2.0]]),
+    )
+
+
+_ON_EACH_ROUTE = [
+    pytest.param(lambda: _build_vjp_case(_cost_pipeline()), id="measured"),
+    pytest.param(lambda: _build_qnn_case(), id="squared-error"),
+    pytest.param(lambda: _build_qnn_case(fit_bias=True), id="fit-bias"),
+    pytest.param(lambda: _build_qnn_case(labels=None), id="unsupervised-mean"),
+    pytest.param(
+        lambda: _build_qnn_case(
+            tolerances=_LOOSE,
+            sample_loss=lambda prediction, label: (prediction - label) ** 4,
+        ),
+        id="custom-sample-loss",
+    ),
+    pytest.param(
+        lambda: _build_qnn_case(
+            tolerances=_LOOSE,
+            sample_loss=lambda prediction, label: float(
+                np.log(np.cosh(prediction - label))
+            ),
+        ),
+        id="log-cosh-sample-loss",
+    ),
+    pytest.param(
+        lambda: _build_qnn_case(
+            labels=None,
+            tolerances=_LOOSE,
+            reduction=lambda x: float(np.mean(x**2) + np.mean(x)),
+        ),
+        id="custom-reduction",
+    ),
+    pytest.param(
+        lambda: dict(
+            pipeline=CircuitPipeline(
+                stages=[
+                    CircuitSpecStage(),
+                    DataBindingStage(
+                        data_params=tuple(_DATA),
+                        loss_reduction=resolve_loss_reduction(lambda x: np.sum(x**2)),
+                    ),
+                    MeasurementStage(),
+                    ParameterBindingStage(),
+                ]
+            ),
+            spec=replace(_build_qnn_meta(), observable=_VJP_OBSERVABLES),
+            param_sets=_VJP_PARAM_SETS,
+            seeds=_COTANGENTS,
+            feature_batch=_FEATURES,
+            **_LOOSE,
+        ),
+        id="custom-reduction-of-several-observables",
+    ),
+    pytest.param(
+        lambda: _build_qnn_case(
+            labels=None,
+            tolerances=_LOOSE,
+            reduction=lambda x: float(np.mean(x)) ** -1,
+        ),
+        id="reduction-singular-at-zero",
+        marks=pytest.mark.filterwarnings("error::RuntimeWarning"),
+    ),
+    pytest.param(
+        lambda: _build_rotation_case(first_angle=0.5, second_angle=1.0),
+        id="half-angle-and-full",
+    ),
+    pytest.param(
+        lambda: _build_rotation_case(first_angle=1.0, second_angle=0.5, n_first=2),
+        id="twice-applied-and-half-angle",
+    ),
+    pytest.param(
+        lambda: _build_vjp_case(
+            CircuitPipeline(
+                stages=[
+                    CircuitSpecStage(),
+                    _AdjointSquaredSumStage("only", 1),
+                    MeasurementStage(),
+                    ParameterBindingStage(),
+                ]
+            ),
+            **_LOOSE,
+        ),
+        id="custom-stage-that-keeps-the-circuits",
+    ),
+]
+
+_BY_THE_SHIFT_RULE = [
+    pytest.param(
+        lambda: dict(
+            pipeline=build_zne_pipeline(extrapolator),
+            spec=_vjp_meta(observable=_VJP_OBSERVABLES[:1]),
+            param_sets=_VJP_PARAM_SETS,
+            seeds=_COTANGENTS[:, :1],
+            maestro_config=build_dephasing_config(2),
+        ),
+        id=f"zne-{name}",
+    )
+    for name, extrapolator in (
+        ("linear", LinearExtrapolator()),
+        ("richardson", RichardsonExtrapolator()),
+    )
+] + [
+    pytest.param(
+        lambda: _build_vjp_case(
+            CircuitPipeline(
+                stages=[
+                    CircuitSpecStage(),
+                    PauliTwirlStage(n_twirls=3, seed=7),
+                    MeasurementStage(grouping_strategy="qwc"),
+                    ParameterBindingStage(),
+                ]
+            )
+        ),
+        id="twirl",
+    ),
+    pytest.param(
+        lambda: _build_vjp_case(
+            CircuitPipeline(
+                stages=[
+                    CircuitSpecStage(),
+                    _SquaredSumStage("first", 2),
+                    _SquaredSumStage("second", 2),
+                    MeasurementStage(),
+                    ParameterBindingStage(),
+                ]
+            ),
+            **_LOOSE,
+        ),
+        id="custom-stages",
+    ),
+    pytest.param(
+        lambda: _build_vjp_case(
+            CircuitPipeline(
+                stages=[
+                    CircuitSpecStage(),
+                    PreprocessStage(cost_preprocessor()),
+                    ParameterBindingStage(),
+                    MeasurementStage(),
+                ]
+            )
+        ),
+        id="binding-before-the-last-stage",
+    ),
+]
+
+
+class TestCircuitPipelineRunGradient:
+    @pytest.mark.parametrize("build_case", _ON_EACH_ROUTE)
+    def test_derivatives_match_central_differences_on_each_route(
+        self, route_backend, build_case
     ):
+        _assert_derivatives_match_differences(route=route_backend, **build_case())
+
+    @pytest.mark.parametrize("build_case", _BY_THE_SHIFT_RULE)
+    def test_derivatives_no_adjoint_job_can_give_take_the_shift_rule(
+        self, mocker, make_maestro_simulator, build_case
+    ):
+        case = build_case()
+        route = spy_route(
+            mocker,
+            make_maestro_simulator(
+                maestro_config=case.pop("maestro_config", MaestroConfig())
+            ),
+            "shift",
+        )
+
+        _assert_derivatives_match_differences(route=route, **case)
+
+        route.backend.submit_vjp.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
+    def test_an_affine_chain_is_differentiated_by_one_adjoint_job_and_no_forward_run(
+        self, default_test_simulator, mocker, method
+    ):
+        """The gradient's adjoint job runs the parameter sets; the Hessian's, the
+        shifted points, whose values are the run's values."""
+        vjp_jobs = mocker.spy(default_test_simulator, "submit_vjp")
+        forward_jobs = mocker.spy(default_test_simulator, "submit_circuits")
+        rules = mocker.spy(pipeline_core, "build_shift_rule")
+        env = _vjp_env(default_test_simulator)
+
+        result, gradients, *_ = getattr(_cost_pipeline(), method)(
+            _vjp_meta(), env, _COTANGENTS
+        )
+
+        vjp_jobs.assert_called_once()
+        forward_jobs.assert_not_called()
+        points_per_set = 1 if method == "run_gradient" else 1 + len(rules.spy_return[0])
+        assert env.artifacts["circuit_count"] == len(_VJP_PARAM_SETS) * points_per_set
+        assert env.artifacts["backend_jobs"] == 1
+        assert env.artifacts["device_shots"] == 0
+        np.testing.assert_allclose(
+            _stack_by_param_set(result),
+            _stack_by_param_set(
+                _cost_pipeline().run(_vjp_meta(), _vjp_env(default_test_simulator))
+            ),
+            rtol=0,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            gradients,
+            _compute_central_gradients(
+                _cost_pipeline(),
+                _vjp_meta(),
+                default_test_simulator,
+                _VJP_PARAM_SETS,
+                _COTANGENTS,
+            ),
+            rtol=0,
+            atol=1e-7,
+        )
+
+    @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
+    def test_a_chain_that_is_not_affine_runs_forward_before_the_adjoint_job(
+        self, default_test_simulator, mocker, method
+    ):
+        """The forward run and the adjoint job each take the parameter sets for the
+        gradient, and the shifted points for the Hessian."""
+        order = mocker.Mock()
+        order.attach_mock(mocker.spy(default_test_simulator, "submit_circuits"), "run")
+        order.attach_mock(mocker.spy(default_test_simulator, "submit_vjp"), "adjoint")
+        rules = mocker.spy(pipeline_core, "build_shift_rule")
+        env = _vjp_env(default_test_simulator, feature_batch=_FEATURES, labels=_LABELS)
+
+        getattr(_build_qnn_pipeline(), method)(_build_qnn_meta(), env, _SEEDS_PER_LOSS)
+
+        assert [name for name, _, _ in order.mock_calls] == ["run", "adjoint"]
+        points_per_set = 1 if method == "run_gradient" else 1 + len(rules.spy_return[0])
+        points_per_job = len(_VJP_PARAM_SETS) * len(_FEATURES) * points_per_set
+        assert env.artifacts["circuit_count"] == 2 * points_per_job
+        assert env.artifacts["backend_jobs"] == 2
+
+    def test_a_chain_that_follows_the_values_runs_forward_before_the_adjoint_job(
+        self, default_test_simulator, mocker
+    ):
+        order = mocker.Mock()
+        order.attach_mock(mocker.spy(default_test_simulator, "submit_circuits"), "run")
+        order.attach_mock(mocker.spy(default_test_simulator, "submit_vjp"), "adjoint")
+        seen = []
+
+        def seeds_of(result):
+            seen.append(result)
+            return _COTANGENTS
+
+        _, gradients = _cost_pipeline().run_gradient(
+            _vjp_meta(), _vjp_env(default_test_simulator), seeds_of
+        )
+
+        assert [name for name, _, _ in order.mock_calls] == ["run", "adjoint"]
+        assert list(seen[0]) == [(("param_set", 0),), (("param_set", 1),)]
+        _, expected = _cost_pipeline().run_gradient(
+            _vjp_meta(),
+            _vjp_env(default_test_simulator),
+            _COTANGENTS,
+        )
+        np.testing.assert_allclose(gradients, expected, rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize("affine", [True, False], ids=["affine", "non-affine"])
+    @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
+    def test_a_refused_adjoint_job_falls_back_to_the_shift_rule_and_sums_the_submissions(
+        self, default_test_simulator, mocker, affine, method
+    ):
+        """A chain that is not affine has run forward before the refusal: at the
+        parameter sets for the gradient, at the shifted points for the Hessian."""
+        mocker.patch.object(
+            default_test_simulator,
+            "submit_vjp",
+            side_effect=VJPUnavailableError("refused"),
+        )
+        forward_jobs = mocker.spy(default_test_simulator, "submit_circuits")
+        if affine:
+            pipeline, spec, env_kw = _cost_pipeline(), _vjp_meta(), {}
+            seeds, circuits_per_point = _COTANGENTS, len(_VJP_PARAM_SETS)
+        else:
+            pipeline, spec = _build_qnn_pipeline(), _build_qnn_meta()
+            env_kw = {"feature_batch": _FEATURES, "labels": _LABELS}
+            seeds = _SEEDS_PER_LOSS
+            circuits_per_point = len(_VJP_PARAM_SETS) * len(_FEATURES)
+        rules = mocker.spy(pipeline_core, "build_shift_rule")
+        env = _vjp_env(default_test_simulator, **env_kw)
+
+        outputs = getattr(pipeline, method)(spec, env, seeds)
+
+        stride = 1 + len(rules.spy_return[0])
+        forward, grid = (1, stride) if method == "run_gradient" else (stride, stride**2)
+        submitted = [grid] if affine else [forward, grid]
+        assert forward_jobs.call_count == len(submitted)
+        assert env.artifacts["circuit_count"] == circuits_per_point * sum(submitted)
+        assert env.artifacts["backend_jobs"] == len(submitted)
+        differences = (pipeline, spec, default_test_simulator, _VJP_PARAM_SETS, seeds)
+        if method == "run_gradient":
+            actual = outputs[1]
+            expected = _compute_central_gradients(*differences, **env_kw)
+            atol = 1e-7
+        else:
+            actual = outputs[2]
+            expected = _compute_central_hessians(*differences, **env_kw)
+            atol = 1e-6
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=atol)
+
+    def test_the_adjoint_job_carries_bound_precision_and_term_cotangents(self):
         backend = RecordingVJPBackend()
 
-        _values, vjps = _cost_pipeline().run_vjp(
-            _vjp_meta(),
-            PipelineEnv(backend=backend, param_sets=_VJP_PARAM_SETS),
-            _COTANGENTS,
+        _result, gradients = _cost_pipeline().run_gradient(
+            _vjp_meta(), _vjp_env(backend), _COTANGENTS
         )
 
         ((payloads, ham_ops, cotangents),) = backend.calls
@@ -2169,17 +2549,17 @@ class TestCircuitPipelineRunVJP:
             assert dict(zip(terms, cotangents[label])) == pytest.approx(
                 {"ZI": c0, "XX": c1, "ZZ": -0.3 * c1}
             )
-        np.testing.assert_array_equal(vjps[0], np.zeros(3))
-        np.testing.assert_array_equal(vjps[1], np.ones(3))
+        np.testing.assert_array_equal(gradients, [np.zeros(3), np.ones(3)])
 
     def test_a_parameter_the_circuit_does_not_reference_has_zero_derivative(self):
         backend = RecordingVJPBackend()
         unreferenced = Parameter("unreferenced")
-        param_sets = np.insert(_VJP_PARAM_SETS, 1, 9.0, axis=1)
 
-        _values, vjps = _cost_pipeline().run_vjp(
+        _result, gradients = _cost_pipeline().run_gradient(
             _vjp_meta((_THETA[0], unreferenced, _THETA[1], _THETA[2])),
-            PipelineEnv(backend=backend, param_sets=param_sets),
+            PipelineEnv(
+                backend=backend, param_sets=np.insert(_VJP_PARAM_SETS, 1, 9.0, axis=1)
+            ),
             _COTANGENTS,
         )
 
@@ -2190,8 +2570,8 @@ class TestCircuitPipelineRunVJP:
             (0.3, -0.71234568, 1.1),
             (-1.2, 0.4, -0.25),
         ]
-        np.testing.assert_array_equal(vjps[0], np.zeros(4))
-        np.testing.assert_array_equal(vjps[1], [1.0, 0.0, 1.0, 1.0])
+        np.testing.assert_array_equal(gradients[0], np.zeros(4))
+        np.testing.assert_array_equal(gradients[1], [1.0, 0.0, 1.0, 1.0])
 
     def test_identity_only_observables_give_their_constants_and_zero_derivatives(
         self,
@@ -2199,53 +2579,212 @@ class TestCircuitPipelineRunVJP:
         backend = RecordingVJPBackend()
         observable = (SparsePauliOp("II", 2.0), SparsePauliOp("II", -0.5))
 
-        values, vjps = _cost_pipeline().run_vjp(
+        result, gradients = _cost_pipeline().run_gradient(
             _vjp_meta(observable=observable),
-            PipelineEnv(backend=backend, param_sets=_VJP_PARAM_SETS),
+            _vjp_env(backend),
             _COTANGENTS,
         )
 
         assert backend.calls == []
-        np.testing.assert_array_equal(_stack_by_param_set(values), [[2.0, -0.5]] * 2)
-        for idx in range(len(_VJP_PARAM_SETS)):
-            np.testing.assert_array_equal(vjps[idx], np.zeros(3))
+        np.testing.assert_array_equal(_stack_by_param_set(result), [[2.0, -0.5]] * 2)
+        np.testing.assert_array_equal(gradients, np.zeros((2, 3)))
 
-    def test_a_constant_node_beside_a_measured_one_leaves_the_derivative_unchanged(
-        self,
-    ):
+    def test_a_constant_node_beside_a_measured_one_leaves_the_gradient_unchanged(self):
         constants = (SparsePauliOp("II", 2.0), SparsePauliOp("II", -0.5))
         reference_backend, backend = RecordingVJPBackend(), RecordingVJPBackend()
-        reference, expected = _cost_pipeline().run_vjp(
-            _vjp_meta(),
-            PipelineEnv(backend=reference_backend, param_sets=_VJP_PARAM_SETS),
-            _COTANGENTS,
+        reference, expected = _cost_pipeline().run_gradient(
+            _vjp_meta(), _vjp_env(reference_backend), _COTANGENTS
         )
 
-        values, vjps = _cost_pipeline().run_vjp(
+        values, gradients = _cost_pipeline().run_gradient(
             {"constant": _vjp_meta(observable=constants), "measured": _vjp_meta()},
-            PipelineEnv(backend=backend, param_sets=_VJP_PARAM_SETS),
-            _COTANGENTS,
+            _vjp_env(backend),
+            np.tile(_COTANGENTS, (1, 2)),
         )
 
         ((payloads, _ham_ops, _cotangents),) = backend.calls
         assert len(payloads) == 1
+        np.testing.assert_array_equal(gradients, expected)
         for idx in range(len(_VJP_PARAM_SETS)):
-            np.testing.assert_array_equal(vjps[idx], expected[idx])
             key = (("param_set", idx),)
             assert values[key] == [[2.0, -0.5], reference[key]]
 
+    def test_two_circuits_per_parameter_set_take_the_shift_route(
+        self, default_test_simulator, mocker
+    ):
+        vjp_jobs = mocker.spy(default_test_simulator, "submit_vjp")
+        spec = {"first": _vjp_meta(), "second": _vjp_meta()}
+
+        _, gradients = _cost_pipeline().run_gradient(
+            spec,
+            _vjp_env(default_test_simulator),
+            np.tile(_COTANGENTS, (1, 2)),
+        )
+
+        vjp_jobs.assert_not_called()
+        _, single = _cost_pipeline().run_gradient(
+            _vjp_meta(), _vjp_env(default_test_simulator), _COTANGENTS
+        )
+        np.testing.assert_allclose(gradients, 2 * single, rtol=0, atol=1e-9)
+
+    def test_the_shift_route_is_one_submission_of_every_point(
+        self, make_maestro_simulator, mocker
+    ):
+        backend = make_maestro_simulator(maestro_config=_SHIFT_ROUTE_CONFIG)
+        gradient_env, hessian_env = _vjp_env(backend), _vjp_env(backend)
+        rules = mocker.spy(pipeline_core, "build_shift_rule")
+
+        _cost_pipeline().run_gradient(_vjp_meta(), gradient_env, _COTANGENTS)
+        _cost_pipeline().run_hessian(_vjp_meta(), hessian_env, _COTANGENTS)
+
+        stride = 1 + len(rules.spy_return[0])
+        assert gradient_env.artifacts["circuit_count"] == len(_VJP_PARAM_SETS) * stride
+        assert hessian_env.artifacts["circuit_count"] == len(_VJP_PARAM_SETS) * (
+            stride**2
+        )
+        assert hessian_env.artifacts["backend_jobs"] == 1
+
+    def test_the_sampled_shift_route_gradient_agrees_within_sampling_noise(
+        self, default_test_simulator, make_maestro_simulator
+    ):
+        """The mean of eight seeded sampled gradients lies within four standard
+        errors of the exact gradient in every component."""
+        _, expected = _cost_pipeline().run_gradient(
+            _vjp_meta(), _vjp_env(default_test_simulator), _COTANGENTS
+        )
+
+        sampled = np.array(
+            [
+                _cost_pipeline().run_gradient(
+                    _vjp_meta(),
+                    _vjp_env(
+                        make_maestro_simulator(
+                            shots=20_000,
+                            force_sampling=True,
+                            maestro_config=MaestroConfig(seed=seed),
+                        )
+                    ),
+                    _COTANGENTS,
+                )[1]
+                for seed in range(8)
+            ]
+        )
+
+        standard_error = sampled.std(axis=0, ddof=1) / np.sqrt(len(sampled))
+        assert (np.abs(sampled.mean(axis=0) - expected) <= 4 * standard_error).all()
+
+    def test_circuits_of_unknown_frequencies_are_refused_before_any_submission(
+        self, make_maestro_simulator, mocker
+    ):
+        backend = make_maestro_simulator(maestro_config=_SHIFT_ROUTE_CONFIG)
+        submissions = mocker.spy(backend, "submit_circuits")
+
+        with pytest.raises(
+            ContractViolation, match=exact_match(build_unknown_frequencies_message([0]))
+        ):
+            _cost_pipeline().run_gradient(
+                _build_incommensurate_meta(),
+                PipelineEnv(backend=backend, param_sets=[[0.3]]),
+                np.ones((1, 1)),
+            )
+
+        submissions.assert_not_called()
+
+    def test_declared_frequencies_apply_while_the_stages_keep_the_derived_ones(
+        self, make_maestro_simulator
+    ):
+        """The rule follows the declared ``(omega, order)``: ``2 * order`` shifts."""
+        env = PipelineEnv(
+            backend=make_maestro_simulator(maestro_config=_SHIFT_ROUTE_CONFIG),
+            param_sets=[[0.3]],
+        )
+
+        _cost_pipeline().run_gradient(
+            _build_incommensurate_meta(), env, np.ones((1, 1)), ((1.0, 3),)
+        )
+
+        assert env.artifacts["circuit_count"] == 1 + 2 * 3
+
+    def test_declared_frequencies_apply_to_the_weights_left_after_data_binding(
+        self, make_maestro_simulator
+    ):
+        """``<Z>`` after ``rx(x * w)``: the shared template keeps ``x * w``, so only
+        the declared rule knows ``w``'s frequency; at ``x = 1`` the mean loss is
+        ``cos(w)``."""
+        data, weight = Parameter("x"), Parameter("w")
+        qc = QuantumCircuit(1)
+        qc.rx(data * weight, 0)
+        meta = MetaCircuit(
+            circuit_bodies=(((), circuit_to_dag(qc)),),
+            parameters=(data, weight),
+            observable=(SparsePauliOp("Z"),),
+        )
+        pipeline = CircuitPipeline(
+            stages=[
+                CircuitSpecStage(),
+                DataBindingStage(
+                    data_params=(data,),
+                    loss_reduction=resolve_loss_reduction("mean"),
+                ),
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ]
+        )
+        env = PipelineEnv(
+            backend=make_maestro_simulator(maestro_config=_SHIFT_ROUTE_CONFIG),
+            param_sets=[[0.3]],
+            feature_batch=np.ones((2, 1)),
+        )
+
+        _, gradients = pipeline.run_gradient(meta, env, np.ones((1, 1)), ((1.0, 1),))
+
+        assert env.artifacts["circuit_count"] == 2 * (1 + 2)
+        np.testing.assert_allclose(gradients, [[-np.sin(0.3)]], atol=1e-9)
+
+    def test_circuits_that_disagree_on_their_parameters_are_refused(
+        self, make_maestro_simulator
+    ):
+        meta = _vjp_meta()
+        reordered = replace(meta, parameters=meta.parameters[::-1])
+
+        with pytest.raises(
+            ContractViolation,
+            match=exact_match(
+                "The circuits submitted for differentiation do not share their "
+                "parameters."
+            ),
+        ):
+            _cost_pipeline().run_gradient(
+                {"declared": meta, "reordered": reordered},
+                _vjp_env(make_maestro_simulator(maestro_config=_SHIFT_ROUTE_CONFIG)),
+                np.ones((2, 4)),
+            )
+
     @pytest.mark.parametrize(
-        "stages, message",
+        "stages, env_kwargs, message",
         [
             pytest.param(
                 [
                     CircuitSpecStage(),
-                    FanoutAndSumStage("copy", 2),
+                    QEMStage(QuEPP(n_twirls=0)),
                     MeasurementStage(),
                     ParameterBindingStage(),
                 ],
-                "Stages ['FanoutAndSumStage'] have no vector-Jacobian product.",
-                id="stage-without-a-vjp",
+                {},
+                "QuEPP cannot be differentiated: its weights depend on the parameters.",
+                id="quepp",
+            ),
+            pytest.param(
+                [
+                    CircuitSpecStage(),
+                    QEMStage(_BoundParametersProtocol()),
+                    MeasurementStage(),
+                    ParameterBindingStage(),
+                ],
+                {},
+                "_BoundParametersProtocol needs bound parameters, so its circuits "
+                "change with the parameters and it cannot be differentiated.",
+                id="protocol-that-needs-bound-parameters",
             ),
             pytest.param(
                 [
@@ -2256,132 +2795,239 @@ class TestCircuitPipelineRunVJP:
                     MeasurementStage(),
                     ParameterBindingStage(),
                 ],
-                "Stages ['TrotterSpecStage'] have no vector-Jacobian product.",
-                id="stochastic-trotterization",
+                {},
+                "Pipeline derivatives cannot follow a sampling Trotterization: its "
+                "sampled Hamiltonians differ from run to run.",
+                id="sampling-trotterization",
             ),
             pytest.param(
-                [CircuitSpecStage(), ParameterBindingStage(), MeasurementStage()],
-                "The pipeline must bind parameters in its last stage.",
-                id="binding-before-measurement",
+                [CircuitSpecStage(), MeasurementStage(), ParameterBindingStage()],
+                {"estimator_samples": _EstimatorSamplePlan((8, 8))},
+                "Pipeline derivatives cannot follow estimator_samples: every "
+                "shifted point would draw its own operator samples.",
+                id="estimator-samples",
+            ),
+            pytest.param(
+                [
+                    CircuitSpecStage(),
+                    MeasurementStage(result_format_override=ResultFormat.COUNTS),
+                    ParameterBindingStage(),
+                ],
+                {},
+                "Pipeline derivatives cannot follow a histogram readout: use an "
+                "expectation-value measurement.",
+                id="histogram-readout",
+            ),
+            pytest.param(
+                [CircuitSpecStage(), MeasurementStage()],
+                {},
+                "Pipeline derivatives need each result to carry its parameter set; "
+                "add a ParameterBindingStage.",
+                id="no-parameter-binding",
+            ),
+            pytest.param(
+                [
+                    CircuitSpecStage(),
+                    ParameterBindingStage(),
+                    QEMStage(ZNE(scale_factors=[1, 3])),
+                    MeasurementStage(),
+                ],
+                {},
+                "Pipeline derivatives need ParameterBindingStage after QEMStage: the "
+                "parameter-shift rule follows the circuits binding receives, which "
+                "mitigation after it would still rewrite.",
+                id="mitigation-after-binding",
             ),
         ],
     )
-    def test_unsupported_pipelines_are_refused_before_any_forward_pass(
-        self, mocker, stages, message
+    @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
+    @pytest.mark.filterwarnings("ignore:QuEPP:UserWarning")
+    @pytest.mark.filterwarnings(
+        "ignore:ParameterBindingStage is placed before QEMStage"
+    )
+    def test_what_has_no_derivative_is_refused_before_any_submission(
+        self, default_test_simulator, mocker, stages, env_kwargs, message, method
     ):
+        submissions = mocker.spy(default_test_simulator, "submit_circuits")
+        vjp_jobs = mocker.spy(default_test_simulator, "submit_vjp")
         pipeline = CircuitPipeline(stages=stages)
-        forward_pass = mocker.spy(pipeline, "run_forward_pass")
 
-        with pytest.raises(VJPUnavailableError, match=exact_match(message)):
-            pipeline.run_vjp(
+        with pytest.raises(ContractViolation, match=exact_match(message)):
+            getattr(pipeline, method)(
                 _vjp_meta(),
-                PipelineEnv(backend=RecordingVJPBackend(), param_sets=_VJP_PARAM_SETS),
+                _vjp_env(default_test_simulator, **env_kwargs),
                 _COTANGENTS,
             )
-        forward_pass.assert_not_called()
 
+        submissions.assert_not_called()
+        vjp_jobs.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
     @pytest.mark.parametrize(
-        "supports_expval, spec, measurement, message",
+        ("seeds", "message"),
         [
+            pytest.param(np.ones((2, 3)), _SEED_WIDTH_MESSAGE, id="outputs"),
             pytest.param(
-                False,
-                _vjp_meta(),
-                None,
-                "Vector-Jacobian products need the backend to compute expectation "
-                "values.",
-                id="sampled-measurement",
-            ),
-            pytest.param(
-                True,
-                _vjp_meta(),
-                MeasurementStage(result_format_override=ResultFormat.COUNTS),
-                "Vector-Jacobian products need expectation values.",
-                id="counts-readout",
-            ),
-            pytest.param(
-                True,
-                [_vjp_meta(), _vjp_meta()],
-                None,
-                "Vector-Jacobian products need exactly one circuit per parameter set.",
-                id="two-circuits-per-parameter-set",
+                np.ones((3, 2)), "Got 3 seed rows for 2 parameter sets.", id="sets"
             ),
         ],
     )
-    def test_runtime_rules_refuse_after_the_forward_pass(
-        self, supports_expval, spec, measurement, message
+    @pytest.mark.parametrize("route_name", ["adjoint", "shift"])
+    def test_seeds_that_do_not_match_the_outputs_are_refused_before_any_submission(
+        self, mocker, make_maestro_simulator, method, seeds, message, route_name
     ):
-        backend = RecordingVJPBackend(supports_expval=supports_expval)
+        route = build_route(mocker, make_maestro_simulator, route_name)
 
-        with pytest.raises(VJPUnavailableError, match=exact_match(message)):
-            _cost_pipeline(measurement).run_vjp(
-                spec,
-                PipelineEnv(backend=backend, param_sets=_VJP_PARAM_SETS),
-                _COTANGENTS,
-            )
-        assert backend.calls == []
-
-    def test_cotangents_must_match_the_observables(self):
-        backend = RecordingVJPBackend()
-
-        with pytest.raises(
-            ValueError,
-            match=exact_match("Got 3 cotangents per parameter set for 2 observables."),
-        ):
-            _cost_pipeline().run_vjp(
-                _vjp_meta(),
-                PipelineEnv(backend=backend, param_sets=_VJP_PARAM_SETS),
-                np.ones((2, 3)),
-            )
-        assert backend.calls == []
-
-    def test_a_backend_without_vjp_refuses(self, dummy_expval_backend):
-        with pytest.raises(
-            VJPUnavailableError,
-            match=exact_match(
-                "DummyExpvalBackend cannot compute vector-Jacobian products."
-            ),
-        ):
-            _cost_pipeline().run_vjp(
-                _vjp_meta(),
-                PipelineEnv(backend=dummy_expval_backend, param_sets=_VJP_PARAM_SETS),
-                _COTANGENTS,
+        with pytest.raises(ValueError, match=exact_match(message)):
+            getattr(_cost_pipeline(), method)(
+                _vjp_meta(), _vjp_env(route.backend), seeds
             )
 
-    def test_matches_the_default_run_and_the_shift_rule_on_maestro(
+        route.backend.submit_circuits.assert_not_called()
+        route.backend.submit_vjp.assert_not_called()
+
+    def test_seeds_that_do_not_match_a_dense_stages_outputs_are_refused_after_the_run(
         self, default_test_simulator
     ):
-        pipeline = _cost_pipeline()
-        params = _VJP_PARAM_SETS[:1]
+        pipeline = CircuitPipeline(
+            stages=[
+                CircuitSpecStage(),
+                _SquaredSumStage("only", 1),
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ]
+        )
 
-        values, vjps = pipeline.run_vjp(
-            _vjp_meta(),
-            PipelineEnv(backend=default_test_simulator, param_sets=params),
-            _COTANGENTS[:1],
-        )
-        expected = pipeline.run(
-            _vjp_meta(), PipelineEnv(backend=default_test_simulator, param_sets=params)
-        )
-        shifts = np.pi / 2 * np.eye(3)
-        shifted = _stack_by_param_set(
-            pipeline.run(
+        with pytest.raises(ValueError, match=exact_match(_SEED_WIDTH_MESSAGE)):
+            pipeline.run_gradient(
                 _vjp_meta(),
-                PipelineEnv(
-                    backend=default_test_simulator,
-                    param_sets=np.vstack([params + shifts, params - shifts]),
-                ),
+                _vjp_env(default_test_simulator),
+                np.ones((2, 3)),
             )
-        )
-        jacobian = (shifted[:3] - shifted[3:]) / 2
 
-        np.testing.assert_allclose(
-            _stack_by_param_set(values),
-            _stack_by_param_set(expected),
-            rtol=0,
-            atol=1e-12,
+    @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
+    def test_a_backend_that_drops_a_shifted_result_is_refused(
+        self, mocker, make_maestro_simulator, method
+    ):
+        backend = _DroppingBackend(
+            build_route(mocker, make_maestro_simulator, "shift").backend
         )
-        np.testing.assert_allclose(
-            vjps[0], jacobian @ _COTANGENTS[0], rtol=0, atol=1e-7
+
+        with pytest.raises(
+            ContractViolation, match=exact_match(DROPPED_RESULT_MESSAGE)
+        ):
+            getattr(_cost_pipeline(), method)(
+                _vjp_meta(), _vjp_env(backend), _COTANGENTS
+            )
+
+    def test_a_random_shot_allocation_is_drawn_once_for_every_shifted_point_of_a_set(
+        self, mocker, make_maestro_simulator
+    ):
+        backend = make_maestro_simulator(
+            shots=50, force_sampling=True, maestro_config=_SHIFT_ROUTE_CONFIG
         )
+        submissions = mocker.spy(backend, "submit_circuits")
+        rules = mocker.spy(pipeline_core, "build_shift_rule")
+
+        result, gradients = _build_angle_pipeline(
+            MeasurementStage(shot_distribution="weighted_random")
+        ).run_gradient(
+            _build_angle_meta(
+                SparsePauliOp.from_list([("Z", 1.0), ("X", 0.7), ("Y", 0.4)])
+            ),
+            PipelineEnv(
+                backend=backend,
+                param_sets=np.array([[0.4], [0.9]]),
+                rng=np.random.default_rng(3),
+            ),
+            np.ones((2, 1)),
+        )
+
+        submissions.assert_called_once()
+        assert np.all(np.isfinite(gradients))
+        assert np.all(np.isfinite(_stack_by_param_set(result)))
+        (payloads,), kwargs = submissions.call_args
+        labels = list(flatten_bound_payloads(payloads))
+        n_points = len(rules.spy_return[0]) + 1
+        shots_by_set_and_group = {}
+        for start, end, shots in kwargs["shot_groups"]:
+            for label in labels[start:end]:
+                point = int(re.search(r"param_set:(\d+)", label).group(1))
+                group = int(re.search(r"obs_group:(\d+)", label).group(1))
+                shots_by_set_and_group.setdefault(
+                    (point // n_points, group), set()
+                ).add(shots)
+        assert shots_by_set_and_group
+        assert all(len(shots) == 1 for shots in shots_by_set_and_group.values())
+
+    @pytest.mark.parametrize(
+        ("labels", "curves"),
+        [
+            pytest.param(_LABELS, True, id="squared-error"),
+            pytest.param(None, False, id="unsupervised-mean"),
+        ],
+    )
+    def test_the_hessian_reads_both_independent_tangent_estimates_of_its_grid(
+        self, default_test_simulator, mocker, labels, curves
+    ):
+        """A result moved by each shift alone is read twice, as the first and as
+        the second point; perturbing the second readings alone moves a Hessian that
+        curves in its outputs, and leaves a linear one where it was."""
+        env_kw = {"feature_batch": _FEATURES, "labels": labels}
+        exact = _build_qnn_pipeline().run_hessian(
+            _build_qnn_meta(),
+            _vjp_env(default_test_simulator, **env_kw),
+            _SEEDS_PER_LOSS,
+        )[2]
+        rules = mocker.spy(pipeline_core, "build_shift_rule")
+
+        perturbed = _build_qnn_pipeline().run_hessian(
+            _build_qnn_meta(),
+            _vjp_env(
+                _SecondPointsOffsetBackend(
+                    default_test_simulator, lambda: len(rules.spy_return[0]) + 1, 0.05
+                ),
+                **env_kw,
+            ),
+            _SEEDS_PER_LOSS,
+        )[2]
+
+        assert bool(np.allclose(perturbed, exact, rtol=0, atol=1e-9)) is (not curves)
+
+    def test_a_sampled_squared_error_hessian_agrees_with_the_exact_one_within_noise(
+        self, default_test_simulator, make_maestro_simulator
+    ):
+        """The mean of seeded sampled Hessians lies within four standard errors of
+        the exact one: the product of a noisy tangent with itself would sit above
+        it by the tangent's variance."""
+        env_kw = {"feature_batch": _FEATURES, "labels": _LABELS}
+        pipeline, spec = _build_qnn_pipeline(), _build_qnn_meta()
+        exact = pipeline.run_hessian(
+            spec,
+            _vjp_env(default_test_simulator, **env_kw),
+            _SEEDS_PER_LOSS,
+        )[2]
+
+        sampled = np.array(
+            [
+                pipeline.run_hessian(
+                    spec,
+                    _vjp_env(
+                        make_maestro_simulator(
+                            shots=400,
+                            force_sampling=True,
+                            maestro_config=MaestroConfig(seed=seed),
+                        ),
+                        **env_kw,
+                    ),
+                    _SEEDS_PER_LOSS,
+                )[2]
+                for seed in range(24)
+            ]
+        )
+
+        standard_error = sampled.std(axis=0, ddof=1) / np.sqrt(len(sampled))
+        assert (np.abs(sampled.mean(axis=0) - exact) <= 4 * standard_error).all()
 
 
 _STEP_OBSERVABLES = (
@@ -2540,9 +3186,15 @@ def _build_mixed_batch() -> dict[str, MetaCircuit]:
     }
 
 
-def _build_angle_pipeline() -> CircuitPipeline:
+def _build_angle_pipeline(
+    measurement: MeasurementStage | None = None,
+) -> CircuitPipeline:
     return CircuitPipeline(
-        stages=[CircuitSpecStage(), MeasurementStage(), ParameterBindingStage()]
+        stages=[
+            CircuitSpecStage(),
+            measurement or MeasurementStage(),
+            ParameterBindingStage(),
+        ]
     )
 
 

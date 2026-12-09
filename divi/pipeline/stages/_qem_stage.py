@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
@@ -18,8 +19,27 @@ from divi.circuits.qem import (
     QEMProtocol,
 )
 from divi.circuits.quepp import QuEPP
+from divi.circuits.zne import ZNE
+from divi.pipeline._chain import (
+    _Affine,
+    _Dense,
+    _DenseOnly,
+    _FallbackAffine,
+    _Groups,
+    _Operation,
+    build_member_sum_affine,
+)
 from divi.pipeline._compilation import _list_item_labels
+from divi.pipeline._layout import (
+    Shape,
+    Template,
+    build_vector_template,
+    count_numbers,
+    cumulate,
+    is_vector,
+)
 from divi.pipeline.abc import (
+    PARAM_SET_AXIS,
     BundleStage,
     ContractViolation,
     DiviPerformanceWarning,
@@ -33,6 +53,60 @@ from divi.pipeline.abc import (
 from divi.pipeline.stages._pauli_twirl_stage import PauliTwirlStage
 
 QEM_AXIS = "qem"
+
+
+def _find_extrapolation_channels(
+    template: Shape,
+) -> tuple[npt.NDArray[np.intp], Template] | None:
+    """Where an extrapolation reads each number it returns within a member of shape
+    ``template``, and the shape it returns; ``None`` when it does not extrapolate
+    that shape number by number."""
+    if template is None or is_vector(template):
+        size = count_numbers(template)
+        return np.arange(size), build_vector_template(size)
+    if template.kind != "dict" or not template.keys:
+        return None
+    keys, children = template.keys, template.children
+    if not all(map(is_vector, children)):
+        return None
+    order = sorted(range(len(keys)), key=keys.__getitem__)
+    sizes = [count_numbers(child) for child in children]
+    starts = cumulate(sizes)[:-1]
+    positions = np.concatenate([starts[i] + np.arange(sizes[i]) for i in order])
+    returned = Template(
+        "dict",
+        tuple(keys[i] for i in order),
+        tuple(build_vector_template(sizes[i]) for i in order),
+    )
+    return positions, returned
+
+
+def _build_extrapolation_affine(
+    groups: _Groups,
+    labels: npt.NDArray[np.intp],
+    weights: Sequence[npt.NDArray[np.float64]],
+) -> _Affine:
+    """Each group's members, taken in label order, combined number by number with
+    the group's ``weights``: a dict of per-observable numbers combines each.
+
+    Raises:
+        _DenseOnly: If a group's weights do not match its members, or its members
+            differ in shape or are not numbers.
+    """
+    if any(len(w) != size for w, size in zip(weights, groups.sizes)):
+        raise _DenseOnly("a group does not hold one result per weight")
+    layout = groups.layout
+    channels = {}
+    for template_id in set(
+        layout.template_ids[groups.rows[groups.starts[:-1]]].tolist()
+    ):
+        found = _find_extrapolation_channels(layout.templates[template_id])
+        if found is None:
+            raise _DenseOnly("a group's values are not extrapolated number by number")
+        channels[template_id] = found
+    member_weights = np.empty(len(groups.rows))
+    member_weights[groups.sort_members(labels)] = np.concatenate(weights)
+    return build_member_sum_affine(groups, member_weights, channels)
 
 
 class QEMStage(BundleStage):
@@ -244,24 +318,26 @@ class QEMStage(BundleStage):
             info["classical_estimate"] = round(float(weights @ classical), 6)
         return info
 
-    def _bind_symbolic_context(self, ctx: QEMContext, env: PipelineEnv) -> QEMContext:
-        """``ctx`` with symbolic QuEPP weights evaluated at the group's parameters.
+    def _bind_symbolic_context(
+        self, ctx: QEMContext, env: PipelineEnv, param_set: int | None
+    ) -> QEMContext:
+        """``ctx`` with symbolic QuEPP weights evaluated at row ``param_set`` of
+        ``env.param_sets``.
 
         When QuEPP runs before ParameterBindingStage, weights are stored as
-        symbolic expressions. This substitutes the first row of ``env.param_sets``
-        (the group's own, once the pipeline narrows it) into a copy, slot by
+        symbolic expressions. This substitutes that row into a copy, slot by
         ``per_obs`` slot, matching values to symbols through the circuit's own
         parameter order.
         """
         if not ctx.get("symbolic"):
             return ctx
-        if env.param_set_index is None:
+        if param_set is None:
             raise ContractViolation(
                 "Symbolic QuEPP weights need the parameter set of the group being "
                 "reduced, but it belongs to none. Run ParameterBindingStage in the "
                 "pipeline so each result carries its parameter set."
             )
-        param_values = np.asarray(env.param_sets, dtype=float)[0]
+        param_values = np.asarray(env.param_sets, dtype=float)[param_set]
         bound = dict(ctx)
         symbols = bound.get("weight_symbols", [])
         value_by_parameter = dict(zip(bound["parameter_order"], param_values))
@@ -282,6 +358,8 @@ class QEMStage(BundleStage):
         results: GroupResults,
         env: PipelineEnv,
         token: QEMContext,
+        *,
+        key: Mapping[str, Any],
     ) -> Any:
         """The protocol's mitigated values from the group's results in axis order,
         per observable when they come per observable.
@@ -289,7 +367,7 @@ class QEMStage(BundleStage):
         ``token`` is the ``QEMContext`` of the group's input item.
         """
         ordered = [results[idx] for idx in sorted(results)]
-        ctx = self._bind_symbolic_context(token, env)
+        ctx = self._bind_symbolic_context(token, env, key.get(PARAM_SET_AXIS))
         if self._detect_per_obs(ordered[0]):
             reduced = {
                 obs_idx: self.protocol.reduce([d[obs_idx] for d in ordered], ctx)
@@ -298,3 +376,51 @@ class QEMStage(BundleStage):
         else:
             reduced = self.protocol.reduce(ordered, ctx)
         return reduced
+
+    def _build_operations(
+        self, groups: _Groups, token: StageToken, env: PipelineEnv
+    ) -> list[_Operation] | None:
+        protocol = self.protocol
+        if not isinstance(protocol, ZNE) or type(protocol).reduce is not ZNE.reduce:
+            raise _DenseOnly(f"{type(protocol).__name__} has no linear map of its own")
+        contexts = groups.select_entries(self, token)
+        weights_by_context: dict[int, np.ndarray] = {}
+        for ctx in contexts:
+            if id(ctx) in weights_by_context:
+                continue
+            try:
+                found = protocol._build_extrapolation_weights(
+                    ctx.get("effective_scales", protocol.scale_factors)
+                )
+            except ValueError as exc:
+                raise _DenseOnly(str(exc)) from exc
+            if found is None:
+                raise _DenseOnly("the extrapolator is not a built-in linear one")
+            weights_by_context[id(ctx)] = found
+        affine = _build_extrapolation_affine(
+            groups,
+            groups.read_labels(),
+            [weights_by_context[id(ctx)] for ctx in contexts],
+        )
+        return [
+            _FallbackAffine(
+                affine.weights,
+                affine.offset,
+                affine.layout,
+                _Dense(self, token, groups),
+            )
+        ]
+
+    def reject_derivative(self, env: PipelineEnv) -> None:
+        """Refuse QuEPP, whose weights depend on the parameters, and a protocol that
+        needs bound parameters, whose circuits change with them."""
+        if isinstance(self.protocol, QuEPP):
+            raise ContractViolation(
+                "QuEPP cannot be differentiated: its weights depend on the parameters."
+            )
+        if self.protocol.requires_bound_params:
+            raise ContractViolation(
+                f"{type(self.protocol).__name__} needs bound parameters, so "
+                "its circuits change with the parameters and it cannot be "
+                "differentiated."
+            )

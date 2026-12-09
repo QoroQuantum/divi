@@ -6,11 +6,12 @@
 
 import re
 import warnings
-from collections.abc import Callable, Sequence
-from typing import cast
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
+import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.circuit.library import RYGate, RZGate
@@ -20,6 +21,7 @@ from qiskit.quantum_info import PauliList, SparsePauliOp
 from divi.backends import CircuitRunner, ExecutionResult
 from divi.circuits import MetaCircuit
 from divi.circuits._payloads import CircuitPayload, flatten_bound_payloads
+from divi.circuits.zne import ZNE
 from divi.pipeline import (
     CircuitPipeline,
     DiviPerformanceWarning,
@@ -30,8 +32,8 @@ from divi.pipeline import (
     dry_run_pipeline,
 )
 from divi.pipeline._compilation import batch_lineage
-from divi.pipeline._core import _ResultTable
 from divi.pipeline._grouping import _encode_paulis
+from divi.pipeline._result_table import ResultTable
 from divi.pipeline.abc import (
     BundleStage,
     ChildResults,
@@ -41,7 +43,12 @@ from divi.pipeline.abc import (
     StageToken,
     _read_param_set_index,
 )
-from divi.pipeline.stages import MeasurementStage, ParameterBindingStage
+from divi.pipeline.stages import (
+    CircuitSpecStage,
+    MeasurementStage,
+    ParameterBindingStage,
+    QEMStage,
+)
 from divi.qprog.algorithms import VQE, GenericLayerAnsatz, HartreeFockAnsatz
 from divi.qprog.problems import HamiltonianProblem
 
@@ -109,6 +116,48 @@ class DummySpecStage(SpecStage[str]):
         return StageOutput(batch={(("spec", "circ"),): self._meta})
 
 
+DROPPED_RESULT_MESSAGE = (
+    "A shifted point does not hold the results of its parameter set: the backend "
+    "dropped a result, or returned one of another size."
+)
+
+
+class AxisStage(BundleStage):
+    """Stage on one axis that passes its results through (it defines no reduce)."""
+
+    def __init__(self, axis: str = "x") -> None:
+        super().__init__(name=axis)
+        self._axis = axis
+
+    @property
+    def axis_name(self) -> str:
+        return self._axis
+
+    def expand(self, batch, env):
+        return StageOutput(batch=batch)
+
+
+class SummingStage(AxisStage):
+    """Sums each group and records what its ``reduce`` was handed."""
+
+    def __init__(self, axis: str = "x") -> None:
+        super().__init__(axis)
+        self.calls: list[tuple[dict, object, dict]] = []
+        self.envs: list[PipelineEnv] = []
+
+    def reduce(self, results, env, token, *, key):
+        self.calls.append((dict(results), token, dict(key)))
+        self.envs.append(env)
+        return sum(results.values())
+
+
+class ItemTokenStage(SummingStage):
+    tokens_by_item = True
+
+    def expand(self, batch, env):
+        return StageOutput(batch=batch, token={})
+
+
 class FanoutAndSumStage(BundleStage):
     """Fan-out stage used to validate expansion lineage and reduce fan-in."""
 
@@ -131,7 +180,7 @@ class FanoutAndSumStage(BundleStage):
     def axis_name(self) -> str:
         return self._branch_prefix
 
-    def reduce(self, results, env, token):
+    def reduce(self, results, env, token, *, key):
         """The children's position-wise sum."""
         first, *rest = results.values()
         return {
@@ -226,6 +275,10 @@ FOUR_QUBIT_HAMILTONIAN = SparsePauliOp.from_sparse_list(
     num_qubits=4,
 )
 N_ELECTRONS = 2
+
+#: The rounding error a reduction through the compiled chain may differ from the
+#: stages' own by, in units of one rounding error of the sums it takes.
+ROUNDING_UNITS = 8
 
 
 def h2_vqe(backend, optimizer, **kwargs):
@@ -366,15 +419,31 @@ def two_group_pipeline_stages(
     return stages
 
 
+def build_zne_pipeline(
+    extrapolator, spec_stage: SpecStage | None = None
+) -> CircuitPipeline:
+    """Fold at scales 1, 3 and 5, extrapolate with ``extrapolator``, measure, then
+    bind parameters."""
+    return CircuitPipeline(
+        stages=[
+            spec_stage or CircuitSpecStage(),
+            QEMStage(ZNE([1, 3, 5], extrapolator=extrapolator)),
+            MeasurementStage(),
+            ParameterBindingStage(),
+        ]
+    )
+
+
 def fill_measurement_groups(
-    trace: PipelineTrace, value_of: Callable[[tuple], float]
+    trace: PipelineTrace, value_of: Callable[[tuple], float], n_param_sets: int = 1
 ) -> ChildResults:
     """Every branch's result as an expectation-value backend returns it:
-    ``value_of(branch_key)`` for each ``ham_ops`` term."""
+    ``value_of(branch_key)`` for each ``ham_ops`` term, over ``n_param_sets``
+    parameter sets where the batch defers binding."""
     terms = trace.env_artifacts["ham_ops"].split(";")
     return {
         branch_key: dict.fromkeys(terms, value_of(branch_key))
-        for branch_key in batch_lineage(trace.final_batch).values()
+        for branch_key in batch_lineage(trace.final_batch, n_param_sets).values()
     }
 
 
@@ -422,33 +491,84 @@ def get_first_node(trace) -> MetaCircuit:
     return next(iter(trace.final_batch.values()))
 
 
-def reduce_by_group(
-    stage: Stage,
-    results: ChildResults,
-    env: PipelineEnv,
-    token: StageToken = None,
-    *,
-    input_axes: frozenset[str] = frozenset(),
-) -> ChildResults:
-    """``results`` reduced through ``stage`` as the pipeline does it, in a pipeline
-    where ``stage`` is the only bundle stage. A stage with item tokens needs the
-    ``input_axes`` its input labels sit on."""
-    return reduce_table(stage, results, env, token, frozenset(), input_axes)
-
-
 def reduce_table(
     stage: Stage,
     results: ChildResults,
     env: PipelineEnv,
-    token: StageToken,
-    foreign_axes,
-    input_axes,
+    token: StageToken = None,
+    foreign_axes: frozenset[str] = frozenset(),
 ) -> ChildResults:
-    """``results`` reduced through one ``stage`` of a pipeline whose other bundle
-    stages sit on ``foreign_axes``."""
-    table = _ResultTable(results, env)
-    table.reduce(stage, token, foreign_axes, input_axes)
+    """``results`` reduced through ``stage`` as the pipeline does it, in a pipeline
+    whose other bundle stages sit on ``foreign_axes``."""
+    table = ResultTable(results)
+    table.reduce_stage(env, stage, token, foreign_axes)
     return table.to_results()
+
+
+def histogram_execute_fn(
+    trace: PipelineTrace, env: PipelineEnv, seed: int = 0
+) -> ChildResults:
+    """A seeded three-outcome histogram (all zeros, all ones, alternating) of
+    every branch, with counts that differ from branch to branch."""
+    rng = np.random.default_rng(seed)
+    width = get_first_node(trace).n_qubits
+    outcomes = ("0" * width, "1" * width, ("01" * width)[:width])
+    return {
+        row: dict(zip(outcomes, rng.integers(5, 95, size=3).tolist()))
+        for row in batch_lineage(trace.final_batch, len(env.param_sets)).values()
+    }
+
+
+def assert_values_close(
+    actual, expected, tolerance: float, nan_ok: bool = False
+) -> None:
+    """``actual`` is ``expected`` in type, key order and shape, and in every number
+    within ``tolerance``."""
+    assert type(actual) is type(expected)
+    if isinstance(expected, Mapping):
+        assert list(actual) == list(expected)
+        for key, value in expected.items():
+            assert_values_close(actual[key], value, tolerance, nan_ok)
+    elif isinstance(expected, Sequence):
+        assert len(actual) == len(expected)
+        for got, want in zip(actual, expected):
+            assert_values_close(got, want, tolerance, nan_ok)
+    else:
+        assert actual == pytest.approx(expected, abs=tolerance, rel=0, nan_ok=nan_ok)
+
+
+def run_differentially(
+    mocker,
+    pipeline: CircuitPipeline,
+    env: PipelineEnv,
+    execute_fn=histogram_execute_fn,
+    *,
+    scale: float,
+    initial_spec: Any = "x",
+    nan_ok: bool = False,
+):
+    """Run ``pipeline`` once, then reduce the same raw results through each stage's
+    own ``reduce`` and check the chain it compiled gives the same values.
+
+    The values agree within ``ROUNDING_UNITS`` units of the rounding error of sums
+    of numbers up to ``scale``. A pipeline that fell back to the stages' own
+    ``reduce`` leaves no compiled chain and fails.
+
+    Returns:
+        The run's result.
+    """
+    reduction = mocker.spy(CircuitPipeline, "_reduce")
+    result = pipeline.run(initial_spec, env, execute_fn=execute_fn)
+    _, raw, run_env, plan = reduction.call_args.args
+    mocker.stop(reduction)
+    assert pipeline._chain_cache
+    assert_values_close(
+        reduction.spy_return,
+        pipeline._reduce_python(raw, run_env, plan),
+        ROUNDING_UNITS * np.finfo(np.float64).eps * scale,
+        nan_ok,
+    )
+    return result
 
 
 class ExpvalBackendSpy(CircuitRunner):
@@ -497,14 +617,17 @@ class ShotsBackendSpy(CircuitRunner):
 class RecordingVJPBackend(CircuitRunner):
     """Answers ``submit_vjp`` with fixed values and records each call."""
 
-    def __init__(self, *, supports_expval: bool = True):
+    def __init__(self):
         super().__init__(shots=100)
-        self._supports_expval = supports_expval
         self.calls: list[tuple[list, str, dict]] = []
 
     @property
     def supports_expval(self) -> bool:
-        return self._supports_expval
+        return True
+
+    @property
+    def supports_vjp(self) -> bool:
+        return True
 
     def submit_circuits(self, payloads, **kwargs):
         raise AssertionError("A VJP run must not submit circuits.")

@@ -139,6 +139,7 @@ exponentiates
 expval
 expvals
 extrapolator
+extrapolators
 fallbacks
 fermionic
 fidelities
@@ -169,6 +170,7 @@ hashable
 Havlíček
 heatmap
 Hermiticity
+Hessians
 hubo
 hyperedges
 hyperparameter
@@ -394,6 +396,7 @@ subsampling
 subspaces
 subtree
 superset
+symmetrised
 symplectic
 Sz
 tanh
@@ -431,6 +434,7 @@ unnormalised
 unphysical
 unrotated
 unsatisfiable
+unshifted
 unsqueezed
 uv
 ValidationError

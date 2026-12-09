@@ -380,7 +380,7 @@ class TestInitialization:
         assert starts[:, 1].max() < 2 * np.pi
 
     def test_supervised_derivatives_match_central_differences(
-        self, make_custom_vqa, differentiating_simulator
+        self, make_custom_vqa, route_backend
     ):
         """A data parameter between two weights keeps the weights' columns."""
         first, data, second = Parameter("a"), Parameter("b"), Parameter("c")
@@ -395,7 +395,7 @@ class TestInitialization:
             data_param_indices=[1],
             feature_batch=np.array([[0.2], [0.9], [-0.4]]),
             labels=np.array([0.3, -0.5, 1.1]),
-            backend=differentiating_simulator,
+            backend=route_backend.backend,
         )
         params = np.array([0.4, -0.7])
 

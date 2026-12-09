@@ -290,8 +290,8 @@ def test_execute_totals_start_at_zero_and_accumulate(dummy_simulator, mocker):
         )
 
     assert totals() == (0, 0, 0, 0.0)
-    program._execute(pipeline, "x")
-    program._execute(pipeline, "x")
+    program._execute(pipeline.run, "x")
+    program._execute(pipeline.run, "x")
 
     assert totals() == (6, 600, 4, 1.0)
 
@@ -302,7 +302,7 @@ def test_pipeline_stage_events_carry_the_program_key(dummy_simulator):
     events = []
 
     with bind_test_run_scope(events.append):
-        program._execute(_two_group_pipeline(), "x")
+        program._execute(_two_group_pipeline().run, "x")
 
     stage_events = [
         event

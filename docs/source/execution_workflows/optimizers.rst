@@ -16,20 +16,58 @@ Gradient Source
 ---------------
 
 Gradient-based optimizers receive the program's gradient from the variational
-algorithm.
+algorithm. It is the gradient of the loss the cost pipeline computes, taken
+through every stage of the pipeline that reduces results: error mitigation,
+twirling, the measurement stage and a data-binding loss, supervised or not,
+each contribute their own derivative. A stage you wrote yourself takes part
+too (see :ref:`differentiating-through-a-stage`).
 
 On a backend that estimates expectation values natively, without a noise model,
 and offers adjoint differentiation (:attr:`~divi.backends.CircuitRunner.supports_vjp`),
 Divi computes the gradient that way: one submission per gradient, however
-many parameters the circuit has. In a :class:`~divi.qprog.ensembles.ProgramEnsemble`
+many parameters the circuit has, and no separate run for the loss, which the same
+submission returns. The pipeline must run one measured circuit per parameter set
+(or per data sample), bind parameters last, and allocate no per-group shots. Every
+stage must also leave the circuits for the backend to differentiate: the built-in
+spec, preprocessing, data-binding, measurement and parameter-binding stages do, and
+twirling and error mitigation, which rewrite the circuits, do not. A stage you wrote
+yourself does not by default; set its
+:attr:`~divi.pipeline.Stage.preserves_adjoint` to ``True`` if it leaves the
+circuits as they are.
+Where the loss is not linear in the expectation values, as a supervised data-binding
+loss is not, Divi runs the circuits once first so that the adjoint job is weighted
+by the loss's slopes. In a :class:`~divi.qprog.ensembles.ProgramEnsemble`
 these submissions go straight to the backend rather than into merged batches, and
 the progress display shows no batch row for them.
 
 Otherwise Divi uses the parameter-shift rule, which evaluates the function at
-shifted parameter values, all in one batch. Divi also falls back to it when the
-backend cannot differentiate the circuit, for example on a simulator other than
-Maestro's QCSim statevector. A gradient job that fails on the Qoro Service for
-any other reason raises its error.
+shifted parameter values, all in one batch, together with the unshifted run that
+gives the loss, so the loss and its gradient come from the same measurements.
+Divi also falls back to it when the backend cannot differentiate the circuit, for
+example on a simulator other than Maestro's QCSim statevector. A gradient job
+that fails on the Qoro Service for any other reason raises its error.
+
+Hessians use the parameter-shift rule, together with the curvature of the stages
+that are not linear in their results. Where adjoint differentiation applies, the
+rule is applied to the adjoint gradients: one adjoint job over the shifted points,
+run after one submission of the same points where the loss is not linear in the
+expectation values, and the gradient is the one at the unshifted parameters. The
+values at the shifted points also give the Jacobian of the expectation values,
+which carries the loss's curvature. Otherwise the rule is applied twice, to the expectation values, from
+one submission of every pair of shifted points. That grid holds two independent
+estimates of each tangent, so with sampled expectation values both the gradient
+and the Hessian are unbiased: the Hessian takes the symmetrised product of the
+two estimates in place of a noisy tangent multiplied by itself, and its gradient
+is their mean.
+
+A run has no derivative, and raises :class:`~divi.pipeline.ContractViolation`
+before submitting anything, when it reads raw histograms, draws
+``estimator_samples``, samples its Hamiltonians (stochastic trotterisation),
+mitigates with QuEPP, or uses a mitigation protocol that needs bound
+parameters. A program whose parameters have no known frequencies, so that its
+shift rule is declared rather than derived, is also refused when error
+mitigation such as zero-noise extrapolation rewrites its circuits: folding
+changes the frequencies the declared rule was written for.
 
 .. note::
 

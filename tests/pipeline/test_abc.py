@@ -21,6 +21,7 @@ from tests._helpers import exact_match
 from ._helpers import (
     DummySpecStage,
     FanoutAndSumStage,
+    fill_measurement_groups,
     ones_execute_fn,
     two_group_meta,
     two_group_pipeline_stages,
@@ -185,22 +186,20 @@ def test_a_stage_without_reduce_passes_its_results_through(dummy_pipeline_env):
     }
 
 
-def test_a_stage_with_reduce_has_it_called_per_group(dummy_pipeline_env, mocker):
-    fanout = FanoutAndSumStage("x", 2)
-    reduce_spy = mocker.spy(fanout, "reduce")
-    pipeline = CircuitPipeline(stages=[CircuitSpecStage(), MeasurementStage(), fanout])
-
-    pipeline.run(
-        {"a": two_group_meta(), "b": two_group_meta()},
-        dummy_pipeline_env,
-        execute_fn=ones_execute_fn,
+def test_a_stage_with_reduce_combines_each_circuits_own_group(dummy_pipeline_env):
+    pipeline = CircuitPipeline(
+        stages=[CircuitSpecStage(), MeasurementStage(), FanoutAndSumStage("x", 2)]
     )
 
-    # The last stage reduces first, so each call holds one circuit's raw
-    # per-group values for both of its children.
-    assert [call.args[0] for call in reduce_spy.call_args_list] == [
-        {0: {0: 1.0, 1: 1.0}, 1: {0: 1.0, 1: 1.0}}
-    ] * 2
+    result = pipeline.run(
+        {"a": two_group_meta(), "b": two_group_meta()},
+        dummy_pipeline_env,
+        execute_fn=lambda trace, env: fill_measurement_groups(
+            trace, lambda key: 1.0 + (dict(key)["circuit"] == "b")
+        ),
+    )
+
+    assert result == {(): [pytest.approx([2 * 1.3]), pytest.approx([2 * 2 * 1.3])]}
 
 
 class TestPipelineResultGroupByParamSet:

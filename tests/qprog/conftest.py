@@ -6,7 +6,6 @@
 
 import pytest
 
-from divi.backends import MaestroConfig
 from divi.qprog.optimizers import (
     MonteCarloOptimizer,
     PymooMethod,
@@ -80,15 +79,3 @@ def h2_active_space(h2_mean_field):
     casci = mcscf.CASCI(h2_mean_field, 2, 2)
     h1, ecore = casci.get_h1eff()
     return h1, casci.get_h2eff(), ecore
-
-
-@pytest.fixture(params=["adjoint", "shift-rule"])
-def differentiating_simulator(request, make_maestro_simulator):
-    """An exact Maestro that differentiates by adjoint products, or one whose
-    matrix-product-state simulation refuses them so the parameter-shift rule
-    runs."""
-    if request.param == "adjoint":
-        return make_maestro_simulator()
-    return make_maestro_simulator(
-        maestro_config=MaestroConfig(simulation_type="MatrixProductState")
-    )

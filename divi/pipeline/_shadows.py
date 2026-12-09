@@ -22,7 +22,6 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
-from scipy.special import logsumexp
 
 # Fitting stops once no probability moves by more than this in a sweep.
 _FIT_TOLERANCE = 1e-10
@@ -102,14 +101,13 @@ def _fit_biased_bases(
             log_factors = np.log(bases[qubit, letters])
             log_shares = log_weights + log_factors - log_covers
             # Half the log of each letter's summed share: its unnormalised β.
-            log_roots = np.array(
-                [
-                    0.5 * logsumexp(log_shares[letters == letter])
-                    if (letters == letter).any()
-                    else -np.inf
-                    for letter in (1, 2, 3)
-                ]
+            peaks = np.full(4, -np.inf)
+            np.maximum.at(peaks, letters, log_shares)
+            sums = np.bincount(
+                letters, np.exp(log_shares - peaks[letters]), minlength=4
             )
+            with np.errstate(divide="ignore"):
+                log_roots = 0.5 * (peaks[1:] + np.log(sums[1:]))
             updated = np.exp(log_roots - log_roots.max())
             updated /= updated.sum()
             largest_change = max(
@@ -197,11 +195,11 @@ def _derandomise_shadow_covers(
         for column, qubit in enumerate(active_qubits):
             letters, does_act = codes[:, qubit], support[:, column]
             completion = np.where(does_act, 3 * completion, completion)
-            gains = pull * completion
-            scores = [
-                gains[is_consistent & (~does_act | (letters == letter))].sum()
-                for letter in (1, 2, 3)
-            ]
+            # Terms that do not act here gain equally from every letter.
+            deciding = is_consistent & does_act
+            scores = np.bincount(
+                letters[deciding], (pull * completion)[deciding], minlength=4
+            )[1:]
             is_consistent &= ~does_act | (letters == 1 + int(np.argmax(scores)))
         covers[basis] = is_consistent
         log_bounds -= rates * is_consistent

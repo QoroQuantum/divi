@@ -272,8 +272,8 @@ Via ``program.viz``, the center defaults to ``best_params``:
 
 With *n* parameters, the default evaluates the program's gradient at :math:`2n`
 points (more for parameters with several frequencies, such as a QAOA cost
-angle), and a non-linear loss also measures the expectations' Jacobian; finite
-differences evaluate the loss at :math:`4n^2` points in one batch.
+angle), whose values also give the expectations' Jacobian for a non-linear loss;
+finite differences evaluate the loss at :math:`4n^2` points in one batch.
 
 Fourier Analysis
 ----------------
