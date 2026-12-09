@@ -226,15 +226,20 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 f"measure_rdms takes one parameter vector; got {len(param_sets)} rows."
             )
         n_orbitals = self._problem.n_orbitals
-        observables = tuple(
-            map(self.ansatz.transform_observable, build_rdm_observables(n_orbitals))
-        )
         preprocessor = CircuitPreprocessor(
             "rdm",
             cadence=PipelineCadence.ONCE,
             preprocess=lambda meta: replace(
-                meta, observable=observables, _was_multi_obs=True
+                meta,
+                observable=tuple(
+                    map(
+                        self.ansatz.transform_observable,
+                        build_rdm_observables(n_orbitals),
+                    )
+                ),
+                _was_multi_obs=True,
             ),
+            cache_key="rdm",
         )
         (expectations,) = self.evaluate(param_sets, preprocessor).values()
         return assemble_spin_rdms(expectations, n_orbitals)

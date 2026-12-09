@@ -663,7 +663,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         state = VQAIterationCheckpoint.from_program(self)
 
         state_file = checkpoint_path / PROGRAM_STATE_FILE
-        atomic_write(state_file, state.model_dump_json(indent=2))
+        atomic_write(state_file, state.model_dump_json())
         # A newer iteration supersedes the finished run's results.
         (main_dir / PROGRAM_COMPLETION_FILE).unlink(missing_ok=True)
 

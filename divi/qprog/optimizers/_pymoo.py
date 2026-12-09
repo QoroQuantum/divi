@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+import pickle
 import time
 from collections.abc import Callable
 from enum import Enum
@@ -11,7 +12,6 @@ from typing import TYPE_CHECKING, Any, cast
 from warnings import warn
 
 import cma
-import dill
 import numpy as np
 import numpy.typing as npt
 from pymoo.algorithms.soo.nonconvex.de import DE  # type: ignore  # noqa: F401
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 class PymooState(OptimizerState):
     """Pymoo optimizer state as saved in a checkpoint."""
 
-    #: The algorithm object, dill-pickled and base64-encoded.
+    #: The algorithm object, pickled and base64-encoded.
     algorithm_obj_b64: str
 
 
@@ -326,16 +326,17 @@ class PymooOptimizer(CheckpointableOptimizer):
                 "Cannot save checkpoint: optimisation has not been run. "
                 "At least one iteration must complete before saving optimizer state."
             )
-        # dill, not pickle: the DE object carries its population and problem.
         return PymooState(
             config=self.get_config(),
             algorithm_obj_b64=base64.b64encode(
-                dill.dumps(self._curr_algorithm_obj)
+                pickle.dumps(self._curr_algorithm_obj)
             ).decode("ascii"),
         )
 
     def _import_state(self, state: PymooState) -> None:
-        self._curr_algorithm_obj = dill.loads(base64.b64decode(state.algorithm_obj_b64))
+        self._curr_algorithm_obj = pickle.loads(
+            base64.b64decode(state.algorithm_obj_b64)
+        )
 
     def reset(self) -> None:
         """Reset the optimizer's internal state.

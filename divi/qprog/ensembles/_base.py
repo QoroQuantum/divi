@@ -143,7 +143,7 @@ class _RoundCheckpointSession:
             )
             atomic_write(
                 round_path / ROUND_START_FILE,
-                interrupted_checkpoint.model_dump_json(indent=2, exclude_none=True),
+                interrupted_checkpoint.model_dump_json(exclude_none=True),
             )
         else:
             cls._validate_structure(interrupted_checkpoint, child_recovery_states)
@@ -1314,7 +1314,7 @@ class ProgramEnsemble(ABC):
         )
         atomic_write(
             round_path / ROUND_COMPLETION_FILE,
-            completed.model_dump_json(indent=2, exclude_none=True),
+            completed.model_dump_json(exclude_none=True),
         )
         return round_path
 

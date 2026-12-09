@@ -71,9 +71,7 @@ def write_program_completion(
     if checkpoint is None:
         return
     directory.mkdir(parents=True, exist_ok=True)
-    atomic_write(
-        directory / PROGRAM_COMPLETION_FILE, checkpoint.model_dump_json(indent=2)
-    )
+    atomic_write(directory / PROGRAM_COMPLETION_FILE, checkpoint.model_dump_json())
 
 
 def cleanup_old_checkpoints(main_dir: Path | str, keep_last_n: int) -> None:

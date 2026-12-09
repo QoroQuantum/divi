@@ -41,7 +41,6 @@ dependencies = [
     "dimod>=0.12,<0.13",
     # Utilities
     "requests>=2.32,<3.0",
-    "dill>=0.4,<0.5",
     "python-dotenv>=1.1.1,<2.0",
     "rich>=15.0",
     "matplotlib>=3.10,<4.0",

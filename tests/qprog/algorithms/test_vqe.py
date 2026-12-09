@@ -648,6 +648,24 @@ def test_measured_rdms_reproduce_the_cost_energy(
 
 
 @needs_qiskit_nature
+def test_measuring_rdms_again_measures_the_new_parameters(
+    default_test_simulator, default_optimizer
+):
+    problem = MolecularProblem.from_casci(run_mean_field(_H4_CHAIN), 4, 4)
+    vqe = _build_uccsd_vqe(problem, default_test_simulator, default_optimizer)
+    first, second = np.random.default_rng(3).uniform(-0.2, 0.2, (2, vqe.n_params))
+
+    vqe.measure_rdms(first)
+    remeasured = vqe.measure_rdms(second)
+
+    fresh = _build_uccsd_vqe(problem, default_test_simulator, default_optimizer)
+    expected = fresh.measure_rdms(second)
+    (dm1s, dm2s), (ref1s, ref2s) = remeasured, expected
+    for measured, reference in zip((*dm1s, *dm2s), (*ref1s, *ref2s), strict=True):
+        np.testing.assert_allclose(measured, reference, atol=1e-12)
+
+
+@needs_qiskit_nature
 def test_sampled_rdms_approach_the_exact_ones(
     make_maestro_simulator, default_test_simulator, default_optimizer
 ):

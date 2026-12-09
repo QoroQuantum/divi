@@ -313,9 +313,7 @@ class CheckpointableOptimizer(Optimizer):
         state = self._export_state()
         checkpoint_path = Path(checkpoint_dir)
         checkpoint_path.mkdir(parents=True, exist_ok=True)
-        atomic_write(
-            checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json(indent=2)
-        )
+        atomic_write(checkpoint_path / OPTIMIZER_STATE_FILE, state.model_dump_json())
 
     @classmethod
     def load_state(cls, checkpoint_dir: Path | str) -> Self:

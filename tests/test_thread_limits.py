@@ -105,12 +105,15 @@ def _fake_libraries(process_wide_openmp):
 
 
 def _install_fake_libraries(mocker, process_wide_openmp):
+    """Install the fake libraries; return them and the patched controller class."""
     mocker.patch("divi._thread_limits._PROCESS_WIDE_OPENMP", process_wide_openmp)
     libs = _fake_libraries(process_wide_openmp)
     controller = ThreadpoolController()
     controller.lib_controllers = libs
-    mocker.patch("divi._thread_limits.ThreadpoolController", return_value=controller)
-    return libs
+    find = mocker.patch(
+        "divi._thread_limits.ThreadpoolController", return_value=controller
+    )
+    return libs, find
 
 
 def _overlapping_holds(first_section, second_section, libs):
@@ -158,7 +161,7 @@ class TestSingleThreadedSection:
         """Per-thread libraries are limited and restored in each holding
         thread; process-wide ones once for all overlapping holders, so the
         first to leave does not lift the limit from the others."""
-        libs = _install_fake_libraries(mocker, process_wide_openmp)
+        libs, _ = _install_fake_libraries(mocker, process_wide_openmp)
         section = SingleThreadedSection(user_api)
 
         inside, outside, after_first, after_second, final = _overlapping_holds(
@@ -176,7 +179,7 @@ class TestSingleThreadedSection:
     def test_separate_sections_share_each_process_wide_limit(self, mocker):
         """A section entering while another holds must not save the limited
         count as the original, or the process keeps one thread after both."""
-        libs = _install_fake_libraries(mocker, process_wide_openmp=False)
+        libs, _ = _install_fake_libraries(mocker, process_wide_openmp=False)
 
         _inside, outside, after_first, after_second, final = _overlapping_holds(
             SingleThreadedSection("blas"), SingleThreadedSection(), libs
@@ -185,6 +188,22 @@ class TestSingleThreadedSection:
         assert outside == [4 if lib.per_thread else 1 for lib in libs]
         assert after_first == outside
         assert after_second == final == [4] * len(libs)
+
+    def test_libraries_are_found_again_only_after_an_import(self, mocker, monkeypatch):
+        """Repeated holds reuse one discovery; an import, which may load a new
+        library, makes the next hold look again."""
+        _, find = _install_fake_libraries(mocker, process_wide_openmp=False)
+        section = SingleThreadedSection()
+
+        for _ in range(3):
+            with section.hold():
+                pass
+        assert find.call_count == 1
+
+        monkeypatch.setitem(sys.modules, "divi_test_newly_imported", None)
+        with section.hold():
+            pass
+        assert find.call_count == 2
 
     @pytest.mark.skipif(sys.platform == "win32", reason="needs os.fork")
     @pytest.mark.parametrize("forked_inside", [False, True], ids=["outside", "inside"])

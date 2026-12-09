@@ -55,6 +55,7 @@ class _ThreadHolds(threading.local):
 # Holders of each process-wide library across every section, and the thread
 # count it had before the first of them entered.
 _lock = threading.Lock()
+_discovery_lock = threading.Lock()
 _holders: dict[str, int] = {}
 _originals: dict[str, tuple[Any, int]] = {}
 _thread_holds = _ThreadHolds()
@@ -68,8 +69,9 @@ def _restore(filepath: str) -> None:
 
 def _reset_in_child() -> None:
     """Keep only the forking thread's holds; the other threads are gone."""
-    global _lock
+    global _lock, _discovery_lock
     _lock = threading.Lock()
+    _discovery_lock = threading.Lock()
     held = Counter(_thread_holds.filepaths)
     for filepath in list(_holders):
         if held[filepath]:
@@ -97,17 +99,26 @@ class SingleThreadedSection:
 
     def __init__(self, user_api: str | None = None):
         self._user_api = user_api
+        self._discovered: (
+            tuple[int, ThreadpoolController, ThreadpoolController] | None
+        ) = None
 
     def _discover(self) -> tuple[ThreadpoolController, ThreadpoolController]:
-        controller = ThreadpoolController()
-        if self._user_api is not None:
-            controller = controller.select(user_api=self._user_api)
-        return _split_by_limit_scope(controller)
+        """The selected libraries split by limit scope, found again only after
+        an import."""
+        n_modules = len(sys.modules)
+        with _discovery_lock:
+            if self._discovered is None or self._discovered[0] != n_modules:
+                controller = ThreadpoolController()
+                if self._user_api is not None:
+                    controller = controller.select(user_api=self._user_api)
+                self._discovered = (n_modules, *_split_by_limit_scope(controller))
+            _, per_thread, process_wide = self._discovered
+        return per_thread, process_wide
 
     @contextmanager
     def hold(self) -> Iterator[None]:
         """Run the body with every selected thread pool at one thread."""
-        # Discovered per hold, so libraries loaded since the last one count.
         per_thread, process_wide = self._discover()
         filepaths = [lib.filepath for lib in process_wide.lib_controllers]
         with _lock:

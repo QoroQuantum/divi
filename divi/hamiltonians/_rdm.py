@@ -13,6 +13,7 @@ is PySCF's ``make_rdm12s``: ``dm1[p, q] = <q† p>`` and
 """
 
 from collections.abc import Sequence
+from functools import cache
 from itertools import product
 
 import numpy as np
@@ -81,8 +82,10 @@ def _build_ladder_term(
     )
 
 
+@cache
 def build_rdm_observables(n_orbitals: int) -> tuple[SparsePauliOp, ...]:
-    """Hermitian RDM-element observables on ``2 * n_orbitals`` qubits.
+    """Hermitian RDM-element observables on ``2 * n_orbitals`` qubits, built
+    once per ``n_orbitals``; do not modify them.
 
     Their expectation values, in order, are what :func:`assemble_spin_rdms` reads.
     """
