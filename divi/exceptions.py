@@ -59,7 +59,7 @@ class CharacterizationFailedError(Exception):
     """Terminal status the server reported."""
 
     def __init__(self, job_id: str, status: str, detail: str):
-        super().__init__(f"Characterization job {job_id} ({status}): {detail}")
+        super().__init__(f"Characterisation job {job_id} ({status}): {detail}")
         self.job_id = job_id
         self.status = status
 
@@ -81,7 +81,7 @@ class CharacterizationSubmitError(Exception):
 
     def __init__(self, job_id: str, cause: Exception, *, phase: str = "submission"):
         super().__init__(
-            f"Characterization job {job_id} was created, but {phase} did not "
+            f"Characterisation job {job_id} was created, but {phase} did not "
             f"return safely ({type(cause).__name__}: {cause}). Fetch that job "
             f"with get_characterization_result({job_id!r}); submit the QUBO "
             "again only if it reports the job as failed."

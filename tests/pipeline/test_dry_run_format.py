@@ -85,7 +85,7 @@ _STATS = {
 
 
 def _stage(name, factor, axis=None, **metadata):
-    return StageInfo(name=name, axis=axis, factor=factor, metadata=metadata)
+    return StageInfo(name=name, axis=axis or name, factor=factor, metadata=metadata)
 
 
 def _hand_report(stages, total_circuits, total_shots=0, **fields):
@@ -805,7 +805,7 @@ class TestEnsembleDryRunFormatting:
                 "├── ParameterBindingStage [param_set] → ×3",
                 "│   └── n_param_sets: 3",
                 "├── MeasurementStage [obs_group] → ÷2",
-                "├── Custom → 1",
+                "├── Custom [Custom] → 1",
                 "├── Total (per evaluation, all 3 parameter sets): "
                 "2 × 3 ÷ 2 = 3 circuits · 300 shots",
                 "└── Summary: avg depth 4, width 2, 6 2q-gates total",

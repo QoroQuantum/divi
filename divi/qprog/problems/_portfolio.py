@@ -582,6 +582,19 @@ class PortfolioSelectionProblem(_PortfolioBase):
             are assets, so ``max_n_variables_per_cluster`` limits the assets
             per cluster.
 
+    Raises:
+        ValueError: If ``n_holdings`` is outside ``1..N``, ``expected_returns``
+            is not a non-empty 1-D array, ``covariance`` is not a symmetric
+            ``(N, N)`` array, either holds a non-finite value,
+            ``risk_tolerance`` is negative or non-finite, a constraint is keyed
+            outside the asset indices or cannot be met by any fully invested
+            portfolio.
+        TypeError: If ``config`` is not a
+            :class:`~divi.qprog.problems.QUBOPartitioningConfig`.
+
+    Warns:
+        UserWarning: If ``covariance`` is not positive semi-definite.
+
     Examples:
         >>> import numpy as np
         >>> from divi.qprog.problems import LinearConstraint, PortfolioSelectionProblem
@@ -766,6 +779,18 @@ class PortfolioAllocationProblem(_PortfolioBase):
             asset cluster holds a share of the :math:`L` units. Its variables
             are assets, so ``max_n_variables_per_cluster`` limits the assets
             (not qubits) per cluster. Requires ``encoding="domain_wall"``.
+
+    Raises:
+        ValueError: If ``n_steps`` is below 1, ``encoding`` is neither
+            ``"log"`` nor ``"domain_wall"``, the ``"log"`` encoding is used with
+            an ``n_steps`` that is not :math:`2^b - 1` or with ``config``, or
+            the market data or constraints are invalid as for
+            :class:`~divi.qprog.problems.PortfolioSelectionProblem`.
+        TypeError: If ``config`` is not a
+            :class:`~divi.qprog.problems.QUBOPartitioningConfig`.
+
+    Warns:
+        UserWarning: If ``covariance`` is not positive semi-definite.
 
     Examples:
         >>> import numpy as np

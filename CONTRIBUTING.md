@@ -86,7 +86,7 @@ uv run ruff check --fix .
 
 ### Optional Dependencies
 
-Packages from the optional extras (`chem`, `pennylane`, `aer`, `qubo-decompose`) are never imported at module level. Go through `divi._optional` instead:
+Packages from any optional extra declared in `pyproject.toml` under `[project.optional-dependencies]` are never imported at module level. Go through `divi._optional` instead:
 
 - **Using the package:** call `import_optional` where the package is needed and work with the module it returns. If the extra is missing, it raises an `ImportError` naming the extra to install; `hint=` appends extra advice.
 - **Recognising an input:** call `module_if_imported` and check the input with `isinstance`. It reads `sys.modules` and never imports, since an instance of an optional package's class can only exist once that package is loaded.
@@ -134,8 +134,7 @@ uv run pytest -n auto
 | Marker | Description |
 |---|---|
 | `requires_api_key` | Cloud API tests (need a Qoro API key) |
-| `algo` | Algorithm-level tests |
-| `e2e` | Slow integration tests (run only when explicitly requested) |
+| `e2e` | Slow integration tests (run by default) |
 
 ### Running API Tests
 
@@ -165,6 +164,7 @@ uv sync --group docs
 
 ```bash
 cd docs
+make clean
 make build
 ```
 

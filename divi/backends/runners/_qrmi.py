@@ -115,6 +115,9 @@ _IBM_OPTIMIZATION_LEVEL = 2
 class QRMITaskFailedError(RuntimeError):
     """A task the resource ran to a failure, with the server's error code."""
 
+    code: str | None
+    """The server's error code for the failure; ``None`` when it gives none."""
+
     def __init__(self, message: str, code: str | None):
         super().__init__(message)
         self.code = code

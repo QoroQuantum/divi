@@ -142,7 +142,7 @@ class Ansatz(ABC):
         reference: ElectronCounts | None = None,
     ) -> QuantumCircuit:
         """
-        Builds the ansatz circuit and returns a list of operations.
+        Builds the ansatz circuit.
 
         Args:
             params: Parameter array for the ansatz.
@@ -332,8 +332,17 @@ class GenericLayerAnsatz(Ansatz):
                 (e.g., ``RYGate``, ``RZGate``).
             entangler: Two-qubit Qiskit ``Gate`` subclass (e.g., ``CXGate``,
                 ``CZGate``). If None, no entanglement is applied.
-            entangling_layout (str): Layout for entangling layer ("linear", "brick",
-                "circular", "all-to-all", or a sequence of qubit pairs).
+            entangling_layout: Layout for the entangling layer ("linear",
+                "brick", "circular", "all-to-all", or a sequence of qubit
+                pairs). Defaults to "linear". Ignored, with a warning, when
+                ``entangler`` is None.
+
+        Raises:
+            TypeError: If an entry of ``gate_sequence`` or ``entangler`` is
+                not a Qiskit ``Gate`` subclass.
+            ValueError: If a ``gate_sequence`` entry is not a one-qubit gate,
+                ``entangler`` is not a parameter-free two-qubit gate, or
+                ``entangling_layout`` is not one of the accepted forms.
         """
         for cls in gate_sequence:
             _validate_gate_cls(
@@ -407,7 +416,7 @@ class GenericLayerAnsatz(Ansatz):
     def n_params_per_layer(
         self, n_qubits: int, reference: ElectronCounts | None = None
     ) -> int:
-        """``sum(_gate_n_params(g) for g in gate_sequence) * n_qubits``."""
+        """The parameters of every gate in ``gate_sequence``, on each qubit."""
         per_qubit = sum(self._gate_param_counts)
         return _require_trainable_params(per_qubit * n_qubits, self.name)
 
@@ -840,13 +849,20 @@ class UCCSDAnsatz(AmplitudeSeededAnsatz):
 
 class HartreeFockAnsatz(ReferenceStateAnsatz):
     """
-    Hartree-Fock-based ansatz for quantum chemistry.
+    Hartree-Fock reference followed by parameterised excitation gates.
 
     This ansatz prepares the Hartree-Fock reference state and applies
-    parameterised single and double excitation gates. It's a simplified
-    alternative to UCCSD, often used as a starting point for VQE calculations.
-    The reference is closed-shell: an odd ``n_electrons`` or unequal
+    parameterised single and double excitation gates, one parameter per
+    excitation. The name refers to the reference only: with every amplitude at
+    zero the circuit prepares exactly the Hartree-Fock state, and optimising the
+    amplitudes moves the state away from it. It is a simpler alternative to
+    UCCSD. The reference is closed-shell: an odd ``n_electrons`` or unequal
     ``n_alpha`` and ``n_beta`` raise ``ValueError``.
+
+    The electron counts come from the program's
+    :class:`~divi.qprog.problems.HamiltonianProblem` (``n_electrons``;
+    ``MolecularProblem`` supplies them). Without them, building the circuit or
+    counting parameters raises ``ValueError``.
     """
 
     starts_at_reference_state = True
@@ -1348,9 +1364,8 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
         opposite_spin_pairs: Replace the Jastrow's default on-site opposite-spin
             pairs with explicit ``(orbital, orbital)`` pairs.
 
-    Assumes the interleaved Jordan-Wigner ordering that
-    ``divi.hamiltonians._openfermion._spo_from_integrals`` produces: qubit ``2p`` is
-    the alpha spin-orbital of spatial orbital ``p`` and ``2p + 1`` is its beta
+    Assumes the interleaved Jordan-Wigner ordering of Divi's molecular
+    Hamiltonians: qubit ``2p`` is the alpha spin-orbital of spatial orbital ``p`` and ``2p + 1`` is its beta
     partner. The Hartree-Fock reference is embedded, so no separate initial
     state is needed.
 

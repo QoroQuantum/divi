@@ -631,8 +631,8 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 raise ValueError(
                     f"PCE with {type(objective).__name__} requires shot "
                     "histograms and cannot use expectation-value backends. Use a "
-                    "sampling backend: MaestroSimulator(force_sampling=True), "
-                    "QiskitSimulator(force_sampling=True), or QoroService with "
+                    "backend that samples shots, such as "
+                    "MaestroSimulator(force_sampling=True) or QoroService with "
                     "JobConfig(force_sampling=True)."
                 )
             histograms = self.evaluate(

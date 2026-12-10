@@ -474,6 +474,22 @@ class CircuitPipeline:
         estimates of each tangent, whose symmetrised product is free of the bias a
         noisy estimate multiplied by itself has and whose mean gives the gradient
         and the Jacobian.
+
+        Args:
+            initial_spec: Input for the spec stage.
+            env: Pipeline environment.
+            seeds: As for :meth:`run_gradient`.
+            frequencies: As for :meth:`run_gradient`.
+
+        Returns:
+            ``(result, gradients, hessians, jacobians)``: the result :meth:`run`
+            gives, the ``(n_param_sets, n_params)`` gradients of the seeded
+            outputs, the ``(n_param_sets, n_params, n_params)`` Hessians, and
+            the Jacobians of the outputs.
+
+        Raises:
+            ContractViolation: As for :meth:`run_gradient`.
+            ValueError: If ``seeds`` do not match the outputs.
         """
         with _track_run(env):
             plan = self._plan_differentiation(initial_spec, env, seeds)

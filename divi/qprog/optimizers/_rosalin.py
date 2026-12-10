@@ -216,6 +216,8 @@ class RosalinOptimizer(CheckpointableOptimizer):
             shot across the complete gradient and does not use that cap.
     """
 
+    #: Always ``True``: :meth:`optimize` needs a cost function that returns
+    #: shot-noise variances alongside its values.
     requires_variance = True
     _state_model = RosalinState
     _state: RosalinState | None = None
@@ -301,7 +303,33 @@ class RosalinOptimizer(CheckpointableOptimizer):
         callback_fn: Callable[[OptimizeResult], Any] | None = None,
         **kwargs,
     ) -> OptimizeResult:
-        """Optimise until the shot budget or ``max_iterations`` is exhausted."""
+        """Optimise until the shot budget or ``max_iterations`` is exhausted.
+
+        Args:
+            cost_fn: Variance-aware loss. It must declare
+                ``supports_variance=True``, and accept ``estimator_samples`` and
+                ``return_variance``.
+            initial_params: One parameter set, required on a fresh run.
+            callback_fn: Called after each iteration with an
+                :class:`~scipy.optimize.OptimizeResult`.
+            **kwargs: ``max_iterations`` (at least 1; defaults to 10) and the
+                ``shift_rule`` evaluator supplied by :meth:`build_evaluators`.
+                Without a ``shift_rule``, the rule for frequency-1 parameters
+                is used. ``rng``, ``jac`` and ``metric_fn`` are
+                ignored.
+
+        Returns:
+            An :class:`~scipy.optimize.OptimizeResult` with the final iterate
+            in ``x``, its loss in ``fun``, and ``shots_used``. ``stop_reason``
+            is ``StopReason.SHOT_BUDGET_EXHAUSTED`` when the shot budget ended
+            the run.
+
+        Raises:
+            TypeError: If ``cost_fn`` does not declare ``supports_variance``.
+            ValueError: If ``initial_params`` is missing on a fresh run, is not
+                one non-empty parameter set, or ``total_shots`` cannot cover
+                one iteration.
+        """
         max_iterations = self._resolve_max_iterations(kwargs)
         shift_rule = kwargs.pop("shift_rule", None)
         kwargs.pop("rng", None)

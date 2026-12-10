@@ -208,6 +208,7 @@ class QSCI(ProgramEnsemble):
         )
 
     def initial_state(self) -> QSCIState:
+        """The empty state the first round starts from."""
         return QSCIState()
 
     def is_complete(self, state: QSCIState) -> bool:
@@ -237,7 +238,11 @@ class QSCI(ProgramEnsemble):
         return seed
 
     def update_state(self, state: QSCIState) -> QSCIState:
-        """Seed the subspace from this round's samples and expand it."""
+        """Seed the subspace from this round's samples and expand it.
+
+        Raises:
+            ValueError: If no sampled configuration passes ``config_filter``.
+        """
         subspace = self._subspace
         subspace.clear()
         subspace.add_configurations(self._seed_configs())
@@ -282,6 +287,11 @@ class QSCI(ProgramEnsemble):
         )
 
     def aggregate_results(self) -> QSCIState:
+        """The diagonalised subspace, its energy and expansion records.
+
+        Raises:
+            RuntimeError: If the programs have not been run.
+        """
         super().aggregate_results()
         return self.workflow_state
 

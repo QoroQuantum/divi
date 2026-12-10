@@ -40,8 +40,8 @@ Train a tiny 2-qubit classifier on four labelled samples:
 
    n_qubits = 2
 
-   # Two loose clusters: (n_samples, n_features). n_features must match the
-   # feature map's parameter count — AngleEmbedding uses one feature per qubit.
+   # Two loose clusters: (n_samples, n_features). n_features must equal
+   # feature_map.n_params(n_qubits).
    X_train = np.array([[0.1, 0.2], [0.3, 0.5], [2.0, 2.1], [2.3, 2.4]])
    y_train = np.array([-1.0, -1.0, 1.0, 1.0])
 
@@ -76,12 +76,8 @@ contains only the **weights** —
 ``ansatz.n_params_per_layer(n_qubits) * n_layers`` of them. The feature columns
 never appear in the parameter vector.
 
-**Loss trajectory.** After ``run()`` completes, the training history is exposed
-on the program via
-:attr:`~divi.qprog.VariationalQuantumAlgorithm.min_losses_per_iteration` and
-:attr:`~divi.qprog.VariationalQuantumAlgorithm.losses_history` — see
-:ref:`reading results <reading-results>` in core concepts for their
-semantics and types.
+The training history is in ``losses_history`` and ``min_losses_per_iteration``;
+see :ref:`reading results <reading-results>` in core concepts.
 
 Standalone optimisation progress is rendered for each run. Divi does not
 configure a logging handler on import; applications that want Rich-formatted
@@ -138,12 +134,9 @@ a continuous output in the observable's readout range.  For the default all-qubi
 parity observable (``Z ⊗ Z ⊗ … ⊗ Z``) that range is ``[-1, 1]``.  A
 `Fitted Bias`_ shifts the readout.
 
-**Low-dimensional inputs.** The built-in feature maps
-(:class:`~divi.qprog.algorithms.AngleEmbedding` and
-:class:`~divi.qprog.algorithms.ZZFeatureMap`) consume exactly **one feature per
-qubit**: ``feature_batch`` must have ``n_qubits`` columns.  A custom
+**Low-dimensional inputs.** A custom
 :class:`~divi.qprog.algorithms.FeatureMap` subclass can map fewer inputs to more
-qubits (e.g. via data re-uploading).
+qubits (e.g. via data re-uploading); see `Feature Maps`_.
 
 Feature Maps
 ------------
@@ -226,14 +219,17 @@ the default ``"mean"`` reduction is mean-squared error:
    )
    clf.run(perform_final_computation=False)
 
-A supervised loss requires a single :class:`~qiskit.quantum_info.SparsePauliOp`
-observable whose terms sum to one scalar prediction per sample.  A multi-term
-``SparsePauliOp`` is supported — its terms are evaluated together and their
-weighted sum is the prediction.  A **list** of observables is not supported on
-the supervised path; keep the default parity observable or pass a single
-``SparsePauliOp``.  The same ``labels`` / ``loss_fn`` pair is available on
+``observable`` must be a single :class:`~qiskit.quantum_info.SparsePauliOp`;
+a list raises ``TypeError``. A multi-term ``SparsePauliOp`` is evaluated
+together and its weighted sum is the one scalar prediction per sample.
+
+For multi-class problems, train one QNN per class on ``+1`` (this class) versus
+``-1`` (all others) labels, score a batch with each via
+``predict(X, return_scores=True)``, and take the class with the highest score.
+
 :class:`~divi.qprog.algorithms.CustomVQA`'s data-binding path
-(:doc:`../execution_workflows/framework_integration`) when you bring your own circuit.
+(:doc:`../execution_workflows/framework_integration`) takes the same ``labels`` /
+``loss_fn`` pair when you bring your own circuit.
 
 Fitted Bias
 -----------
@@ -291,13 +287,48 @@ the loss would always be zero.
 ``predict``'s default output is the sign of the score; ``return_scores=True``
 returns the scores, as above.
 
-:attr:`~divi.qprog.mixins.DataBindingMixin.fitted_bias` holds ``b`` at ``best_params``.
-``run()`` fits it when it finishes by scoring the training batch once, and
-checkpoints carry it; a program restored without it fits it on first read.
-``predict`` adds the stored value to every row, including when you pass other
-``params``. Assigning new ``feature_batch`` or ``labels`` afterwards, e.g. to
-score a validation split, leaves it unchanged. Reading ``fitted_bias`` or
-calling ``predict`` before training raises ``RuntimeError``.
+:attr:`~divi.qprog.mixins.DataBindingMixin.fitted_bias` holds ``b`` at
+``best_params``:
+
+- ``run()`` fits it when it finishes, with one scoring pass over the training
+  batch. Checkpoints store it; a program restored without it fits it on first
+  read from the ``feature_batch`` and ``labels`` it holds then.
+- ``predict`` adds the stored value to every row, whatever ``params`` you pass.
+  Assigning new ``feature_batch`` or ``labels`` afterwards, e.g. to score a
+  validation split, leaves it unchanged.
+- Reading ``fitted_bias`` before training raises ``RuntimeError``.
+
+Mini-Batches and Epochs
+-----------------------
+
+``feature_batch`` and ``labels`` are plain attributes. To train on successive
+mini-batches, assign the next batch (same column count, ``labels`` aligned) and
+call ``run()`` again with a larger ``max_iterations``: ``max_iterations`` is
+cumulative across ``run()`` calls. The next run continues from the optimizer's
+state when its ``has_resume_state`` is ``True``; otherwise it draws fresh
+starting parameters, so pass ``initial_params=program.final_params``.
+``best_loss`` and ``best_params`` hold the lowest loss over all
+iterations whichever batch produced it, so losses from different batches
+compete; take the weights from ``final_params`` instead.
+
+Reloading a Trained QNN
+-----------------------
+
+Training with a ``checkpoint_config`` stores the weights, optimizer state, seed
+and iteration budget. :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state`
+rebuilds the program from them and takes the remaining constructor arguments
+again, including ``feature_batch`` and, under ``fit_bias=True``, ``labels``.
+The optimizer must be a
+:class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
+:doc:`../execution_workflows/resuming_long_runs` for checkpoints in general.
+
+.. skip: next
+
+.. code-block:: python
+
+   # qnn_arguments: the constructor arguments used for training, data included.
+   reloaded = QNN.load_state(checkpoint_dir, backend=backend, **qnn_arguments)
+   scores = reloaded.predict(X_train, return_scores=True)
 
 Next Steps
 ----------

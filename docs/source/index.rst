@@ -44,15 +44,8 @@ a tour of the built-in algorithms, then explore :guilabel:`Algorithms` or
 Installation
 ============
 
-.. code-block:: bash
-
-   uv add qoro-divi     # or: pip install qoro-divi
-
-That covers local and cloud execution, VQE, QAOA, and program ensembles.
-Heavier features — Qiskit Aer backends, partitioned QUBO solving, chemistry,
-and the ``divi-ai`` assistant — live behind optional extras. See
-:doc:`installation` for the full list, what each one unlocks, and what keeps
-working without it.
+``pip install qoro-divi`` (or ``uv add qoro-divi``) installs the core package.
+See :doc:`installation` for optional extras and nightly builds.
 
 .. toctree::
    :maxdepth: 1
@@ -66,7 +59,10 @@ working without it.
 
    algorithms/ground_state_energy_estimation_vqe
    algorithms/localized_active_space_sqd
-   algorithms/combinatorial_optimization_qaoa_pce
+   algorithms/combinatorial_optimisation_qaoa
+   algorithms/pce
+   algorithms/portfolio_optimisation
+   algorithms/partitioned_optimisation
    algorithms/routing
    algorithms/hamiltonian_time_evolution
    algorithms/quantum_neural_networks

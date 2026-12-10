@@ -149,6 +149,12 @@ def _default_n_processes() -> int:
 
 
 class QiskitSimulator(CircuitRunner):
+    """A :class:`~divi.backends.CircuitRunner` that simulates on Qiskit Aer.
+
+    Requires the ``aer`` extra. :class:`~divi.backends.MaestroSimulator` is
+    Divi's primary simulator.
+    """
+
     def __init__(
         self,
         n_processes: int | None = None,
@@ -357,7 +363,7 @@ class QiskitSimulator(CircuitRunner):
                 ``ham_ops`` to a contiguous slice of circuits; the slices cover
                 every circuit exactly once.
             shot_groups: Per-circuit shot allocation as ``[start, end, shots]``
-                triples covering the iteration order of ``circuits``. When
+                triples covering the iteration order of ``payloads``. When
                 provided, overrides ``self.shots`` for each range; circuits
                 sharing a shot count run in one Aer call. Sampling mode only;
                 passing it with ``ham_ops`` raises ``ValueError``.
@@ -530,12 +536,20 @@ class QiskitSimulator(CircuitRunner):
         **transpilation_kwargs,
     ) -> float:
         """
-        Estimate the execution time of a quantum circuit on a given backend, accounting for parallel gate execution.
+        Estimate the time to run a batch of circuits across ``n_qpus`` QPUs.
 
-        Parameters:
-            circuits (list[str]): The quantum circuits to estimate execution time for, as QASM strings.
-            precomputed_durations (list[float]): A list of precomputed durations to use.
-            n_qpus (int): Number of QPU nodes in the pre-supposed cluster we are estimating runtime against.
+        Circuits are scheduled longest first onto the least-loaded QPU, and the
+        estimate is the latest finish time.
+
+        Args:
+            circuits (list[str]): The circuits to estimate, as QASM strings; each
+                is estimated on the best-fit fake backend.
+            precomputed_durations (list[float]): Per-circuit durations in seconds,
+                used in place of ``circuits``.
+            n_qpus (int): Number of QPUs in the assumed cluster.
+            **transpilation_kwargs: Forwarded to
+                :meth:`estimate_run_time_single_circuit` when estimating
+                ``circuits``.
 
         Returns:
             float: Estimated execution time in seconds.

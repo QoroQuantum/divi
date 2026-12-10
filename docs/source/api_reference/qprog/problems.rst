@@ -25,3 +25,37 @@ atomic-orbital basis that only that constructor path retains.
    :no-inheritance-diagram:
    :no-inherited-members:
    :include-all-objects:
+   :skip: MaxCliqueProblem, MaxIndependentSetProblem, MinVertexCoverProblem, PortfolioAllocationProblem, PortfolioSelectionProblem
+
+Problems with Shared Implementations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+These problems share their constructor, properties and methods with sibling
+problems; the members below are documented on each class.
+
+.. currentmodule:: divi.qprog.problems
+
+.. autoclass:: MaxCliqueProblem
+   :members:
+   :inherited-members: GraphProblemBase
+   :show-inheritance:
+
+.. autoclass:: MaxIndependentSetProblem
+   :members:
+   :inherited-members: GraphProblemBase
+   :show-inheritance:
+
+.. autoclass:: MinVertexCoverProblem
+   :members:
+   :inherited-members: GraphProblemBase
+   :show-inheritance:
+
+.. autoclass:: PortfolioAllocationProblem
+   :members:
+   :inherited-members: BinaryOptimizationProblem
+   :show-inheritance:
+
+.. autoclass:: PortfolioSelectionProblem
+   :members:
+   :inherited-members: BinaryOptimizationProblem
+   :show-inheritance:

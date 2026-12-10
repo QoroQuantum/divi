@@ -144,6 +144,14 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
                 and accepts a
                 :class:`~divi.qprog.ensembles.ReportingLevel` controlling how much
                 live progress is shown.
+
+        Raises:
+            ValueError: If ``time_points`` is empty or has duplicates; if both
+                ``n_steps`` and ``dt`` are given, or ``dt`` is given with a
+                non-``ExactTrotterization`` strategy; if ``dt`` is not a
+                positive finite number or a time point is not a non-negative
+                whole multiple of it; or if ``n_steps`` is not a positive
+                integer or ``order`` is neither 1 nor an even integer.
         """
         super().__init__(
             backend=backend,
@@ -198,14 +206,15 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
             n_steps = [max(k, 1) for k in self._fixed_step[1]]
 
         for t, steps in zip(self._time_points, n_steps):
-            self._programs[f"t={t}"] = TimeEvolution(
+            program = TimeEvolution(
                 trotterization_strategy=self._strategy_for(t),
                 time=t,
                 n_steps=steps,
                 seed=_time_point_seed(self._seed, t),
-                _template_meta=template_meta,
                 **self._build_program_kwargs(),
             )
+            program._template_meta = template_meta
+            self._programs[f"t={t}"] = program
 
     def _build_program_kwargs(self) -> dict:
         """Build the keyword arguments every program of this trajectory shares."""
@@ -317,7 +326,7 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
         """
         if self._observable is None:
             raise RuntimeError(
-                "plot() requires an observable. "
+                "visualize_results() requires an observable. "
                 "Set observable= when creating the trajectory."
             )
 

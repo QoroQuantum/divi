@@ -15,7 +15,6 @@ from divi.circuits._types import ResultFormat
 __all__ = [
     "OBSERVABLE_OVERRIDE",
     "QEMProtocol",
-    "_NoMitigation",
 ]
 
 #: Type alias for QEM context data passed between expand and reduce.
@@ -63,7 +62,7 @@ class QEMProtocol(ABC):
     @property
     @abstractmethod
     def name(self) -> str:
-        pass
+        """Protocol name."""
 
     @abstractmethod
     def expand(

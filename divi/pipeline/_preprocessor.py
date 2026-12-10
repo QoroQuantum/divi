@@ -9,17 +9,12 @@ by the spec stage — ``MetaCircuit -> MetaCircuit`` — paired with the readout
 transform prepares for (a :class:`~divi.pipeline.ResultFormat` and an optional
 custom terminal stage). :meth:`~divi.qprog.QuantumProgram.evaluate` applies the
 preprocessor (via :class:`~divi.pipeline.stages.PreprocessStage`) and runs the
-program's one pipeline, so callers (optimizers, metric estimators) select a
-routine by passing a preprocessor instead of assembling pipelines themselves.
+program's one pipeline, so callers select a routine by passing a preprocessor
+instead of assembling pipelines themselves.
 
-These default preprocessors are factory *functions* (``cost_preprocessor``,
-``sample_preprocessor``); each program surfaces one through a method that
-returns it — the public, overridable ``VariationalQuantumAlgorithm.cost_preprocessor``
-and the internal
-``_sample_preprocessor``. The metric/overlap preprocessors live in
-``divi.qprog.optimizers.metrics`` as factory functions too, parameterized by
-per-evaluation state (the overlap closure, the Fubini-Study block id) rather
-than overridden.
+:func:`cost_preprocessor` and :func:`sample_preprocessor` build the default
+preprocessors. Preprocessors that depend on per-evaluation state are built as
+needed by the code that owns that state.
 """
 
 from collections.abc import Callable, Hashable
@@ -70,7 +65,7 @@ class CircuitPreprocessor:
     """A named seed transform and the readout it targets.
 
     Attributes:
-        name: Identifier for the routine (``"cost"``, ``"sample"``, ...).
+        name: Identifier for the routine.
         preprocess: Transform applied to each post-spec ``MetaCircuit`` before
             mitigation and the terminal measurement. Defaults to identity.
         result_format: Format the raw backend results convert into; also drives
@@ -83,17 +78,11 @@ class CircuitPreprocessor:
         consumes_dag_bodies: Whether ``preprocess`` reads or replaces circuit
             DAG bodies. Metadata-only transforms leave this ``False`` so dry
             runs can keep analytic shortcuts.
-        cache_key: Identity under which
-            :meth:`~divi.qprog.QuantumProgram._build_preprocessor_pipeline`
-            memoizes the assembled pipeline (so its forward-pass cache survives
-            across optimizer iterations). ``None`` (the default) means *do not
-            cache* — the pipeline is rebuilt per call and discarded. Every
-            built-in routine (cost/sample/evolution/overlap and the metric
-            estimators) passes a constant key, because each one's ``preprocess``
-            is a pure transform; per-iteration freshness where it is needed (the
-            QDrift stochastic resampling) comes from the spec stage's
-            ``cache_key_extras`` invalidating the forward-pass cache, not from
-            leaving this ``None``.
+        cache_key: Identity under which the program caches the assembled
+            pipeline, so its forward-pass cache survives across optimizer
+            iterations. ``None`` (the default) disables caching: the pipeline
+            is rebuilt per call and discarded. Use a constant key only when
+            ``preprocess`` is a pure transform.
         cadence: How often the routine runs over a ``run()`` (see
             :class:`PipelineCadence`). Defaults to ``PER_EVALUATION``, the safe
             side of the choice: a routine that in fact runs once is then treated

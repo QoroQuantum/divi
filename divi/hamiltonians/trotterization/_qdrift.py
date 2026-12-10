@@ -42,7 +42,7 @@ class QDrift(TrotterizationStrategy):
     """``QDrift`` Trotterization strategy."""
 
     keep_fraction: float | None = None
-    """Fraction of terms to keep deterministically by coefficient magnitude (largest first). Must be in (0, 1]. If None, all terms go to the sampling pool. Mutually exclusive with keep_top_n."""
+    """Fraction of the total coefficient magnitude to keep deterministically, as the L1 norm of the non-identity terms. The fewest largest-magnitude terms that reach it are kept. Must be in (0, 1]. If None, all terms go to the sampling pool. Mutually exclusive with keep_top_n."""
     keep_top_n: int | None = None
     """Number of top terms to keep deterministically by coefficient magnitude. Must be >= 1. If None, all terms go to the sampling pool. Mutually exclusive with keep_fraction."""
     sampling_budget: int | None = None

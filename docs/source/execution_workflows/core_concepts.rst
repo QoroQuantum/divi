@@ -38,13 +38,7 @@ program execution. In practice, this means coordinating a circuit pipeline
 (*expand → execute → reduce*) and handling backend communication through one
 consistent interface.
 
-**Core Features:**
-
-- **Pipeline-Oriented Execution** — Structured *expand → execute → reduce* flow
-- **Backend Integration** — Unified interface for simulators and hardware
-- **Result Handling** — A common structure for aggregating and processing results
-
-**Key Properties:**
+Every program exposes two counters:
 
 - ``total_circuit_count`` - Total circuits executed so far
 - ``total_run_time`` - Cumulative execution time in seconds, as reported by
@@ -81,9 +75,9 @@ examples.
 
 .. _reading-results:
 
-**Key Properties:**
+**Result properties:**
 
-The most commonly accessed properties for result analysis:
+The properties most often read after ``run()``:
 
 - ``best_loss`` - The best (lowest) loss value found during optimisation
 - ``best_params`` - The parameters that achieved ``best_loss`` (may differ from final parameters)
@@ -173,7 +167,15 @@ seeds a population of small perturbations around it. Set
 
 Without ``initial_params``, starting points are drawn uniformly across one
 period of each parameter (:math:`2\pi` where the period is unknown or above
-:math:`4\pi`).
+:math:`4\pi`), unless the program defines its own start: VQE with an ansatz
+whose ``starts_at_reference_state`` is ``True`` starts at zero amplitudes (see
+:doc:`../algorithms/ground_state_energy_estimation_vqe`).
+
+**Iteration budget.** ``max_iterations`` is a total across ``run()`` calls. A
+program that has spent it warns and returns without training; raise
+``max_iterations`` on the program, or pass it to ``run()``, to continue. A
+program whose training stopped early (converged or early stopping) also warns
+and returns, and raising ``max_iterations`` does not restart it.
 
 **Sampling from Pre-Trained Parameters**
    VQE, QAOA, and PCE expose
@@ -205,6 +207,38 @@ and ``min_prob`` to discard negligible candidates. The QAOA and routing guides
 show problem-specific energy, feasibility, and repair workflows.
 
 
+.. _qubit-ordering:
+
+Qubit Ordering
+--------------
+
+Divi reads bitstrings and Pauli strings with **qubit 0 as the leftmost
+character**, the opposite of Qiskit's labels, where qubit 0 is rightmost. This
+holds for measurement counts, decoded solutions, Pauli-string dictionaries and
+:class:`~divi.qprog.initial_states.CustomPerQubitState`:
+``to_spo({"ZII": 1})`` returns a ``SparsePauliOp`` whose Qiskit label is
+``IIZ``, and an ``X`` on qubit 0 of a three-qubit circuit measures as ``"100"``.
+
+.. _reproducibility:
+
+Reproducibility
+---------------
+
+Sampled runs draw randomness in three places, each seeded separately:
+
+- **Program:** ``seed=`` on the program constructor fixes the program's own
+  random draws: initial parameters, population optimizers' perturbations, and
+  the sampling of stochastic stages such as Pauli twirling. A program's seed
+  does not seed its backend.
+- **Backend:** ``MaestroConfig(seed=...)`` fixes the simulator's shot sampling.
+  ``MaestroConfig(noise_seed=...)`` fixes the injected noise; when unset, noise
+  is seeded from the simulator ``seed``.
+- **Error mitigation:** ``QuEPP(seed=...)`` fixes its Monte Carlo path
+  sampling. Left unset, the paths come from the program's ``seed``.
+
+A reproducible sampled run therefore sets both the program seed and the backend
+seed.
+
 Circuit Architecture
 --------------------
 
@@ -231,7 +265,7 @@ configuration.
 Next Steps
 ----------
 
-- :doc:`../algorithms/ground_state_energy_estimation_vqe` and :doc:`../algorithms/combinatorial_optimization_qaoa_pce` — algorithm-specific guides
+- :doc:`../algorithms/ground_state_energy_estimation_vqe` and :doc:`../algorithms/combinatorial_optimisation_qaoa` — algorithm-specific guides
 - :doc:`framework_integration` — bring your own PennyLane/Qiskit circuit and QNN data binding
 - :doc:`backends` — execution environments and results
 - :doc:`../api_reference/qprog/index` — custom algorithms and the full API

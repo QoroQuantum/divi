@@ -9,13 +9,11 @@ expectation value of a chosen observable, averaged over a batch of classical
 feature vectors, is minimised. The circuit factors into two layers:
 
 * a :class:`~divi.qprog.algorithms.FeatureMap` that encodes each feature
-  vector ``x_i`` into circuit parameters bound from data — not optimised;
-* an :class:`~divi.qprog.algorithms.Ansatz` (any existing Divi ansatz) whose
-  parameters are the trainable weights.
+  vector ``x_i`` into circuit parameters bound from data, not optimised;
+* an :class:`~divi.qprog.algorithms.Ansatz` whose parameters are the
+  trainable weights.
 
-Data parameters and weight parameters are kept disjoint: the optimizer
-only sees weights, and the data axis is handled internally by
-:class:`~divi.pipeline.stages.DataBindingStage`.
+The optimizer sees only the weights.
 """
 
 from dataclasses import replace
@@ -46,13 +44,8 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
     circuit once per sample in ``feature_batch``, reduces the per-sample
     expectation values along the sample axis (mean by default), and
     reports one scalar loss per weight candidate to the optimizer. The
-    optimizer never sees the data axis.
-
-    The data fan-out and reduction live in
-    :class:`~divi.pipeline.stages.DataBindingStage`, so the per-sample
-    axis shows up cleanly in
-    :meth:`~divi.qprog.QuantumProgram.dry_run` alongside the param-set
-    axis — no custom evaluator on the QNN class itself.
+    optimizer never sees the data axis. The per-sample axis appears in
+    :meth:`~divi.qprog.QuantumProgram.dry_run` next to the param-set axis.
 
     Attributes:
         n_qubits (int): Number of qubits in the circuit.
@@ -70,8 +63,6 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
             (:class:`~qiskit.quantum_info.SparsePauliOp`).
         loss_reduction: User-facing aggregation across samples —
             ``"mean"``, ``"sum"``, or a callable ``(n_samples,) → float``.
-            The resolved callable is stored privately and forwarded to
-            :class:`~divi.pipeline.stages.DataBindingStage`.
         optimizer: Classical optimizer for weight updates.
         max_iterations (int): Maximum number of optimisation iterations.
         current_iteration (int): Current optimisation iteration.

@@ -155,7 +155,21 @@ class GraphProblemBase(QAOAProblem):
 
     @property
     def metadata(self) -> dict[str, Any]:
+        """Extra data from building the Hamiltonians; empty for most problems.
+
+        :class:`MaxWeightCycleProblem` returns ``{wire: (source, target)}``, the
+        edge behind each wire.
+        """
         return self._metadata[0] if self._metadata else {}
+
+    @property
+    def reverse_index_maps(self) -> dict[Hashable, dict[int, Any]]:
+        """``{prog_id: {local_idx: global_node}}`` for the last :meth:`decompose`.
+
+        Empty before :meth:`decompose` runs. Pass it to
+        :func:`~divi.qprog.problems.draw_partitions` with :attr:`graph`.
+        """
+        return self._reverse_index_maps
 
     def decompose(self) -> dict[Hashable, QAOAProblem]:
         if self._config is None:
@@ -317,6 +331,7 @@ class MaxCutProblem(GraphProblemBase):
         graph: NetworkX or RustworkX graph. RustworkX nodes are identified by
             node index, not payload, in wire labels and decoded solutions.
         use_constrained_mixer: Ignored; MaxCut has no constrained mixer.
+        config: Partitioning configuration; enables ``decompose()``.
 
     Raises:
         ValueError: If an edge weight is NaN or infinite.
@@ -392,7 +407,7 @@ class _VertexSubsetProblem(GraphProblemBase):
 
     def apply_mixer(self, circuit, beta, qubits: Sequence[int]) -> None:
         """The constrained mixer as one multi-controlled ``Rx(2·beta)`` per node
-        (see :func:`apply_bit_flip_mixer`); otherwise the X mixer."""
+        (see ``apply_bit_flip_mixer``); otherwise the X mixer."""
         if not self._use_constrained_mixer:
             super().apply_mixer(circuit, beta, qubits)
             return
@@ -462,6 +477,7 @@ class MaxCliqueProblem(_VertexSubsetProblem):
             node index, not payload, in wire labels and decoded solutions.
         use_constrained_mixer: Use the constrained mixer and a feasible
             initial state. Defaults to ``True``.
+        config: Partitioning configuration; enables ``decompose()``.
     """
 
     _constrained_state_cls = ZerosState
@@ -518,6 +534,7 @@ class MaxIndependentSetProblem(_VertexSubsetProblem):
             node index, not payload, in wire labels and decoded solutions.
         use_constrained_mixer: Use the constrained mixer and a feasible
             initial state. Defaults to ``True``.
+        config: Partitioning configuration; enables ``decompose()``.
     """
 
     _constrained_state_cls = ZerosState
@@ -558,6 +575,7 @@ class MinVertexCoverProblem(_VertexSubsetProblem):
             node index, not payload, in wire labels and decoded solutions.
         use_constrained_mixer: Use the constrained mixer and a feasible
             initial state. Defaults to ``True``.
+        config: Partitioning configuration; enables ``decompose()``.
     """
 
     _constrained_state_cls = OnesState
@@ -603,10 +621,12 @@ class MaxWeightCycleProblem(GraphProblemBase):
             index.
         use_constrained_mixer: Use the cycle mixer, which preserves valid cycles.
             Defaults to ``True``.
+        config: Not supported; a non-``None`` value raises ``ValueError``.
 
     Raises:
-        ValueError: If an edge weight is not positive, or the graph has a
-            self-loop.
+        ValueError: If an edge weight is not positive, the graph has a
+            self-loop, or ``config`` is given: partitioning splits by node,
+            while this problem's variables are edges.
     """
 
     _resolver = staticmethod(max_weight_cycle_hamiltonians)  # type: ignore[assignment, bad-override]

@@ -279,11 +279,6 @@ class TestBatchConfig:
         assert cfg.mode is BatchMode.MERGED
         assert cfg.max_batch_size is None
         assert cfg.max_concurrent_programs is None
-        assert cfg._sort_programs is False
-
-    def test_sort_programs_true_is_accepted(self):
-        cfg = BatchConfig(_sort_programs=True)
-        assert cfg._sort_programs is True
 
     def test_max_batch_size_zero_raises(self):
         with pytest.raises(ValueError, match="max_batch_size must be >= 1"):
@@ -292,10 +287,6 @@ class TestBatchConfig:
     def test_mode_off_with_max_batch_size_raises(self):
         with pytest.raises(ValueError, match="max_batch_size has no effect"):
             BatchConfig(mode=BatchMode.OFF, max_batch_size=10)
-
-    def test_mode_off_with_sort_true_raises(self):
-        with pytest.raises(ValueError, match="_sort_programs has no effect"):
-            BatchConfig(mode=BatchMode.OFF, _sort_programs=True)
 
     def test_max_batch_size_one_accepted(self):
         assert BatchConfig(max_batch_size=1).max_batch_size == 1
@@ -756,44 +747,13 @@ class TestFlushWithSyncBackend:
                 assert len(round_results) == 1
                 assert round_results[0]["label"] == f"r{i}"
 
-    def test_sort_programs_true_produces_deterministic_circuit_order(self):
-        """With _sort_programs=True the merged batch is always in key-sorted
-        order regardless of which thread reaches the barrier first."""
-        # Run the same two-program flush 20 times and confirm that the circuit
-        # ordering in the merged backend call is always "p1" circuits before
-        # "p2" circuits (sorted keys).
-        for _ in range(20):
-            backend = FakeSyncBackend()
-            coord = _make_coordinator(
-                backend,
-                ("p2", "p1"),  # register in reverse order on purpose
-                batch_config=BatchConfig(_sort_programs=True),
-            )
-
-            _submit_together(coord, {key: {"c": f"qasm_{key}"} for key in ("p2", "p1")})
-
-            # The merged backend call must always list p1's circuit before p2's.
-            assert len(backend.submitted) == 1
-            merged_values = list(backend.submitted[0].values())
-            p1_pos = merged_values.index("qasm_p1")
-            p2_pos = merged_values.index("qasm_p2")
-            assert p1_pos < p2_pos, (
-                f"Expected p1 before p2 (sorted), got order: {merged_values}"
-            )
-
-    @pytest.mark.parametrize(
-        ("sort_programs", "expected_order"),
-        [(False, ["q2", "q1"]), (True, ["q1", "q2"])],
-        ids=["arrival_order", "key_order"],
-    )
-    def test_merge_order_follows_sort_setting(self, sort_programs, expected_order):
+    def test_merge_follows_arrival_order(self):
         backend = FakeSyncBackend()
         first_submitted = _SubmissionCounter(1)
         coord = _make_coordinator(
             backend,
             ("p1", "p2"),
             progress_emitter=first_submitted,
-            batch_config=BatchConfig(_sort_programs=sort_programs),
             preparation_key="preparation",
         )
 
@@ -802,7 +762,7 @@ class TestFlushWithSyncBackend:
         coord.submit("p1", {"c": "q1"})
         early.result(timeout=5)
 
-        assert [list(batch.values()) for batch in backend.submitted] == [expected_order]
+        assert [list(batch.values()) for batch in backend.submitted] == [["q2", "q1"]]
 
 
 class TestHamOpsSplitting:

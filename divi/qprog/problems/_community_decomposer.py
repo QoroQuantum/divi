@@ -27,12 +27,9 @@ class CommunityDecomposer(traits.ProblemDecomposer, traits.SISO, Runnable):
     are separated first, then each component is clustered to honour the size budget.
     Successive calls roll through the resulting clusters, one subproblem per iteration.
 
-    The default ``"modularity"`` method (Louvain) picks the community count itself
-    and is the strongest general-purpose choice across structured, dense, and
-    constrained QUBOs; ``"spectral"`` suits mainly sparse-geometric instances.
-
-    Best on problems with community structure; for featureless (dense, unstructured)
-    QUBOs, D-Wave's ``EnergyImpactDecomposer`` is also a reasonable choice.
+    The default ``"modularity"`` method (Louvain) picks the community count itself;
+    ``"spectral"`` is signed multi-view spectral clustering. Suited to problems with
+    community structure.
 
     Args:
         config: Size limits, clustering method and seed.

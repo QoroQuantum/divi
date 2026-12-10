@@ -19,7 +19,7 @@ Installation
 
 .. code-block:: bash
 
-   pip install qoro-divi[ai]
+   pip install "qoro-divi[ai]"
 
 If installation fails due to ``llama-cpp-python``, see
 :ref:`Troubleshooting <divi-ai-troubleshooting>` below.
@@ -29,23 +29,13 @@ If installation fails due to ``llama-cpp-python``, see
 Choosing a Model
 ----------------
 
-On first launch, an interactive selector lets you pick a model:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 55 25
-
-   * - Key
-     - Model
-     - Context
-   * - ``4b`` (default)
-     - Qwen 3.5 4B Q4_K_M
-     - 8K
-   * - ``9b``
-     - Qwen 3.5 9B Q4_K_M
-     - 8K
-
-The 4B model is the default.
+On first launch, an interactive selector lists the available models with their
+download size and estimated RAM use. It detects your architecture and RAM and
+marks the models that fit with a check mark; the mark is a fit indicator, not a
+performance ranking. The ``4b`` model is pre-selected whenever it fits your
+system; otherwise the largest fitting model is pre-selected. Larger models
+generally give better answers and need more RAM. Run ``divi-ai --reselect-model``
+to see the current list.
 
 First Launch
 ------------
@@ -185,10 +175,11 @@ For Contributors
 ----------------
 
 These commands are for Divi contributors rebuilding or evaluating the
-search index. Install the AI dependencies first with ``uv sync --extra ai``
-to pull in only the AI stack, or ``uv sync --all-extras`` if you are also
-working on docs, tests, or other areas that need the full development
-environment.
+search index. ``build`` indexes the repository's source and documentation, so it
+needs a source checkout, and it writes the index to ``divi/ai/_data``. Install
+the AI dependencies first with ``uv sync --extra ai`` to pull in only the AI
+stack, or ``uv sync --all-extras`` if you are also working on docs, tests, or
+other areas that need the full development environment.
 
 .. code-block:: bash
 
@@ -206,7 +197,16 @@ Typical development workflow:
 3. ``python -m divi.ai search`` or ``inspect`` to verify retrieval quality.
 4. ``divi-ai`` to test end-to-end.
 
-.. note::
+``build`` options:
 
-   If you run out of memory during ``build``, reduce the batch size:
-   ``python -m divi.ai build --batch-size 4``
+``--batch-size N``
+   Embedding batch size (default: 4). Lower it if ``build`` runs out of
+   memory; raise it for throughput at higher peak RAM.
+
+``--threads N``
+   Number of threads used to index the documents (default: CPU count minus 2,
+   minimum 1).
+
+``--no-cache``
+   Embed every chunk from scratch, ignoring and not writing the embedding
+   cache.

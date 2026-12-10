@@ -45,6 +45,7 @@ OBS_GROUP_AXIS = "obs_group"
 NodeKey = tuple[AxisLabel, ...]  # Sequence of (axis_name, value) pairs.
 
 MetaCircuitBatch = dict[NodeKey, MetaCircuit]
+#: Results keyed by node key.
 ChildResults = dict[Any, Any]
 #: One group's values as a stage's ``reduce`` receives them, keyed by their label
 #: on the stage's axis (``None`` for a value without it).
@@ -62,9 +63,16 @@ class CostEstimate:
     """Sufficient statistics for one sampled scalar cost estimate."""
 
     mean: float
+    """Sample mean of the estimate."""
+
     variance_of_mean: float
+    """Variance of :attr:`mean`."""
+
     single_shot_variance: float
+    """Variance of one sample."""
+
     samples_used: int
+    """Number of samples behind the estimate."""
 
 
 @dataclass(frozen=True)
@@ -178,10 +186,9 @@ class PipelineResult(dict):
         the unsqueezed form (e.g. ``[1.0]`` for a single expectation value,
         not ``1.0``).
 
-        When the source MetaCircuit was constructed with
-        ``_was_multi_obs=True`` (e.g. the user wrote ``observable=[O]``),
-        the pipeline disables the squeeze and a length-1 list is returned
-        as-is.
+        When the circuit's observable was given as a list (e.g.
+        ``observable=[O]``), nothing is squeezed and a length-1 list is
+        returned as-is.
 
         Raises:
             ValueError: If the result contains more than one key.
@@ -259,7 +266,10 @@ class StageOutput(NamedTuple, Generic[OutT]):
     """Complete, cacheable output of one stage expansion."""
 
     batch: OutT
+    """The expanded output batch."""
+
     token: StageToken = None
+    """Data :meth:`Stage.reduce` receives for this expansion."""
 
 
 @dataclass(frozen=True)
@@ -352,7 +362,7 @@ class PipelineEnv:
     back to the backend's configured shots."""
 
     estimator_samples: _EstimatorSamplePlan | None = None
-    """Validated weighted-random estimator samples by parameter set.
+    """Weighted-random estimator sample budget of each parameter set.
 
     Unlike :attr:`shots_override`, each value is a total random-operator sample
     budget that the measurement stage distributes across observable groups.
@@ -446,6 +456,7 @@ class Stage(ABC, Generic[InT, OutT]):
 
     @property
     def name(self) -> str:
+        """Stage name."""
         return self._name
 
     @property
@@ -514,7 +525,7 @@ class Stage(ABC, Generic[InT, OutT]):
 
         **Shared-reference contract.** Overriding implementations commonly
         emit the same DAG object across multiple tagged entries in
-        ``meta.circuit_bodies`` (true of every built-in dry path today).
+        ``meta.circuit_bodies``, as every built-in dry path does.
         Consumers may read those DAGs freely, but **must not mutate them
         in place** — a mutation on one entry would leak across sibling
         branches.  :class:`~divi.pipeline.CircuitPipeline` enforces this

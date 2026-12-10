@@ -186,7 +186,7 @@ def to_spo(
     *,
     wires=None,
 ) -> SparsePauliOp:
-    """Normalize an observable as a validated ``SparsePauliOp``.
+    """Normalise an observable as a validated ``SparsePauliOp``.
 
     Accepts a PennyLane operator, an existing ``SparsePauliOp``, a Pauli-string
     dict, or an OpenFermion ``QubitOperator``. Existing ``SparsePauliOp`` inputs
@@ -214,8 +214,11 @@ def to_spo(
         and the labels you read back will look reversed — the symplectic
         representation is what stays consistent across both forms.
 
+    For repeated use on the same observable, convert once at setup and
+    reuse the returned ``SparsePauliOp``.
+
     Args:
-        op: Observable representation to normalize.
+        op: Observable representation to normalise.
         wires: Optional wire register to resolve a PennyLane operator
             against. When ``None`` (default), falls back to ``op.wires``,
             which yields an SPO whose qubit count equals the operator's
@@ -224,8 +227,13 @@ def to_spo(
             (e.g. a single-qubit observable inside an n-qubit script).
             Ignored for ``SparsePauliOp`` and dict inputs.
 
-    For repeated use on the same observable, convert once at setup and
-    reuse the returned ``SparsePauliOp``.
+    Returns:
+        The observable as a ``SparsePauliOp``.
+
+    Raises:
+        ValueError: If a coefficient is not real, a dict is empty or has keys
+            that are not equal-length strings over ``I``, ``X``, ``Y``, ``Z``,
+            or a PennyLane operator has no Pauli representation.
     """
     if isinstance(op, SparsePauliOp):
         _assert_hermitian_spo(op)

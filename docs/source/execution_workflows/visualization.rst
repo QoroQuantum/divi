@@ -347,13 +347,13 @@ sends 1,681 parameter sets in one batch, not 1,681 separate evaluations.
 Supported Programs
 ------------------
 
-Scans apply to fixed-parameter-space subclasses of
-:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`,
-including ``VQE``, ``QAOA``, ``PCE``, ``QNN``, and ``CustomVQA``.
+Scans apply to any
+:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
+with a fixed parameter space. A program whose parameter space changes during
+optimisation raises ``NotImplementedError``.
 
 Limitations:
 
-- ``IterativeQAOA`` is excluded because its parameter space is not fixed across iterations.
 - Scans keep the backend rules of ordinary cost evaluation: a cost read from raw counts still requires a sampling backend.
 
 Next Steps

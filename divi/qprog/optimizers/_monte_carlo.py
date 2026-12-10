@@ -226,7 +226,11 @@ class MonteCarloOptimizer(CheckpointableOptimizer):
                   parameter sampling. Defaults to a new generator if not provided.
 
         Returns:
-            Optimised parameters.
+            An :class:`~scipy.optimize.OptimizeResult` with the best parameter
+            set seen across all generations in ``x`` and its loss in ``fun``.
+
+        Raises:
+            ValueError: If ``initial_params`` is None on a fresh run.
         """
         rng = kwargs.pop("rng", np.random.default_rng())
         max_iterations = self._resolve_max_iterations(kwargs)

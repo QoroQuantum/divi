@@ -10,8 +10,6 @@
 
 """Quantum Enhanced Pauli Propagation (QuEPP) error mitigation protocol.
 
-.. automodapi note: only ``QuEPP`` is public; internal helpers are excluded via ``__all__``.
-
 Implements the hybrid classical-quantum error mitigation scheme from
 Majumder et al. (arXiv:2603.14485).  QuEPP decomposes a quantum circuit
 into alternating Clifford layers and non-Clifford Pauli rotations via
@@ -1147,6 +1145,12 @@ class QuEPP(QEMProtocol):
             program's ``seed``.
         n_twirls: Number of Pauli twirling samples.  When non-zero, the
             pipeline builder appends a ``PauliTwirlStage``.  Default ``10``.
+
+    Raises:
+        ValueError: If ``truncation_order`` is not a non-negative integer,
+            ``sampling`` is not one of the listed strategies, ``n_samples`` is
+            not a positive integer (unless ``sampling="exhaustive"``), or
+            ``n_twirls`` is not a non-negative integer.
     """
 
     def __init__(
@@ -1197,6 +1201,7 @@ class QuEPP(QEMProtocol):
 
     @property
     def name(self) -> str:
+        """Protocol name, ``"quepp"``."""
         return "quepp"
 
     def applies_to(self, result_format: ResultFormat) -> bool:
@@ -1228,6 +1233,10 @@ class QuEPP(QEMProtocol):
         Declares an ``OBSERVABLE_OVERRIDE`` of single-term observables so the
         measurement stage reports each Pauli term separately; the noisy side
         of the estimator needs the same term resolution as the classical side.
+
+        Raises:
+            ValueError: If ``observable`` is missing or empty.
+            TypeError: If an observable is not a ``SparsePauliOp``.
         """
         observables = self._validate_observable_tuple(observable)
         terms_per_obs, identities = zip(
@@ -1554,21 +1563,29 @@ class QuEPP(QEMProtocol):
         return eta, None
 
     @staticmethod
-    def evaluate_symbolic_weights(
+    def _evaluate_symbolic_weights(
         per_obs_entry: "_ObservableCPT",
         symbols: Sequence[Parameter],
         param_values: Sequence[float] | np.ndarray,
     ) -> None:
         """Substitute concrete parameter values into symbolic weight expressions.
 
-        Operates on a single ``per_obs`` slot.  *symbols* are the Qiskit
-        :class:`~qiskit.circuit.Parameter` objects referenced by the
-        weight expressions; *param_values* are their numeric values in
-        the same positional order.
+        Updates the weights of a single ``per_obs`` entry in place.
+
+        Args:
+            per_obs_entry: One entry of the context's ``per_obs`` list, as
+                :meth:`expand` returns it.
+            symbols: The Qiskit :class:`~qiskit.circuit.Parameter` objects
+                referenced by the weight expressions.
+            param_values: Their numeric values, in the same positional order.
+
+        Raises:
+            TypeError: If ``per_obs_entry`` is not an entry of the context's
+                ``per_obs`` list.
         """
         if not isinstance(per_obs_entry, _ObservableCPT):
             raise TypeError(
-                f"evaluate_symbolic_weights expects a per_obs entry "
+                f"_evaluate_symbolic_weights expects a per_obs entry "
                 f"(context['per_obs'][i]); got {type(per_obs_entry).__name__}."
             )
         binding = {p: float(v) for p, v in zip(symbols, param_values)}
@@ -1599,6 +1616,11 @@ class QuEPP(QEMProtocol):
         still returns one value per requested observable. Identity terms are
         added exactly, after mitigation. Warns when η was unusable or
         amplified the noise of any observable.
+
+        Raises:
+            ValueError: If the context's weights are still symbolic.
+            RuntimeError: If the context has no ``per_obs`` entries, as from
+                :meth:`dry_expand`.
         """
         if context.get("symbolic"):
             raise ValueError(

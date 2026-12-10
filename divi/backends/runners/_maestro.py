@@ -561,9 +561,8 @@ class MaestroSimulator(CircuitRunner):
 
     .. note::
 
-        Maestro's C++ extension must be loaded before other C++ libraries
-        (Qiskit, PennyLane) to avoid initialisation order conflicts.  This
-        is handled automatically by ``divi/__init__.py``.
+        Importing ``divi`` loads Maestro's C++ extension before other C++
+        libraries (Qiskit, PennyLane).
 
     Args:
         shots: Number of measurement shots. Defaults to 5000.
@@ -781,16 +780,13 @@ class MaestroSimulator(CircuitRunner):
     def close(self) -> None:
         """Shut down the per-instance executor.
 
-        Safe to call multiple times.  The pool's idle threads also exit once
-        the instance is garbage-collected; callers that want deterministic
-        cleanup (e.g. inside long-running services) can invoke this explicitly.
+        Safe to call multiple times. The pool's idle threads also exit once
+        the instance is garbage-collected; call this for deterministic
+        cleanup in long-running services.
 
-        ``shutdown(wait=True)`` runs **outside** ``_executor_lock`` — a
-        concurrent ``submit_circuits`` on another thread can grab the lock
-        and lazily re-create a fresh pool while the old one drains, instead
-        of serialising behind a slow shutdown.  Subsequent submits therefore
-        observe ``close()`` as "release current pool; new pool created on
-        demand".
+        Waits for running work to drain. A later ``submit_circuits`` creates a
+        fresh pool on demand, including one issued from another thread while
+        the old pool drains.
         """
         with self._executor_lock:
             executor = self._executor
@@ -823,7 +819,7 @@ class MaestroSimulator(CircuitRunner):
                 ``|``-group in ``ham_ops``; the slices cover every circuit
                 exactly once.
             shot_groups: Per-circuit shot allocation as ``[start, end, shots]``
-                triples covering the iteration order of ``circuits``. Sampling
+                triples covering the iteration order of ``payloads``. Sampling
                 mode only; passing it with ``ham_ops`` raises ``ValueError``.
             cancellation_event: When set, aborts further dispatch and raises
                 :class:`~divi.exceptions.ExecutionCancelledError`. Workers

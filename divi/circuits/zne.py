@@ -463,6 +463,11 @@ class ZNE(QEMProtocol):
             ``extrapolate(scale_factors, results) -> float`` method.
             No subclassing required — just implement the method.
             Defaults to :class:`RichardsonExtrapolator`.
+
+    Raises:
+        ValueError: If ``scale_factors`` is not a sequence of at least two
+            unique, finite real numbers all ≥ 1, or ``extrapolator`` lacks an
+            ``extrapolate`` method.
     """
 
     def __init__(
@@ -510,6 +515,7 @@ class ZNE(QEMProtocol):
 
     @property
     def name(self) -> str:
+        """Protocol name, ``"zne"``."""
         return "zne"
 
     def applies_to(self, result_format: ResultFormat) -> bool:
@@ -518,14 +524,17 @@ class ZNE(QEMProtocol):
 
     @property
     def scale_factors(self) -> Sequence[float]:
+        """The requested noise scale factors."""
         return self._scale_factors
 
     @property
     def extrapolator(self) -> ZNEExtrapolator:
+        """The extrapolator that maps per-scale values to the zero-noise limit."""
         return self._extrapolator
 
     @property
     def folding_fn(self) -> FoldingFn:
+        """The callable that folds a circuit to a noise scale."""
         return self._folding_fn
 
     def _folding_fn_for(self, rng: np.random.Generator | None) -> FoldingFn:

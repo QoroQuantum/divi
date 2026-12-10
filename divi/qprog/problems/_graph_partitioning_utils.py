@@ -675,10 +675,15 @@ def draw_partitions(
         graph: The full graph. RustworkX nodes are drawn and labelled by node
             index.
         reverse_index_maps: Mapping ``{prog_id: {local_idx: global_node}}``,
-            as built by ``GraphProblemBase.decompose()``.
+            as in
+            :attr:`~divi.qprog.problems.GraphProblemBase.reverse_index_maps`
+            after ``decompose()``.
         pos: Node positions.  If *None*, uses spring layout.
         figsize: Figure size ``(width, height)``.
         node_size: Size of nodes.
+
+    Raises:
+        RuntimeError: If ``reverse_index_maps`` is empty.
     """
     if not reverse_index_maps:
         raise RuntimeError("There are no partitions to draw. Did you call decompose()?")

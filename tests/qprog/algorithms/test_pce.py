@@ -450,10 +450,9 @@ def test_pce_cvar_expval_backend_raises(
         ValueError,
         match=exact_match(
             "PCE with CVaRObjective requires shot histograms and "
-            "cannot use expectation-value backends. Use a sampling backend: "
-            "MaestroSimulator(force_sampling=True), "
-            "QiskitSimulator(force_sampling=True), or QoroService with "
-            "JobConfig(force_sampling=True)."
+            "cannot use expectation-value backends. Use a backend that "
+            "samples shots, such as MaestroSimulator(force_sampling=True) or "
+            "QoroService with JobConfig(force_sampling=True)."
         ),
     ):
         pce.run()

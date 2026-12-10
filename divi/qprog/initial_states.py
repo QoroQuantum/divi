@@ -92,6 +92,12 @@ class InitialState(ABC):
             terms: Pauli strings without phase, qubit ``i`` being column ``i``
                 (e.g. ``SparsePauliOp.paulis``).
             n_qubits: Width of the register the state is prepared on.
+
+        Returns:
+            One expectation value per string in ``terms``.
+
+        Raises:
+            RuntimeError: If Maestro returns no expectation values.
         """
         if len(terms) == 0:
             return np.zeros(0)
@@ -178,9 +184,14 @@ class CustomPerQubitState(_ProductState):
     """Per-qubit state from a string of ``'0'``, ``'1'``, ``'+'``, ``'-'``.
 
     Args:
-        state_string: One character per qubit.
+        state_string: One character per qubit; the leftmost character is
+            qubit 0, the opposite of Qiskit's bitstring labels.
             ``'0'`` → nothing, ``'1'`` → PauliX,
             ``'+'`` → Hadamard, ``'-'`` → PauliX then Hadamard.
+
+    Raises:
+        ValueError: If ``state_string`` is empty or holds another character,
+            or, when the state is built, its length differs from the wire count.
     """
 
     _VALID_CHARS = frozenset("01+-")
@@ -218,6 +229,10 @@ class WState(InitialState):
     Args:
         block_size: Number of qubits per block (≥ 1).
         n_blocks: Number of blocks (≥ 1).
+
+    Raises:
+        ValueError: If ``block_size`` or ``n_blocks`` is less than 1, or at
+            build time if the wire count is not ``block_size * n_blocks``.
     """
 
     def __init__(self, block_size: int, n_blocks: int):
@@ -277,8 +292,9 @@ class DickeState(InitialState):
             QAOA uses for wires driven by an X mixer. Defaults to all wires.
 
     Raises:
-        ValueError: If ``hamming_weight`` is negative, or at build time if it
-            exceeds ``n_qubits`` or ``n_qubits`` exceeds the wire count.
+        ValueError: If ``hamming_weight`` is negative or ``n_qubits`` is less
+            than 1, or at build time if ``hamming_weight`` exceeds ``n_qubits``
+            or ``n_qubits`` exceeds the wire count.
     """
 
     def __init__(self, hamming_weight: int, n_qubits: int | None = None):

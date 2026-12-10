@@ -5,6 +5,8 @@
 """QUBO/HUBO characterisation public API."""
 
 from divi.backends.characterization._characterization import (
+    CharacterizationAnsatz,
+    CharacterizationConstraint,
     CharacterizationOptions,
     CharacterizationResult,
     characterize_and_validate,
@@ -12,6 +14,8 @@ from divi.backends.characterization._characterization import (
 )
 
 __all__ = [
+    "CharacterizationAnsatz",
+    "CharacterizationConstraint",
     "CharacterizationOptions",
     "CharacterizationResult",
     "characterize_and_validate",

@@ -216,8 +216,8 @@ class IterativeQAOA(QAOA):
     interpolation strategy.
 
     After :meth:`run` completes, the instance represents the depth that
-    achieved the best loss. All standard QAOA properties (``solution``,
-    ``best_params``, ``best_loss``, ``get_top_solutions``) work as usual.
+    achieved the best loss. All standard QAOA members (``best_params``,
+    ``best_loss``, ``get_top_solutions``) work as usual.
 
     Checkpoints are written per depth, so the ``subdirectory`` passed to
     ``load_state()`` names the depth as well, e.g.

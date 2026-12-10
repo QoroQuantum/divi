@@ -1371,7 +1371,7 @@ class TestSymbolicExpand:
             circuit_to_dag(_mixed_rx_qc(theta, symbolic_first)), _Z0
         )
         (entry,) = symbolic_ctx["per_obs"]
-        QuEPP.evaluate_symbolic_weights(entry, symbolic_ctx["weight_symbols"], [0.5])
+        QuEPP._evaluate_symbolic_weights(entry, symbolic_ctx["weight_symbols"], [0.5])
         _, bound_ctx = quepp.expand(
             circuit_to_dag(_mixed_rx_qc(0.5, symbolic_first)), _Z0
         )
@@ -1389,7 +1389,7 @@ class TestEvaluateSymbolicWeights:
         entry = _reduce_entry(
             np.array([1.0, 1.0]), np.array([cos_w, sin_w], dtype=object)
         )
-        QuEPP.evaluate_symbolic_weights(entry, [theta], np.array([0.0]))
+        QuEPP._evaluate_symbolic_weights(entry, [theta], np.array([0.0]))
         assert entry.weights[0] == pytest.approx(1.0)
         assert entry.weights[1] == pytest.approx(0.0)
 
@@ -1398,7 +1398,7 @@ class TestEvaluateSymbolicWeights:
         entry = _reduce_entry(
             np.array([1.0, 1.0]), np.array([0.5, theta.cos()], dtype=object)
         )
-        QuEPP.evaluate_symbolic_weights(entry, [theta], np.array([0.0]))
+        QuEPP._evaluate_symbolic_weights(entry, [theta], np.array([0.0]))
         np.testing.assert_allclose(entry.weights, [0.5, 1.0])
 
     def test_rejects_full_context(self):
@@ -1408,7 +1408,7 @@ class TestEvaluateSymbolicWeights:
             "symbolic": True,
         }
         with pytest.raises(TypeError, match="per_obs entry"):
-            QuEPP.evaluate_symbolic_weights(ctx, [theta], np.array([0.0]))
+            QuEPP._evaluate_symbolic_weights(ctx, [theta], np.array([0.0]))
 
 
 def _rx_qc(angle: float) -> QuantumCircuit:

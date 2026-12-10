@@ -20,9 +20,9 @@ the `Conventional Commits <https://www.conventionalcommits.org/>`_ specification
 Optional Dependencies
 ---------------------
 
-Packages from the optional extras (``chem``, ``pennylane``, ``aer``,
-``qubo-decompose``) are never imported at module level. Go through
-``divi._optional`` instead:
+Packages from any optional extra declared in ``pyproject.toml`` under
+``[project.optional-dependencies]`` are never imported at module level. Go
+through ``divi._optional`` instead:
 
 - **Using the package:** call ``import_optional`` where the package is needed
   and work with the module it returns. If the extra is missing, it raises an

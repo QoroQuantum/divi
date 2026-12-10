@@ -71,16 +71,6 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     the cost layer, ``β`` the mixer). Shape is ``(n_param_sets, 2 * n_layers)``;
     a single set may be passed as a 1-D array of length ``2 * n_layers``. Only
     the shape is validated, so match this layout exactly.
-
-    Args:
-        problem: A :class:`~divi.qprog.problems.QAOAProblem` instance providing the QAOA ingredients.
-        initial_state: Override the problem's recommended initial state.
-        trotterization_strategy: The trotterization strategy. Defaults to ExactTrotterization.
-        max_iterations: Maximum number of optimisation iterations. Defaults to 10.
-        n_layers: Number of QAOA layers. Defaults to 1.
-        **kwargs: Additional keyword arguments passed to
-            :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`, including ``optimizer``
-            and ``backend``.
     """
 
     def __init__(
@@ -206,6 +196,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
     @property
     def n_params_per_layer(self) -> int:
+        """Two parameters per QAOA layer, one cost angle and one mixer angle."""
         return 2
 
     def _build_parameter_space(self) -> ParameterSpace:

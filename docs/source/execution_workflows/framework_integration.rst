@@ -139,7 +139,31 @@ PennyLane templates — including nonlinear feature maps such as
 ``qp.IQPEmbedding`` — are supported. If the circuit is decorated with
 ``@qp.batch_input(argnum=...)``, the data argument is detected automatically
 and ``data_arg`` can be omitted. For a Qiskit circuit, mark data parameters by
-index with ``data_param_indices`` instead of ``arg_shapes``/``data_arg``.
+index with ``data_param_indices`` instead of ``arg_shapes``/``data_arg``. The
+indices refer to ``list(qc.parameters)``, which Qiskit sorts by parameter name,
+so look each index up rather than counting:
+
+.. code-block:: python
+
+   from qiskit.circuit import Parameter, QuantumCircuit
+
+   x, w0, w1 = Parameter("x"), Parameter("w0"), Parameter("w1")
+   qc = QuantumCircuit(2, 2)
+   qc.ry(x, 0)
+   qc.ry(w0, 1)
+   qc.cx(0, 1)
+   qc.rz(w1, 0)
+   qc.measure([0, 1], [0, 1])
+
+   program = CustomVQA(
+       qscript=qc,
+       data_param_indices=[list(qc.parameters).index(x)],
+       feature_batch=feature_batch[:, :1],
+       optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
+       backend=MaestroSimulator(),
+       max_iterations=2,
+   )
+   program.run(perform_final_computation=False)
 
 .. note::
    **Structural arguments** — qubit or layer counts used only for control flow

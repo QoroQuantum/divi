@@ -462,7 +462,7 @@ class TestConstructionValidation:
             assert "SPSAOptimizer" in str(exc.value)
 
     def test_invalid_loss_fn_rejected(self, make_qnn):
-        with pytest.raises(ValueError, match="loss_fn must be"):
+        with pytest.raises(ValueError, match="loss must be"):
             make_qnn(
                 labels=[0.0, 1.0, 0.0, 1.0],
                 loss_fn="huber",  # type: ignore[arg-type]

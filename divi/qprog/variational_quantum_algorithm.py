@@ -102,21 +102,15 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     5. Iterating until convergence
 
     Attributes:
-        _losses_history: History of loss values during optimisation.
-        _param_history: Raw per-callback parameter batches;
-            use :meth:`param_history` to read copies with optional filtering.
-        _final_params: Final optimised parameters.
-        _best_params: Parameters that achieved the best loss.
-        _best_loss (float): Best loss achieved during optimisation.
-        _circuits: Generated quantum circuits.
-        _total_circuit_count (int): Total number of circuits executed.
-        _total_run_time (float): Total execution time in seconds.
-        _seed: Random seed for parameter initialisation.
-        _rng: Random number generator.
+        optimizer: The classical optimizer.
+        optimize_result: Raw optimizer result, ``None`` before :meth:`run`.
+        current_iteration: Optimisation iterations completed so far.
+        max_iterations: Total iteration budget.
+        n_layers: Number of ansatz layers.
 
-        _grouping_strategy: Strategy for grouping quantum operations.
-        _qem_protocol: Quantum error mitigation protocol.
-        _cost_circuit: Lazily-built cost MetaCircuit for this program (or ``None``).
+    Read the outcome through the :attr:`losses_history`, :meth:`param_history`,
+    :attr:`best_params`, :attr:`best_loss`, :attr:`final_params` and
+    :attr:`stop_reason` properties.
     """
 
     # Subclass-populated declarations.
@@ -180,8 +174,8 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         - `n_params_per_layer` is the number of parameters per layer.
 
         For exotic variational algorithms where these variables may not be applicable,
-        the `_initialize_param_sets` method should be overridden to generate the
-        starting parameters for a fresh optimisation run.
+        a subclass must override how the starting parameters of a fresh
+        optimisation run are generated.
 
         Args:
             backend (CircuitRunner): Quantum circuit execution backend.
@@ -222,7 +216,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 Example::
 
                     vqe = MyVQA(
-                        backend=QiskitSimulator(shots=1000),
+                        backend=MaestroSimulator(shots=1000),
                         shot_distribution="weighted",
                     )
                     vqe.run()
@@ -237,9 +231,18 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 produce longer QASM strings (more data sent to cloud
                 backends); lower values trade resolution for compactness.
                 Defaults to :data:`~divi.circuits.DEFAULT_PRECISION`.
+            measure_all_qubits (bool): When ``False``, measure only the qubits
+                each measurement group acts on non-trivially, which leaves the
+                result unchanged. ``True`` measures every qubit. Affects only
+                expectation-value estimation on sampling backends. Defaults to
+                ``False``.
+            qem_protocol: Error-mitigation protocol applied
+                to this program's pipelines; see
+                :class:`~divi.circuits.qem.QEMProtocol`. ``None`` applies no
+                mitigation. Defaults to ``None``.
 
         Note:
-            Solution-extracting subclasses (VQE/QAOA/PCE) also accept
+            Subclasses whose measured bitstrings encode a solution also accept
             ``decode_solution_fn`` via
             :class:`~divi.qprog.mixins.SolutionSamplingMixin`.
         """
@@ -643,7 +646,20 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self.optimizer.reset()
 
     def save_state(self, checkpoint_config: CheckpointConfig) -> Path:
-        """Save the program state to a checkpoint directory."""
+        """Save the program state to a checkpoint directory.
+
+        Args:
+            checkpoint_config: Configuration whose ``checkpoint_dir`` receives
+                the iteration's checkpoint subdirectory.
+
+        Returns:
+            Path of the written checkpoint subdirectory.
+
+        Raises:
+            RuntimeError: If optimisation has not been run.
+            ValueError: If ``checkpoint_config.checkpoint_dir`` is ``None``, or
+                the optimizer cannot checkpoint.
+        """
         if self.current_iteration == 0 and len(self._losses_history) == 0:
             raise RuntimeError("Cannot save checkpoint: optimisation has not been run.")
 
@@ -1227,10 +1243,22 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 with, or was loaded from; without either, nothing is
                 checkpointed. Pass ``CheckpointConfig()`` to stop
                 checkpointing.
-            **kwargs: Additional keyword arguments for subclasses.
+            **kwargs: ``max_iterations`` (int) replaces the program's total
+                iteration budget for this and later runs; a resumed run spends
+                only the iterations left. Subclasses may accept further
+                keywords; any other keyword raises :class:`TypeError`.
 
         Returns:
             VariationalQuantumAlgorithm: Returns ``self`` for method chaining.
+
+        Raises:
+            TypeError: If ``run`` receives an unexpected keyword argument.
+            ValueError: If ``initial_params`` has the wrong shape or is given
+                while the optimizer holds resume state; if ``checkpoint_config``
+                names a directory that already holds checkpoints past the
+                program's current iteration, or the optimizer cannot
+                checkpoint.
+            ExecutionCancelledError: If the run is cancelled.
 
         Note:
             A program whose training has finished (no iterations left, or a

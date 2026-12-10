@@ -33,12 +33,9 @@ pip install qoro-divi
 ```
 
 That covers local and cloud execution, VQE, QAOA, and program ensembles.
-Heavier features live behind optional extras — `pennylane` (PennyLane circuits,
-operators, and molecules), `aer` (Qiskit Aer backends), `qubo-decompose`
-(partitioned QUBO solving), `chem` (PySCF/OpenFermion chemistry), `qrmi`
-(QRMI-managed resources, Linux only), `ai`, and `jupyter` — or `pip install "qoro-divi[all]"` for all of them but `ai`. See the
-**[installation guide](https://divi.readthedocs.io/en/latest/installation.html)**
-for what each unlocks and what keeps working without it.
+Chemistry, PennyLane, Qiskit Aer, partitioned QUBO solving, and other features
+live behind optional extras; see the
+**[installation guide](https://divi.readthedocs.io/en/latest/installation.html)**.
 
 ### Nightly Builds
 
@@ -113,7 +110,7 @@ from divi.backends import QoroService
 backend = QoroService()  # reads QORO_API_KEY from .env or environment
 ```
 
-**Get started for free** → Sign up at [dash.qoroquantum.net](https://dash.qoroquantum.net/) and receive **$100 worth of credits** to run your first quantum programs on our cloud.
+**Get started for free** → Sign up at [dash.qoroquantum.net](https://dash.qoroquantum.net/) and receive **1,000 free credits** to run your first quantum programs on our cloud.
 
 ## 🤖 divi-ai: AI Coding Assistant
 
@@ -125,17 +122,6 @@ divi-ai
 ```
 
 Answers questions about Divi APIs, generates code examples, and explains concepts — powered by a local LLM that runs entirely on your machine. See the [full documentation](https://divi.readthedocs.io/en/latest/tools/divi_ai.html) for model options and usage.
-
-## 🧩 Key Features
-
-| Feature | Description |
-|---|---|
-| **VQE & QAOA** | Built-in variational algorithms with pluggable ansätze and optimizers |
-| **Circuit Pipelines** | Expand → execute → reduce pattern for complex circuit workflows |
-| **Program Ensembles** | Parallel execution of multiple quantum programs with automatic scheduling, over one round or many adaptive ones |
-| **Flexible Backends** | `MaestroSimulator` for local simulation, `QiskitSimulator` for Qiskit-native noise models (extra: `aer`), `QoroService` for cloud execution |
-| **Execution Config** | Control bond dimension, simulator type, and simulation method per job |
-| **Live Reporting** | Real-time dashboards and convergence tracking via callbacks |
 
 ## Contributing
 

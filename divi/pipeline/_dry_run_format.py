@@ -163,9 +163,7 @@ def _populate_pipeline_node(
     group's envelope from :func:`_aggregate_group_stats`.
     """
     for idx, stage in enumerate(report.stages):
-        axis_str = (
-            f" [dim]\\[{_render_safe_text(stage.axis)}][/dim]" if stage.axis else ""
-        )
+        axis_str = f" [dim]\\[{_render_safe_text(stage.axis)}][/dim]"
         line_token, total_token, total_op = _format_factor(stage.factor)
 
         # Spec stage is the source, not a multiplier — bare number on its line.

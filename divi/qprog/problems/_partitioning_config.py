@@ -46,6 +46,10 @@ class GraphPartitioningConfig:
         At least one of `max_n_nodes_per_cluster` or `minimum_n_clusters` must be
         specified. Both constraints cannot be None.
 
+    Raises:
+        ValueError: If both size limits are None, a limit is below 1, or
+            ``partitioning_algorithm`` is not one of the options above.
+
     Examples:
         >>> # Partition into clusters of at most 10 nodes
         >>> config = GraphPartitioningConfig(max_n_nodes_per_cluster=10)
@@ -69,6 +73,7 @@ class GraphPartitioningConfig:
 
     @property
     def max_cluster_size(self) -> int | None:
+        """Alias of ``max_n_nodes_per_cluster``."""
         return self.max_n_nodes_per_cluster
 
     def __post_init__(self):
@@ -101,6 +106,10 @@ class QUBOPartitioningConfig:
 
     At least one of ``max_n_variables_per_cluster`` or ``minimum_n_clusters`` is
     required.
+
+    Raises:
+        ValueError: If both size limits are None, a limit is below 1, or
+            ``method`` is neither option.
     """
 
     max_n_variables_per_cluster: int | None = None
@@ -110,6 +119,7 @@ class QUBOPartitioningConfig:
 
     @property
     def max_cluster_size(self) -> int | None:
+        """Alias of ``max_n_variables_per_cluster``."""
         return self.max_n_variables_per_cluster
 
     def __post_init__(self):

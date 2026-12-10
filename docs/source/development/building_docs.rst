@@ -3,42 +3,36 @@ Building Documentation
 
 This guide explains how to build and maintain the Divi documentation.
 
-Prerequisites
--------------
-
-Make sure you have the documentation dependencies installed:
-
-.. code-block:: bash
-
-   uv sync --group docs
+Install the documentation dependencies with ``uv sync --group docs``. All
+builds go through the Makefile in ``docs/``, run from that directory.
 
 Building the Documentation
 --------------------------
 
 **Standard Build**
 
-To build the HTML documentation:
+Run ``make clean`` before ``make build``: an incremental build skips unchanged
+pages and can hide warnings. ``make build`` treats warnings as errors
+(``-W``).
 
 .. code-block:: bash
 
    cd docs
+   make clean
    make build
 
 The built documentation will be available in ``docs/build/html/``.
 
 **Live Development Server**
 
-To start the live reload server:
-
 .. code-block:: bash
 
    cd docs
    make dev
 
-This will:
-- Automatically rebuild when files change
-- Serve documentation at ``http://localhost:8000``
-- Provide live reloading
+``make dev`` runs ``sphinx-autobuild``: it rebuilds when files change, reloads
+the browser, and opens it. It binds to all interfaces (``--host 0.0.0.0``) on
+port 8000; override the port with ``make dev PORT=8080``.
 
 **Serving Built Documentation**
 
@@ -160,11 +154,8 @@ Sybil; it is not shown in the built HTML.
 Finding ``skip`` directives
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-List ``skip`` directives with:
-
-.. code-block:: shell
-
-   rg '\.\. skip:' docs/source
+List ``skip`` directives by searching ``docs/source`` for the text ``.. skip:``,
+for example with ``grep -rn '\.\. skip:' docs/source``.
 
 Invisible snippets
 ^^^^^^^^^^^^^^^^^^

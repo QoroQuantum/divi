@@ -20,13 +20,14 @@ On each checkpoint, Divi writes **program** state (parameters, losses, iteration
 - **Resume ensemble rounds** — restore workflow state, accounting, and eligible
   child optimizers without repeating completed rounds
 
-Checkpointing is available to variational programs such as
-:class:`~divi.qprog.algorithms.VQE` and :class:`~divi.qprog.algorithms.QAOA`,
-but the optimizer must also be able to restore its state: it must be a
-:class:`~divi.qprog.optimizers.CheckpointableOptimizer`.
+Checkpointing is available to any
+:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
+whose optimizer can restore its state, that is, a
+:class:`~divi.qprog.optimizers.CheckpointableOptimizer` subclass.
 Passing a checkpoint directory with any other optimizer raises
-:exc:`ValueError` before the run starts. Each optimizer's class documentation
-states whether it checkpoints and what it restores.
+:exc:`ValueError` before the run starts. Check an optimizer with
+``isinstance(optimizer, CheckpointableOptimizer)``; its class
+documentation states what it restores.
 
 Basic Usage
 -----------
@@ -149,7 +150,9 @@ To resume from a checkpoint, use the ``load_state()`` class method:
    vqe_resumed.max_iterations = 20  # Set new target
    vqe_resumed.run()
 
-**Important**: When loading from a checkpoint, you must provide all the original constructor arguments (problem definition, ansatz, etc.) because checkpoints only store **runtime state**, not the problem configuration.
+**Important**: When loading from a checkpoint, you must provide all the original constructor arguments (problem definition, ansatz, etc.) because checkpoints only store **runtime state**, not the problem configuration. ``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint and must not be passed.
+
+The loaded program keeps checkpointing into ``checkpoint_dir`` when ``run()`` or ``sample_solution()`` is called without a ``checkpoint_config``, so a resumed run extends the original directory.
 
 Loading Specific Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -170,35 +173,20 @@ By default, ``load_state()`` loads the latest checkpoint whose files are both pr
        n_layers=2,
    )
 
+``run()`` then refuses to continue while later checkpoints of the original run
+remain in ``checkpoint_dir``, and the completion file is not applied.
+
 .. _resuming-ensembles:
 
 Ensemble Workflows
 ------------------
 
 Ensembles use the same :class:`~divi.qprog.checkpointing.CheckpointConfig`, but
-restore onto a newly constructed ensemble instance because its constructor
-defines the workflow and problem configuration:
-
-.. skip: next
-
-.. code-block:: python
-
-   checkpoint_dir = Path("ensemble_checkpoints")
-   config = CheckpointConfig(checkpoint_dir=checkpoint_dir)
-
-   ensemble.run(max_rounds=6, checkpoint_config=config)
-
-   resumed = make_the_same_ensemble(backend)
-   resumed.restore_state(checkpoint_dir)
-   resumed.run(max_rounds=6)
-
-Completed rounds resume from their output state. Interrupted rounds resume from
-their saved input state and reconstruct the entire program manifest before any
-child state is applied. Children with a ``program_completion.json`` are reused
-without rerunning; otherwise eligible variational children continue from their
-optimizer checkpoints, and unsupported or damaged children restart within that
-round. See :ref:`ensemble-checkpointing` for the eligibility rules, custom
-workflow-state hooks, and safety constraints.
+restore onto a newly constructed ensemble with ``restore_state()`` because its
+constructor defines the workflow and problem configuration. See
+:ref:`ensemble-checkpointing` for the save and restore example, child
+eligibility, custom workflow-state hooks, and safety constraints, and
+:ref:`ensemble-checkpoint-layout` for the on-disk layout.
 
 Complete Example: :class:`~divi.qprog.algorithms.QAOA` with Checkpointing
 --------------------------------------------------------------------------
@@ -348,29 +336,12 @@ An ensemble checkpoint is organised by workflow round:
        ├── round_start.json
        └── ...
 
-``round_start.json`` records the ordered program IDs and types expected when the
-interrupted round is reconstructed. The reconstructed structure must match
-before child state is restored. ``create_programs(state)`` must therefore be
-deterministic for a fixed ensemble configuration and restored state; workflows
-with nondeterministic generation must persist and reuse those choices as part of
-their workflow state.
-
-Checkpointed :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble` runs
-with :class:`~divi.qprog.problems.BinaryOptimizationProblem` require a
-reproducible decomposer. Divi's seeded
-:class:`~divi.qprog.problems.CommunityDecomposer` is supported, as are
-partitioned portfolio problems; arbitrary
-``hybrid`` decomposers are rejected because they cannot guarantee that a
-reconstructed program slot represents the same subproblem.
-
-Each child directory has the standalone layout. ``program_completion.json`` is
-preferred over iterative checkpoints, so a completed child is not rerun.
-If that file is missing or invalid, Divi falls back to the latest complete
-iterative checkpoint and then to a fresh child. ``round_completion.json`` is
-written only after the round's state reduction succeeds, so its presence marks
-a completed round. Workflows with state may place explicitly referenced
-artifacts such as LASSQD's ``input_state.npz`` and ``output_state.npz``
-alongside these markers.
+``round_start.json`` records the ordered program IDs and types the interrupted
+round must reproduce (see :ref:`ensemble-checkpointing`). Each child directory
+has the standalone layout. ``round_completion.json`` is written only after the
+round's state reduction succeeds, so its presence marks a completed round.
+Workflows with state may place explicitly referenced artifacts, such as
+LASSQD's ``input_state.npz`` and ``output_state.npz``, alongside these markers.
 
 The ``program_state.json`` file contains:
 

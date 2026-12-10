@@ -77,9 +77,11 @@ class BatchConfig:
     - ``max_batch_size`` caps the number of circuits in a single merged
       backend call.
 
-    The default (both unset) sizes the pool to fit every program (up to
-    256) and waits for all to submit — one merged call.  For larger
-    ensembles or to bound the merged-call payload, set the relevant knob.
+    The default (both unset) waits for every program to submit, so each
+    flush is one merged backend call.  The pool holds at most 256
+    programs: with more than that, :meth:`ProgramEnsemble.run` raises
+    :class:`RuntimeError` unless ``max_batch_size``,
+    ``max_concurrent_programs`` or ``BatchMode.OFF`` is given.
 
     *Cloud submission* (e.g. :class:`~divi.backends.QoroService`) typically
     benefits from one large merged job to amortise HTTP round trips.
@@ -89,8 +91,8 @@ class BatchConfig:
             batch_config=BatchConfig(max_concurrent_programs=-1),
         )
 
-    *Local simulators* benefit from smaller merges that overlap circuit
-    construction with execution.  The default settings already do this.
+    *Local simulators* can overlap circuit construction with execution by
+    setting ``max_batch_size`` so that smaller merges flush early.
 
     Attributes:
         mode: Whether to merge circuit submissions across programs.
@@ -120,32 +122,18 @@ class BatchConfig:
             ``min(max_batch_size, len(programs))`` so the barrier and
             batch size align (one full wave per flush, no surplus
             threads).  ``None`` (the default) auto-sizes the pool:
-            ``max(len(programs), cpu_count + 4)`` in barrier mode
-            (capped at 256), or ``min(max_batch_size, len(programs))``
-            when ``max_batch_size`` is set.  Explicit values above 1024
+            ``max(len(programs), cpu_count + 4)`` in barrier mode (more
+            than 256 programs raises :class:`RuntimeError`), or
+            ``min(max_batch_size, len(programs))`` when ``max_batch_size``
+            is set.  Explicit values above 1024
             emit a :class:`UserWarning`; the ``-1`` form is silent
             because it's an intentional opt-in.  Only meaningful when
             ``mode`` is :attr:`~divi.qprog.ensembles.BatchMode.MERGED`.
-        _sort_programs: Whether to sort programs by key before merging their
-            circuits into a single backend call.  Defaults to ``False``.
-
-            When ``False`` (default), circuits are merged in submission-arrival
-            order — the order in which program threads reach the flush barrier.
-            This preserves backward-compatible behaviour.
-
-            Set to ``True`` to merge circuits in a consistent, key-sorted order
-            regardless of thread scheduling.  This ensures that
-            position-dependent seeds (e.g. ``seed + circuit_index`` in
-            :class:`~divi.backends.QiskitSimulator` deterministic mode)
-            map to the same circuit on every run, making seeded experiments
-            fully reproducible.  Only meaningful when ``mode`` is
-            :attr:`~divi.qprog.ensembles.BatchMode.MERGED`.
     """
 
     mode: BatchMode = BatchMode.MERGED
     max_batch_size: int | None = None
     max_concurrent_programs: int | None = None
-    _sort_programs: bool = False
 
     def __post_init__(self):
         if self.max_batch_size is not None and self.max_batch_size < 1:
@@ -168,8 +156,6 @@ class BatchConfig:
             raise ValueError(
                 "max_concurrent_programs has no effect when mode is BatchMode.OFF."
             )
-        if self.mode is BatchMode.OFF and self._sort_programs:
-            raise ValueError("_sort_programs has no effect when mode is BatchMode.OFF.")
 
 
 class _PendingEntry(NamedTuple):
@@ -444,13 +430,7 @@ class _BatchCoordinator:
 
         Must be called with ``self._lock`` held.
         """
-
-        pending_items = (
-            sorted(self._pending.items())
-            if self._batch_config._sort_programs
-            else list(self._pending.items())
-        )
-        batch = dict(pending_items)
+        batch = dict(self._pending)
         self._pending.clear()
 
         color = self._next_color()

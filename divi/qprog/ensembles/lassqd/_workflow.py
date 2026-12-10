@@ -228,11 +228,16 @@ from_molecule` from a PySCF ``gto.Mole`` (RHF, or ROHF for a non-zero ``spin``,
             unset. Also if the molecule's ``spin`` is negative, if
             ``energy_tol`` is not positive and finite, or if ``solvent`` was
             built on a different molecule or its dielectric constant is not a
-            finite number of at least 1. The configuration objects validate
+            finite number of at least 1; if ``seed`` is neither an integer nor
+            ``None``; or if ``orbital_update`` is
+            :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate`
+            while ``sqd.states`` is unset or its ``weights`` do not name the
+            requested states. The configuration objects validate
             their own fields on construction.
         TypeError: If ``backend`` is missing or not a
             :class:`~divi.backends.CircuitRunner`; ``sampling_backend`` is
-            neither one nor ``None``; ``problem`` was not built from a PySCF
+            neither one nor ``None``; ``fragmentation`` or ``sqd`` is not its
+            configuration type; ``problem`` was not built from a PySCF
             ``Mole`` or mean-field; ``preparation`` or ``orbital_update`` is
             not one of its strategies; ``solvent`` is not a PySCF ddCOSMO,
             ddPCM, PCM or SMD model; or a preparation other than

@@ -31,9 +31,13 @@ class BinaryPolynomialProblem:
     """Canonical internal representation for binary polynomial optimisation problems."""
 
     polynomial: dimod.BinaryPolynomial
+    """The polynomial over binary variables."""
     variable_order: tuple[Hashable, ...]
+    """Variables in qubit order."""
     variable_to_idx: dict[Hashable, int]
+    """Position of each variable in :attr:`variable_order`."""
     constant: float
+    """Constant offset of the polynomial."""
 
     @cached_property
     def terms(self) -> dict[HUBOTerm, float]:
@@ -46,4 +50,5 @@ class BinaryPolynomialProblem:
 
     @property
     def n_vars(self) -> int:
+        """Number of variables."""
         return len(self.variable_order)

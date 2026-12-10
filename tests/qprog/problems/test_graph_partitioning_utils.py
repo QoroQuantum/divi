@@ -1671,9 +1671,20 @@ def test_spectral_decomposition_is_reproducible():
     for _ in range(2):
         problem = MaxCutProblem(nx.cycle_graph(12), config=config)
         problem.decompose()
-        maps.append(problem._reverse_index_maps)
+        maps.append(problem.reverse_index_maps)
 
     assert maps[0] == maps[1]
+
+
+def test_reverse_index_maps_is_empty_until_decomposed():
+    problem = MaxCutProblem(
+        nx.cycle_graph(12), config=GraphPartitioningConfig(max_n_nodes_per_cluster=6)
+    )
+
+    assert problem.reverse_index_maps == {}
+    sub_problems = problem.decompose()
+
+    assert problem.reverse_index_maps.keys() == sub_problems.keys()
 
 
 _THREE_PARTITIONS = {

@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
 
+from divi.backends import CircuitRunner
 from divi.hamiltonians._molecular import (
     is_pennylane_molecule,
     is_pyscf_mean_field,
@@ -509,39 +510,40 @@ class VQEHyperparameterSweep(ProgramEnsemble):
         ) = None,
         optimizer: Optimizer | None = None,
         max_iterations: int = 10,
+        *,
+        backend: CircuitRunner,
         **kwargs,
     ):
-        """
-        Initialise a VQE hyperparameter sweep.
+        """Initialise a VQE hyperparameter sweep.
 
-        Parameters
-        ----------
-        ansatze: Sequence[Ansatz]
-            A sequence of ansatz circuits to test.
-        problems: Sequence[HamiltonianProblem] | Mapping[Any, HamiltonianProblem], optional
-            The problems to use for the VQE runs. A mapping keys each program
-            by its own key instead of by position. If ``None`` (the default),
-            the problems come from ``molecule_transformer``'s variants.
-        molecule_transformer: MoleculeTransformer | None, optional
-            A `MoleculeTransformer` object defining the configuration for
-            generating the molecule variants, each solved as an
-            :class:`~divi.qprog.problems.MolecularProblem`. If
-            ``None`` (the default), the provided ``problems`` are used
-            directly and no molecular transformation is performed.
-        optimizer: Optimizer
-            The optimisation algorithm for the VQE runs.
-        max_iterations: int
-            The maximum number of optimizer iterations for each VQE run.
-        **kwargs
-            Forwarded to the parent class. ``reporting_level`` accepts a
-            :class:`~divi.qprog.ensembles.ReportingLevel` controlling how much live
-            progress is shown. ``sampling_backend`` optionally selects a
-            separate backend for final solution sampling. ``seed`` seeds
-            each VQE run with its own seed derived from it and the run's
-            position in the sweep.
+        Args:
+            ansatze: Ansatz circuits to test.
+            molecule_transformer: Generates the molecule variants, each solved
+                as an :class:`~divi.qprog.problems.MolecularProblem`. ``None``
+                (the default) uses ``problems`` directly and applies no
+                molecular transformation. Mutually exclusive with ``problems``.
+            problems: Problems to solve. A mapping keys each program by its own
+                key instead of by position. ``None`` (the default) takes the
+                problems from ``molecule_transformer``'s variants.
+            optimizer: Optimizer template; each VQE run gets its own copy.
+                Defaults to :class:`~divi.qprog.optimizers.MonteCarloOptimizer`.
+            max_iterations: Maximum number of optimizer iterations for each VQE
+                run. Defaults to 10.
+            backend: Backend that executes every VQE run.
+            **kwargs: ``reporting_level`` accepts a
+                :class:`~divi.qprog.ensembles.ReportingLevel` controlling how
+                much live progress is shown. ``sampling_backend`` optionally
+                selects a separate backend for final solution sampling.
+                ``seed`` seeds each VQE run with its own seed derived from it
+                and the run's position in the sweep. Any other keyword is
+                forwarded to each :class:`~divi.qprog.algorithms.VQE`.
+
+        Raises:
+            ValueError: If both ``molecule_transformer`` and ``problems`` are
+                given, or neither is.
         """
         super().__init__(
-            backend=kwargs.pop("backend"),
+            backend=backend,
             sampling_backend=kwargs.pop("sampling_backend", None),
             reporting_level=kwargs.pop("reporting_level", ReportingLevel.COMPACT),
         )
@@ -576,14 +578,15 @@ class VQEHyperparameterSweep(ProgramEnsemble):
         )
 
     def create_programs(self, state=None):
-        """
-        Create VQE programs for all combinations of ansätze and molecule variants.
+        """Create one VQE program per (ansatz, sweep item) pair.
 
-        Generates molecule variants using the configured MoleculeTransformer, then
-        creates a VQE program for each (ansatz, molecule_variant) pair.
+        The sweep items are the ``molecule_transformer``'s variants or the
+        given ``problems``.
 
         Note:
-            Program IDs are tuples of (ansatz_name, bond_modifier_value).
+            Program IDs are ``(ansatz_name, key)`` tuples. ``key`` is the
+            bond-modifier value for a molecule sweep, the mapping key for a
+            problem mapping and the position for a problem sequence.
         """
         super().create_programs()
 
@@ -632,8 +635,18 @@ class VQEHyperparameterSweep(ProgramEnsemble):
         return smallest_key, smallest_value
 
     def visualize_results(self, graph_type: Literal["line", "scatter"] = "line"):
-        """
-        Visualise the results of the VQE problem.
+        """Plot the best energy of each ansatz against the bond modifier.
+
+        Args:
+            graph_type: ``"line"`` joins each ansatz's energies; ``"scatter"``
+                plots the programs that have completed as points. Defaults to
+                ``"line"``.
+
+        Raises:
+            ValueError: If ``graph_type`` is neither ``"line"`` nor
+                ``"scatter"``.
+            RuntimeError: If the sweep was built from ``problems`` rather than
+                a ``molecule_transformer``.
         """
         if graph_type not in ["line", "scatter"]:
             raise ValueError(

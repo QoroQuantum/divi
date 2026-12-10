@@ -140,7 +140,7 @@ def resolve_sample_loss(
         # rather than this wrapper, which every custom loss would share.
         _user_loss.__name__ = getattr(loss, "__name__", "custom")
         return _user_loss
-    raise ValueError(f"loss_fn must be 'squared_error' or a callable; got {loss!r}.")
+    raise ValueError(f"loss must be 'squared_error' or a callable; got {loss!r}.")
 
 
 def resolve_loss_reduction(

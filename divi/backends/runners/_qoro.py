@@ -232,12 +232,18 @@ class JobType(Enum):
     CHARACTERIZE = "VALIDATE"
     """Submit a QUBO/HUBO for characterisation (no simulator/QPU needed).
 
-    The wire value remains ``"VALIDATE"`` for server compatibility.
+    Its value is ``"VALIDATE"``.
     """
 
 
 class MaxRetriesReachedError(Exception):
-    """Exception raised when the maximum number of retries is reached."""
+    """Polling a job used up its ``max_retries`` attempts without a terminal status."""
+
+    job_id: str
+    """Identifier of the job being polled."""
+
+    retries: int
+    """Number of polling attempts made."""
 
     def __init__(self, job_id, retries):
         self.job_id = job_id
@@ -753,7 +759,7 @@ class QoroService(AsyncJobBackend):
                 circuit takes all terms. Bound payloads only.
             shot_groups (list[list[int]] | None, optional):
                 Per-circuit shot allocation as ``[start, end, shots]`` triples
-                covering the circuits. Mutually exclusive with ``shots``;
+                covering the circuits. Mutually exclusive with ``ham_ops``;
                 bound payloads only.
             maestro_config (MaestroConfig | None, optional):
                 Maestro settings for this submission on a simulator target,
@@ -1271,6 +1277,8 @@ class QoroService(AsyncJobBackend):
             JobCancelledError: If the scheduler reports ``CANCELLED``.
             InsufficientCreditsError: If the job lacks execution credits.
             JobTimedOutError: If the server-side execution deadline expires.
+            MaxRetriesReachedError: If the service's ``max_retries`` polling
+                attempts pass without a terminal status.
         """
         job_id = self._extract_job_id(execution_result)
 
@@ -1376,8 +1384,8 @@ class QoroService(AsyncJobBackend):
         existing job does not charge credits.
 
         Args:
-            qubo: Legacy comma-key QUBO/HUBO dict or a ``factored_v1``
-                envelope. Required in submit mode.
+            qubo: QUBO/HUBO dict with comma-separated keys, or a
+                ``factored_v1`` envelope. Required in submit mode.
             reference_states: One or more binary reference bitstrings. Required
                 in submit mode by the characterisation engine.
             options: Optional server options: ``ansatz``, ``constraints``,

@@ -1520,7 +1520,7 @@ class TestRunOneRoundInteropWithRun:
         """Every round must receive the caller's BatchConfig, not the default."""
         ensemble = lifecycle_ensemble(n_rounds=2)
         config = BatchConfig(mode=BatchMode.OFF)
-        spy = mocker.spy(ensemble, "run_one_round")
+        spy = mocker.spy(ensemble, "_dispatch_round")
 
         ensemble.run(batch_config=config)
 

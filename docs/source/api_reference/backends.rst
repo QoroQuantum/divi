@@ -58,7 +58,15 @@ characterisation and validation helpers that submit through
    :no-inheritance-diagram:
    :no-inherited-members:
    :include-all-objects:
+   :skip: CharacterizationAnsatz
+   :skip: CharacterizationConstraint
    :skip: CharacterizationOptions
 
 .. autopydantic_model:: divi.backends.characterization.CharacterizationOptions
+   :members:
+
+.. autopydantic_model:: divi.backends.characterization.CharacterizationAnsatz
+   :members:
+
+.. autopydantic_model:: divi.backends.characterization.CharacterizationConstraint
    :members:

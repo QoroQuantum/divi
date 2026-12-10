@@ -1240,8 +1240,8 @@ class RoutingInstance:
         problem_type: ``"CVRP"`` or ``"TSP"``.
         dimension: Total number of nodes (including depot).
         capacity: Vehicle capacity (CVRP only, 0 for TSP).
-        n_vehicles: Number of vehicles (extracted from name ``-kN`` pattern
-            or from comment, 1 for TSP).
+        n_vehicles: Number of vehicles, read from a ``-kN`` part of the
+            instance name (as in ``X-n20-k4``); 1 when the name has none.
         coords: Node coordinates, shape ``(dimension, 2)``.
         demands: Node demands, shape ``(dimension,)``. Depot demand is 0.
         depot: Depot node index (0-based).
@@ -1364,9 +1364,11 @@ def parse_tsplib_file(path: str | Path) -> RoutingInstance:
     """Parse a TSPLIB/CVRPLIB format `.vrp` or `.tsp` file.
 
     Supports:
+
     - ``TYPE: CVRP`` and ``TYPE: TSP``
     - ``EDGE_WEIGHT_TYPE``: ``EUC_2D``, ``GEO``, ``EXPLICIT``
-    - ``EDGE_WEIGHT_FORMAT`` (for EXPLICIT): ``LOWER_DIAG_ROW``, ``UPPER_ROW``, ``FULL_MATRIX``
+    - ``EDGE_WEIGHT_FORMAT`` (required for EXPLICIT): ``LOWER_DIAG_ROW``,
+      ``LOWER_ROW``, ``UPPER_ROW``, ``UPPER_DIAG_ROW``, ``FULL_MATRIX``
     - ``NODE_COORD_SECTION``, ``EDGE_WEIGHT_SECTION``, ``DEMAND_SECTION``, ``DEPOT_SECTION``
 
     Args:
@@ -1376,7 +1378,9 @@ def parse_tsplib_file(path: str | Path) -> RoutingInstance:
         Parsed :class:`~divi.qprog.problems.RoutingInstance`.
 
     Raises:
-        ValueError: If the file format is unsupported or malformed.
+        ValueError: If ``EDGE_WEIGHT_TYPE`` or an EXPLICIT
+            ``EDGE_WEIGHT_FORMAT`` is unsupported, an EXPLICIT type has no
+            ``EDGE_WEIGHT_FORMAT``, or a numeric field is malformed.
     """
     path = Path(path)
     lines = path.read_text().splitlines()
@@ -1924,10 +1928,12 @@ class TSPProblem(BinaryOptimizationProblem):
 
     @property
     def encoding(self) -> str:
+        """The encoding, ``"one_hot"`` or ``"binary"``."""
         return self._encoding
 
     @property
     def binary_config(self) -> BinaryBlockConfig | None:
+        """The slot-bit layout of the ``"binary"`` encoding; ``None`` for ``"one_hot"``."""
         return self._binary_config
 
     @cached_property
@@ -2005,6 +2011,14 @@ class TSPProblem(BinaryOptimizationProblem):
         return is_valid_tsp_tour(bitstring, self._n_cities)
 
     def repair_infeasible_bitstring(self, bitstring: str) -> tuple[str, Any, float]:
+        """Repair ``bitstring`` to the nearest valid tour, by Hamming distance.
+
+        Returns:
+            ``(repaired_bitstring, tour, cost)``.
+
+        Raises:
+            NotImplementedError: For the ``"binary"`` encoding.
+        """
         if self._encoding == "binary":
             raise NotImplementedError(
                 "repair_infeasible_bitstring is not implemented for binary TSP."
@@ -2051,6 +2065,14 @@ class TSPProblem(BinaryOptimizationProblem):
         return partitions
 
     def decompose(self) -> dict[Hashable, QAOAProblem]:
+        """One sub-TSP per city cluster of three or more cities, keyed
+        ``(f"P{k}", n_cities_in_cluster)``.
+
+        Raises:
+            ValueError: If ``max_cities_per_partition`` was not set, the cost
+                matrix is not symmetric, or no cluster has three or more
+                cities.
+        """
         return {
             prog_id: _PartitionTSPProblem(
                 self._cost_matrix[np.ix_(cluster, cluster)],
@@ -2279,10 +2301,12 @@ class CVRPProblem(_RoutingProblemBase):
 
     @property
     def encoding(self) -> str:
+        """The encoding, ``"one_hot"`` or ``"binary"``."""
         return self._encoding
 
     @property
     def binary_config(self) -> BinaryBlockConfig | None:
+        """The slot-bit layout of the ``"binary"`` encoding; ``None`` for ``"one_hot"``."""
         return self._binary_config
 
     @property
@@ -2311,8 +2335,13 @@ class CVRPProblem(_RoutingProblemBase):
     def repair_infeasible_bitstring(
         self, bitstring: str
     ) -> tuple[str, Any, float | None]:
+        """Repair ``bitstring`` to valid, capacity-respecting routes.
+
+        Returns:
+            ``(repaired_bitstring, routes, cost)``. The ``"binary"`` encoding
+            returns ``(bitstring, None, None)`` unchanged.
+        """
         if self._encoding == "binary":
-            # Binary repair not yet implemented; return unchanged.
             return bitstring, None, None
         return repair_cvrp_solution(
             bitstring,

@@ -5,12 +5,11 @@
 """Mixin adding the discrete-solution-sampling capability to a variational program.
 
 The mixin owns that capability's state (the measured ``"best_probs"`` result and
-the ``_decode_solution_fn`` decode hook) and samples through
+the ``decode_solution_fn`` decode hook) and samples through
 :meth:`~divi.qprog.QuantumProgram.evaluate` with a
 :func:`~divi.pipeline.sample_preprocessor`. Its host is a
-:class:`~divi.qprog.VariationalQuantumAlgorithm`, whose
-``_resolve_sample_params`` maps ``params`` (``None`` for the trained best) to the
-parameters sampled.
+:class:`~divi.qprog.VariationalQuantumAlgorithm`; ``params=None`` samples the
+trained best parameters.
 """
 
 from collections.abc import Callable, Mapping
@@ -55,15 +54,15 @@ class SolutionEntry(NamedTuple):
 class SolutionSamplingMixin(_SamplingMixinBase):
     """Adds the discrete-solution-sampling capability to a variational program.
 
-    Mix in before a :class:`~divi.qprog.VariationalQuantumAlgorithm` host (e.g.
-    VQE/QAOA/PCE) for programs that extract a bitstring solution. It registers the ``"sample"`` pipeline and exposes the
-    solution API (:meth:`sample_solution`, :meth:`get_top_solutions`,
-    :attr:`best_probs`). Programs without it (e.g. data-bound QNN/CustomVQA) simply
-    do not have these members — calling them raises ``AttributeError`` rather than
-    silently returning nothing.
+    Mix in before a :class:`~divi.qprog.VariationalQuantumAlgorithm` host whose
+    measured computational-basis bitstrings encode a solution to extract. It
+    registers the ``"sample"`` pipeline and exposes the solution API
+    (:meth:`sample_solution`, :meth:`get_top_solutions`, :attr:`best_probs`).
+    Programs without it simply do not have these members — calling them raises
+    ``AttributeError`` rather than silently returning nothing.
 
-    The mixin owns its ``"best_probs"`` result and decode hook
-    (``_decode_solution_fn``).
+    The mixin owns the ``"best_probs"`` result and the decode function given
+    as ``decode_solution_fn``.
     """
 
     _SAMPLE_HINT = (

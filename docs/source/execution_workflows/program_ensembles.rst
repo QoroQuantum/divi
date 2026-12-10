@@ -33,9 +33,11 @@ detail on its own page — this section gives a quick overview and links.
    each partition with the program class or factory passed as
    ``program_factory`` (for example QAOA, PCE or IterativeQAOA), and stitches the
    per-partition results into a global solution using a configurable
-   aggregation strategy (see `Aggregation Strategies`_).  Graph, QUBO,
-   matching and portfolio partitioning are all covered in
-   :doc:`../algorithms/combinatorial_optimization_qaoa_pce`.
+   aggregation strategy (see `Aggregation Strategies`_).  Graph and QUBO
+   partitioning are covered in :doc:`../algorithms/partitioned_optimisation`,
+   matching partitioning in
+   :doc:`../algorithms/combinatorial_optimisation_qaoa`, and portfolio
+   partitioning in :doc:`../algorithms/portfolio_optimisation`.
 
 **Localised Active-Space SQD**
    :class:`~divi.qprog.ensembles.lassqd.LASSQD` partitions a molecule's active space
@@ -44,6 +46,491 @@ detail on its own page — this section gives a quick overview and links.
    fragment state by sample-based quantum diagonalisation. See
    :doc:`../algorithms/localized_active_space_sqd` for fragment specification, automatic
    fragmentation, and the accuracy characteristics of the reported energy.
+
+.. _ensemble-lifecycle:
+
+The Workflow Lifecycle
+----------------------
+
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.run` is the entry point for every
+ensemble. It blocks until the workflow finishes and returns the ensemble, so
+results are ready to aggregate as soon as it returns:
+
+.. skip: next
+
+.. code-block:: python
+
+   results = ensemble.run().aggregate_results()
+
+Internally ``run()`` drives a loop of *rounds*. Each round materialises a fresh
+program map, executes it, and folds the results into a workflow state that the
+next round can use. The loop runs in this order:
+
+1. ``initial_state()`` — once, producing the first state.
+2. ``is_complete(state)`` — if ``True``, stop here.
+3. ``create_programs(state)`` — materialise this round's programs.
+4. Execute those programs in parallel.
+5. ``update_state(state)`` — fold the results into the next state.
+6. Back to step 2.
+
+The check at step 2 happens *before* each round, including the first, so a
+state that already satisfies ``is_complete`` runs zero rounds. One required
+hook and three optional ones fill in that loop:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Hook
+     - Responsibility
+   * - ``create_programs(state)``
+     - Populate ``self.programs`` for the coming round. **Required.**
+   * - ``initial_state()``
+     - The state handed to the first round. Defaults to ``None``.
+   * - ``update_state(state)``
+     - Reduce the finished round's results into the next state.
+   * - ``is_complete(state)``
+     - ``True`` to stop. Defaults to stopping after one round.
+
+Because the defaults stop after a single round, a one-shot ensemble only has
+to implement ``create_programs`` — which is why the built-in workflows behave
+as simple parallel dispatchers.
+
+``run()`` passes the current workflow state to ``create_programs(state)``
+positionally on every round, so an override must accept it. Calling
+``create_programs()`` yourself, for ``dry_run()`` or ``run_one_round()``, passes
+no state, hence the ``state=None`` default. ``super().create_programs()`` is a
+guard: it raises ``RuntimeError`` while a round is running or when programs
+already exist, and marks the program map as pending. Call it first, then assign
+``self.programs``.
+
+.. important::
+
+   Each round replaces the program map, so after ``run()`` only the **final**
+   round's programs remain in ``self.programs``. A multi-round ensemble must
+   carry anything it needs across rounds in the state returned by
+   ``update_state`` — the inherited ``aggregate_results`` sees the last round
+   only.
+
+Multi-round workflows
+~~~~~~~~~~~~~~~~~~~~~
+
+Override the remaining hooks to make an ensemble adaptive — each round's
+programs can depend on what the previous round measured. Below, each round
+samples bond lengths around the best geometry the last round found and halves
+the search width. ``bond_lengths_around``, ``make_vqe``, and ``best_geometry``
+stand in for your own code; only the four hooks matter here:
+
+.. skip: next
+
+.. code-block:: python
+
+   class SelfRefiningSweep(ProgramEnsemble):
+       def initial_state(self):
+           return {"center": 0.74, "spread": 0.10}
+
+       def create_programs(self, state):
+           super().create_programs()
+           self.programs = {
+               f"d_{i}": make_vqe(d, self.backend)
+               for i, d in enumerate(bond_lengths_around(state))
+           }
+
+       def update_state(self, state):
+           # self.programs still holds the round that just finished.
+           return {
+               "center": best_geometry(self.programs),
+               "spread": state["spread"] / 2,
+           }
+
+       def is_complete(self, state):
+           return state["spread"] < 1e-3
+
+       def aggregate_results(self):
+           return self.workflow_state
+
+   ensemble = SelfRefiningSweep(backend).run(max_rounds=8)
+
+``max_rounds`` caps the loop even when ``is_complete`` never returns ``True``.
+Leave it as ``None`` to run until convergence.
+
+Cancellation
+~~~~~~~~~~~~
+
+Pressing :kbd:`Ctrl-C` cancels in-flight backend work and stops the loop: the
+current round is recorded as ``CANCELLED`` and no further round starts.
+Completed rounds remain in ``round_history``, and the workflow state stays at
+the last completed round, so a partial round's results never reach it, whether
+the interrupt landed in the dispatch or in ``update_state``. Cancellation is
+cooperative: work already completing inside a backend may still return before
+shutdown, and a local simulator call already running a circuit cannot be
+interrupted.
+
+.. _ensemble-checkpointing:
+
+Checkpointing Ensemble Workflows
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pass a :class:`~divi.qprog.checkpointing.CheckpointConfig` to
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.run` to checkpoint an entire
+workflow, not just a single variational program:
+
+.. skip: next
+
+.. code-block:: python
+
+   from pathlib import Path
+
+   from divi.qprog.checkpointing import CheckpointConfig
+
+   checkpoint_dir = Path("checkpoints/lassqd")
+   ensemble.run(
+       max_rounds=8,
+       checkpoint_config=CheckpointConfig(
+           checkpoint_dir=checkpoint_dir,
+           checkpoint_interval=5,
+       ),
+   )
+
+At the start of each round, Divi saves the round's input workflow state and a
+manifest describing its program IDs, types, and slots. After
+``update_state()`` succeeds, it atomically records the completed round,
+including ``round_history`` and cumulative circuit/runtime counters. A crash
+therefore resolves to either the last completed round or the input of the
+interrupted round; partially reduced state is never treated as complete.
+
+To resume, construct the same ensemble configuration, restore it in place, and
+call ``run()``:
+
+.. skip: next
+
+.. code-block:: python
+
+   resumed = make_the_same_ensemble(backend)
+   resumed.restore_state(checkpoint_dir)
+   resumed.run(max_rounds=8)
+
+The resumed ``run()`` reuses the restored checkpoint directory automatically.
+Pass ``checkpoint_config`` again only to change settings such as the child
+checkpoint interval. ``max_rounds`` remains a cumulative round limit: restoring
+after round 3 and running with ``max_rounds=8`` permits rounds 4 through 8.
+
+If a round was interrupted, Divi reconstructs its complete program manifest
+before restoring any child, and a structural mismatch in program order, ID, or
+type rejects the checkpoint before partial restoration can occur.
+Consequently, ``create_programs(state)`` must reproduce the same ordered
+children for the same ensemble configuration and restored state. An ensemble
+whose program generation uses nondeterministic choices must save those choices
+in its workflow state and reuse them while reconstructing the interrupted round.
+A checkpointed :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble` over a
+:class:`~divi.qprog.problems.BinaryOptimizationProblem` therefore needs a
+reproducible decomposer: a seeded
+:class:`~divi.qprog.problems.CommunityDecomposer` and partitioned portfolio
+problems qualify, while arbitrary ``hybrid`` decomposers are rejected.
+
+Each child is restored from the first source available. A validated
+``program_completion.json`` is reused without rerunning. Otherwise a
+:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
+whose optimizer is a :class:`~divi.qprog.optimizers.CheckpointableOptimizer`
+continues from its latest complete optimizer checkpoint. Missing, damaged, or
+unsupported child state falls back to a fresh run. All paths dispatch the child
+through the normal worker and batching lifecycle.
+
+.. important::
+
+   A fresh run refuses a directory that already contains an ensemble
+   checkpoint. Call :meth:`~divi.qprog.ensembles.ProgramEnsemble.restore_state`
+   or choose a new directory; silently mixing two workflow histories is not
+   allowed. A checkpoint directory is owned by one running process; concurrent
+   writers or restorers are not supported. Restore also requires an empty
+   program map, so do not call ``create_programs()`` first.
+
+When ``BatchMode.MERGED`` combines children into shared
+backend submissions, Divi cannot attribute backend runtime to individual
+programs. Recovered circuit accounting remains exact, but cumulative runtime
+does not include the recovered children's share of an interrupted merged
+round.
+
+One-shot ensembles use the built-in ``None`` workflow-state serialisation.
+Custom ensembles with state must override ``_save_workflow_checkpoint_state`` and
+``_load_workflow_checkpoint_state`` with an explicit, validated format, as
+:class:`~divi.qprog.ensembles.lassqd.LASSQD` does for its orbitals, fragment
+RDMs, solver occupancy, reports, and RNG state, without pickle.
+
+See :ref:`ensemble-checkpoint-layout` for the on-disk layout and
+:doc:`resuming_long_runs` for optimizer compatibility and single-program
+checkpoint behaviour.
+
+Inspecting what happened
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+After ``run()`` returns, three attributes describe the workflow:
+
+- ``workflow_state`` — the latest state, converged or not.
+- ``stop_reason`` — a :class:`~divi.qprog.ensembles.WorkflowStatus`: ``COMPLETE``,
+  ``MAX_ROUNDS``, ``FAILED``, or ``CANCELLED``, and ``None`` before the first
+  ``run()``.
+- ``round_history`` — a tuple of immutable
+  :class:`~divi.qprog.ensembles.RoundRecord` entries, one per round.
+
+Each record carries the round number, program count, the round's circuit and
+runtime *deltas*, a status, and — for a failed round — the formatted
+exception:
+
+.. skip: next
+
+.. code-block:: python
+
+   ensemble.run(max_rounds=5)
+
+   print(ensemble.stop_reason)     # e.g. WorkflowStatus.MAX_ROUNDS
+   for record in ensemble.round_history:
+       print(record.number, record.program_count, record.circuit_count, record.status)
+
+``total_circuit_count`` and ``total_run_time`` remain lifetime totals across
+every round and every run; the per-round deltas live in ``round_history``.
+Starting a new ``run()`` resets the workflow state and round history but keeps
+those lifetime totals. With ``BatchMode.MERGED``, programs share each backend
+call, so each program's ``total_run_time`` gets an even share of the call's
+reported run time. Circuits from a separate ``sample_solution()`` call count
+towards the lifetime totals but belong to no round, so they appear in no
+``RoundRecord``.
+
+When a round fails — materialising its programs, executing them, or reducing
+them — ``run()`` records the failed round and then *raises*, so ``FAILED`` is
+something you catch, not something you find on a returned ensemble. The
+exception is whatever the round raised, so catch broadly:
+
+.. skip: next
+
+.. code-block:: python
+
+   try:
+       ensemble.run(max_rounds=5)
+   except Exception:
+       failed = ensemble.round_history[-1]
+       print(f"round {failed.number} failed: {failed.error}")
+
+When a program fails, the ensemble stops the rest and cancels their cloud jobs.
+A job is also cancelled when its submission, upload or polling fails for any
+reason except the job ending, such as exhausting ``max_retries``. Each distinct
+cause gets one failure panel, and the raised ``RuntimeError`` chains the
+original error as ``__cause__``.
+
+Divi does not cap sub-program width; backend limits apply when circuits run. On
+:class:`~divi.backends.QoroService`, a circuit above the account's qubit limit
+raises :exc:`~divi.exceptions.CircuitTooWideError`, which carries the limit:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.exceptions import CircuitTooWideError
+
+   try:
+       ensemble.run()
+   except RuntimeError as exc:
+       if isinstance(exc.__cause__, CircuitTooWideError):
+           print(f"a partition exceeds {exc.__cause__.limit} qubits")
+
+Controlling a single round
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.run_one_round` dispatches an
+already-materialised program map exactly once, and is the lower-level control
+surface behind ``run()``. It can dispatch without blocking, and lets the caller
+drive rounds:
+
+.. skip: next
+
+.. code-block:: python
+
+   ensemble.create_programs()
+   ensemble.run_one_round(blocking=False)
+   # ... do other work ...
+   ensemble.join()
+
+If you materialise a program map yourself and then call ``run()``, that map is
+used as the first round rather than being rebuilt — so calling
+``create_programs()`` beforehand is safe. It just isn't needed: ``run()``
+materialises each round for you.
+
+See :ref:`ensemble-sample-solution` for how ``sampling_backend`` restricts
+``blocking=False`` here.
+
+.. _circuit-batching:
+
+Circuit Batching
+----------------
+
+By default, :meth:`~divi.qprog.ensembles.ProgramEnsemble.run` merges submissions
+through :class:`~divi.qprog.ensembles.BatchConfig`. During a batched run, a
+status line shows the merged circuit count, participating programs, polling
+state, and backend job identifier.
+
+**How it works**
+
+Each iteration, the coordinator:
+
+1. Collects circuit submissions from all active programs (barrier-based flush).
+2. Merges them into a single payload with namespaced circuit tags.
+3. Submits the merged payload to the real backend in one call.
+4. Polls for results once (instead of N times).
+5. Demultiplexes the results back to each program by tag prefix.
+
+**Limiting batch size**
+
+By default the coordinator waits for **all** active programs to submit before
+merging circuits. Use ``max_batch_size`` to cap the number of circuits per flush:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.qprog.ensembles import BatchConfig
+
+   # Flush as soon as 50 circuits are pending (partial flush)
+   ensemble.run(batch_config=BatchConfig(max_batch_size=50))
+
+At ``max_batch_size`` the coordinator flushes immediately. The limit controls
+merge granularity, not the size of one program's submission.
+
+**Cloud submission with one merged job**
+
+Set ``max_concurrent_programs=-1`` to include the entire ensemble in one cloud
+submission, bypassing the default 256-program barrier cap:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.qprog.ensembles import BatchConfig
+
+   # All programs run concurrently -> single merged backend submission.
+   ensemble.run(
+       batch_config=BatchConfig(max_concurrent_programs=-1),
+   )
+
+A positive integer caps concurrency. It can be combined with ``max_batch_size``:
+
+.. skip: next
+
+.. code-block:: python
+
+   ensemble.run(
+       batch_config=BatchConfig(
+           max_concurrent_programs=20,   # how many programs run at once
+           max_batch_size=1024,          # flush once this many circuits wait
+       ),
+   )
+
+Values above 1024 warn; the explicit ``-1`` opt-in is silent.
+``batch_config`` is fixed for the whole run while the program count can change
+per round, so an ensemble that grows across rounds can hit the wait-for-all
+barrier limit partway through.
+
+**Disabling batching**
+
+Pass ``BatchConfig(mode=BatchMode.OFF)`` to disable batching entirely:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.qprog.ensembles import BatchConfig, BatchMode
+
+   # Each program submits circuits independently
+   ensemble.run(batch_config=BatchConfig(mode=BatchMode.OFF))
+
+   # Merged submissions (default)
+   ensemble.run()
+
+.. _ensemble-reporting:
+
+Progress Reporting
+------------------
+
+Every ensemble accepts a ``reporting_level`` controlling how much live progress
+is rendered. It is a :class:`~divi.qprog.ensembles.ReportingLevel`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Level
+     - Rows shown
+   * - ``COMPACT``
+     - Workflow/round, preparation, and batch rows. Successful program rows are
+       hidden; failing ones are revealed so they stay diagnosable. The default.
+   * - ``FULL``
+     - Workflow/round, preparation, batch, and every program row.
+   * - ``OFF``
+     - No display at all. ``round_history`` is still recorded.
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.qprog.algorithms import QAOA
+   from divi.qprog.ensembles import ReportingLevel
+
+   ensemble = PartitioningProgramEnsemble(
+       problem=problem,
+       program_factory=QAOA,
+       n_layers=2,
+       backend=backend,
+       optimizer=optimizer,
+       reporting_level=ReportingLevel.FULL,
+   )
+
+The equivalent string works too — ``reporting_level="full"`` is accepted and
+coerced — and an unrecognised value raises :class:`ValueError` rather than
+silently falling back.
+
+Setting the ``DIVI_DISABLE_PROGRESS`` environment variable to a truthy value
+(``1``, ``true``, ``yes``, ``on``) suppresses progress output from standalone
+programs and ensembles regardless of the level. Ordinary log
+messages are unaffected, and round history is still retained.
+
+.. _ensemble-dry-run:
+
+Inspecting an Ensemble Before Running It
+----------------------------------------
+
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.dry_run` traverses every
+sub-program without execution and raises ``RuntimeError`` until
+``create_programs()`` has built them. Render the nested report with
+:func:`~divi.pipeline.format_dry_run`, which auto-selects a layout from the
+program count; pass ``style="compact"``, ``"grouped"``, or ``"verbose"`` to force
+one:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.pipeline import format_dry_run
+
+   ensemble.create_programs()
+   reports = ensemble.dry_run()
+   format_dry_run(reports)
+
+See :ref:`dry-run` for the layouts and report semantics.
+
+Custom Ensemble Workflows
+-------------------------
+
+Subclass :class:`~divi.qprog.ensembles.ProgramEnsemble` and implement
+``create_programs``. Override the state hooks for adaptive rounds and
+``aggregate_results`` for a custom return shape. A one-round subclass needs only this contract:
+
+.. skip: next
+
+.. code-block:: python
+
+   class MyEnsemble(ProgramEnsemble):
+       def create_programs(self, state=None):
+           super().create_programs()
+           self.programs = {"job": make_program(self.backend)}
 
 Aggregation Strategies
 ----------------------
@@ -183,22 +670,22 @@ may contain fewer than ``n`` entries.
 Sampling from Pre-Trained Parameters
 ------------------------------------
 
-:meth:`~divi.qprog.ensembles.ProgramEnsemble.sample_solution` mirrors the
-standalone
-:meth:`~divi.qprog.mixins.SolutionSamplingMixin.sample_solution` across every
-sub-program in one call. It takes trained parameters for each partition (e.g.
-from a prior ``run()``, a loaded checkpoint, or an external training routine)
-and only re-samples — no EXPECTATION jobs are dispatched.
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.sample_solution` applies a
+program's :meth:`~divi.qprog.mixins.SolutionSamplingMixin.sample_solution` (see
+:doc:`core_concepts`) to every sub-program in one call: it re-samples from
+trained parameters and dispatches no expectation-value jobs. Sub-programs reuse
+the ensemble's executor pool, merged batching, progress display and cancellation,
+and none mutates its own optimizer-side state.
 
 Two usage paths:
 
 * ``params_per_program=None`` — each sub-program uses its own
-  ``_best_params``. After a prior ``run()`` on the same ensemble, just call
+  ``best_params``. After a prior ``run()`` on the same ensemble, just call
   ``ensemble.sample_solution(blocking=True)``.
 * ``params_per_program={program_id: params, ...}`` — pass explicit
   per-partition parameters. Unknown program IDs raise :class:`ValueError`;
   program IDs present in the ensemble but missing from the dict fall back to
-  that program's own ``_best_params`` and emit a single
+  that program's own ``best_params`` and emit a single
   :class:`UserWarning` listing all fallbacks (silence with
   ``suppress_strict_warning=True``).
 
@@ -219,36 +706,24 @@ Two usage paths:
        blocking=True,
    )
 
-The full lifecycle infrastructure (executor pool, merged batching,
-progress UI, cancellation, ``blocking`` / non-blocking semantics) is
-shared with :meth:`~divi.qprog.ensembles.ProgramEnsemble.run`. No sub-program
-mutates its own optimizer-side state (``best_params``, ``losses_history``,
-``current_iteration``).
-
 Separate Optimisation and Sampling Backends
 --------------------------------------------
 
-Programs that expose :meth:`~divi.qprog.mixins.SolutionSamplingMixin.sample_solution`
-accept an optional ``sampling_backend`` in addition to their normal ``backend``
-(also readable as a ``sampling_backend`` property). The normal backend
-executes optimisation and other circuit evaluations; the sampling backend
-executes only the final solution measurement. If ``sampling_backend`` is
-omitted, both phases use ``backend`` as before.
-
-Backend selection follows this precedence, for both a standalone program's
-``sample_solution`` and ``ensemble.sample_solution``:
+A program with a ``sampling_backend`` runs the final solution measurement on it
+and everything else on ``backend`` (see :doc:`core_concepts`). Backend selection
+follows this precedence, for both a standalone program's ``sample_solution`` and
+``ensemble.sample_solution``:
 
 1. A one-call ``backend=...`` passed to ``sample_solution``.
 2. The configured ``sampling_backend``.
 3. The normal ``backend``.
 
-Solution-sampling ensembles accept the same ``sampling_backend`` constructor
-argument — step 2 above is then the *ensemble's* ``sampling_backend``. Every
-sub-program must expose ``sample_solution`` once it is set —
-:meth:`~divi.qprog.ensembles.ProgramEnsemble.run` raises ``TypeError`` upfront
-otherwise — and ``run`` trains every sub-program before sampling any of them.
-Final measurements still participate in the ensemble's merged batching,
-cancellation, progress reporting, and accounting.
+An ensemble takes the same ``sampling_backend`` constructor argument — step 2 is
+then the *ensemble's* ``sampling_backend``. Every sub-program must expose
+``sample_solution`` once it is set — :meth:`~divi.qprog.ensembles.ProgramEnsemble.run`
+raises ``TypeError`` upfront otherwise — and ``run`` trains every sub-program
+before sampling any of them. Final measurements still participate in the
+ensemble's merged batching, cancellation, progress reporting, and accounting.
 
 .. skip: next
 
@@ -270,8 +745,8 @@ cancellation, progress reporting, and accounting.
    ensemble — only the ensemble's applies. It matters only when that
    sub-program's ``sample_solution`` is called directly, outside an ensemble.
 
-For example, a one-off re-sampling job can use a third backend without changing
-the ensemble's persistent configuration:
+A one-off re-sampling job can use a third backend without changing the
+ensemble's persistent configuration:
 
 .. skip: next
 
@@ -292,497 +767,6 @@ the selected backend, and each sub-program's own ``backend`` is restored once
    way when ``sampling_backend`` is set, but only for ``blocking=True``:
    sampling needs training to finish first, so ``blocking=False`` raises
    ``ValueError``.
-
-
-.. _ensemble-lifecycle:
-
-The Workflow Lifecycle
-----------------------
-
-:meth:`~divi.qprog.ensembles.ProgramEnsemble.run` is the entry point for every
-ensemble. It blocks until the workflow finishes and returns the ensemble, so
-results are ready to aggregate as soon as it returns:
-
-.. skip: next
-
-.. code-block:: python
-
-   results = ensemble.run().aggregate_results()
-
-Internally ``run()`` drives a loop of *rounds*. Each round materialises a fresh
-program map, executes it, and folds the results into a workflow state that the
-next round can use. The loop runs in this order:
-
-1. ``initial_state()`` — once, producing the first state.
-2. ``is_complete(state)`` — if ``True``, stop here.
-3. ``create_programs(state)`` — materialise this round's programs.
-4. Execute those programs in parallel.
-5. ``update_state(state)`` — fold the results into the next state.
-6. Back to step 2.
-
-The check at step 2 happens *before* each round, including the first, so a
-state that already satisfies ``is_complete`` runs zero rounds. One required
-hook and three optional ones fill in that loop:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 30 70
-
-   * - Hook
-     - Responsibility
-   * - ``create_programs(state)``
-     - Populate ``self.programs`` for the coming round. **Required.**
-   * - ``initial_state()``
-     - The state handed to the first round. Defaults to ``None``.
-   * - ``update_state(state)``
-     - Reduce the finished round's results into the next state.
-   * - ``is_complete(state)``
-     - ``True`` to stop. Defaults to stopping after one round.
-
-Because the defaults stop after a single round, a one-shot ensemble only has
-to implement ``create_programs`` — which is why the built-in workflows behave
-as simple parallel dispatchers.
-
-.. important::
-
-   Each round replaces the program map, so after ``run()`` only the **final**
-   round's programs remain in ``self.programs``. A multi-round ensemble must
-   carry anything it needs across rounds in the state returned by
-   ``update_state`` — the inherited ``aggregate_results`` sees the last round
-   only.
-
-Multi-round workflows
-~~~~~~~~~~~~~~~~~~~~~
-
-Override the remaining hooks to make an ensemble adaptive — each round's
-programs can depend on what the previous round measured. Below, each round
-samples bond lengths around the best geometry the last round found and halves
-the search width. ``bond_lengths_around``, ``make_vqe``, and ``best_geometry``
-stand in for your own code; only the four hooks matter here:
-
-.. skip: next
-
-.. code-block:: python
-
-   class SelfRefiningSweep(ProgramEnsemble):
-       def initial_state(self):
-           return {"center": 0.74, "spread": 0.10}
-
-       def create_programs(self, state):
-           super().create_programs()
-           self.programs = {
-               f"d_{i}": make_vqe(d, self.backend)
-               for i, d in enumerate(bond_lengths_around(state))
-           }
-
-       def update_state(self, state):
-           # self.programs still holds the round that just finished.
-           return {
-               "center": best_geometry(self.programs),
-               "spread": state["spread"] / 2,
-           }
-
-       def is_complete(self, state):
-           return state["spread"] < 1e-3
-
-       def aggregate_results(self):
-           return self.workflow_state
-
-   ensemble = SelfRefiningSweep(backend).run(max_rounds=8)
-
-``max_rounds`` caps the loop even when ``is_complete`` never returns ``True``.
-Leave it as ``None`` to run until convergence.
-
-Interrupting a running workflow with :kbd:`Ctrl-C` cancels the current round and
-stops the loop: the round is recorded as ``CANCELLED`` and no further round
-starts. The state is left at the last round that completed, so a partial round's
-results never reach it — whether the interrupt landed in the dispatch or in
-``update_state``.
-
-.. note::
-
-   ``batch_config`` is fixed for the whole run while the program count can
-   change per round, so an ensemble that grows across rounds can hit the
-   wait-for-all barrier limit partway through. See :ref:`circuit-batching` for
-   ``max_batch_size`` and ``max_concurrent_programs``.
-
-.. _ensemble-checkpointing:
-
-Checkpointing Ensemble Workflows
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Pass a :class:`~divi.qprog.checkpointing.CheckpointConfig` to
-:meth:`~divi.qprog.ensembles.ProgramEnsemble.run` to checkpoint an entire
-workflow, not just a single variational program:
-
-.. skip: next
-
-.. code-block:: python
-
-   from pathlib import Path
-
-   from divi.qprog.checkpointing import CheckpointConfig
-
-   checkpoint_dir = Path("checkpoints/lassqd")
-   ensemble.run(
-       max_rounds=8,
-       checkpoint_config=CheckpointConfig(
-           checkpoint_dir=checkpoint_dir,
-           checkpoint_interval=5,
-       ),
-   )
-
-At the start of each round, Divi saves the round's input workflow state and a
-manifest describing its program IDs, types, and slots. After
-``update_state()`` succeeds, it atomically records the completed round,
-including ``round_history`` and cumulative circuit/runtime counters. A crash
-therefore resolves to either the last completed round or the input of the
-interrupted round; partially reduced state is never treated as complete.
-
-To resume, construct the same ensemble configuration, restore it in place, and
-call ``run()``:
-
-.. skip: next
-
-.. code-block:: python
-
-   resumed = make_the_same_ensemble(backend)
-   resumed.restore_state(checkpoint_dir)
-   resumed.run(max_rounds=8)
-
-The resumed ``run()`` reuses the restored checkpoint directory automatically.
-Pass ``checkpoint_config`` again only to change settings such as the child
-checkpoint interval. ``max_rounds`` remains a cumulative round limit: restoring
-after round 3 and running with ``max_rounds=8`` permits rounds 4 through 8.
-
-If a round was interrupted, Divi reconstructs its complete program manifest
-before restoring any child. A structural mismatch in program order, ID, or type
-rejects the checkpoint before partial restoration can occur. Consequently,
-``create_programs(state)`` must reproduce the same ordered children for the same
-ensemble configuration and restored state. An ensemble whose program generation
-uses nondeterministic choices must save those choices in its workflow state and
-reuse them while reconstructing the interrupted round.
-
-For each child, Divi first restores a validated ``program_completion.json``. If none is
-available, an eligible
-:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
-continues from its latest complete optimizer checkpoint. Missing, damaged, or
-unsupported child state falls back to a fresh run. All paths still dispatch the
-child through the normal worker and batching lifecycle.
-
-.. important::
-
-   A fresh run refuses a directory that already contains an ensemble
-   checkpoint. Call :meth:`~divi.qprog.ensembles.ProgramEnsemble.restore_state`
-   or choose a new directory; silently mixing two workflow histories is not
-   allowed. A checkpoint directory is owned by one running process; concurrent
-   writers or restorers are not supported. Restore also requires an empty
-   program map, so do not call ``create_programs()`` first.
-
-When ``BatchMode.MERGED`` combines children into shared
-backend submissions, Divi cannot attribute backend runtime to individual
-programs. Recovered circuit accounting remains exact, but cumulative runtime
-does not include the recovered children's share of an interrupted merged
-round.
-
-One-shot ensembles use the built-in ``None`` workflow-state serialisation.
-Custom ensembles with state must override ``_save_workflow_checkpoint_state`` and
-``_load_workflow_checkpoint_state`` with an explicit, validated format. The
-built-in :class:`~divi.qprog.ensembles.lassqd.LASSQD` workflow does this for molecular
-orbitals, fragment RDMs, solver occupancy, reports, and RNG state without
-pickle. Its fragment programs also store terminal numerical results in a
-validated NumPy sidecar. Time-evolution trajectories, VQE hyperparameter
-sweeps, and partitioning ensembles reuse completed children. Partitioning
-combines problem-owned partition mappings with program-owned computation
-identities so restored results cannot be applied to a different subproblem.
-
-See :ref:`ensemble-checkpoint-layout` for the on-disk layout and
-:doc:`resuming_long_runs` for optimizer compatibility and single-program
-checkpoint behaviour.
-
-Inspecting what happened
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-After ``run()`` returns, three attributes describe the workflow:
-
-- ``workflow_state`` — the latest state, converged or not.
-- ``stop_reason`` — a :class:`~divi.qprog.ensembles.WorkflowStatus`: ``COMPLETE``,
-  ``MAX_ROUNDS``, ``FAILED``, or ``CANCELLED``, and ``None`` before the first
-  ``run()``.
-- ``round_history`` — a tuple of immutable
-  :class:`~divi.qprog.ensembles.RoundRecord` entries, one per round.
-
-Each record carries the round number, program count, the round's circuit and
-runtime *deltas*, a status, and — for a failed round — the formatted
-exception:
-
-.. skip: next
-
-.. code-block:: python
-
-   ensemble.run(max_rounds=5)
-
-   print(ensemble.stop_reason)     # e.g. WorkflowStatus.MAX_ROUNDS
-   for record in ensemble.round_history:
-       print(record.number, record.program_count, record.circuit_count, record.status)
-
-``total_circuit_count`` and ``total_run_time`` remain lifetime totals across
-every round and every run; the per-round deltas live in ``round_history``.
-Starting a new ``run()`` resets the workflow state and round history but keeps
-those lifetime totals. With ``BatchMode.MERGED``, programs share each backend
-call, so each program's ``total_run_time`` gets an even share of the call's
-reported run time. Circuits from a separate ``sample_solution()`` call count
-towards the lifetime totals but belong to no round, so they appear in no
-``RoundRecord``.
-
-When a round fails — materialising its programs, executing them, or reducing
-them — ``run()`` records the failed round and then *raises*, so ``FAILED`` is
-something you catch, not something you find on a returned ensemble. The
-exception is whatever the round raised, so catch broadly:
-
-.. skip: next
-
-.. code-block:: python
-
-   try:
-       ensemble.run(max_rounds=5)
-   except Exception:
-       failed = ensemble.round_history[-1]
-       print(f"round {failed.number} failed: {failed.error}")
-
-When a program fails, the ensemble stops the rest and cancels their cloud jobs.
-A job is also cancelled when its submission, upload or polling fails for any
-reason except the job ending, such as exhausting ``max_retries``. Each distinct
-cause gets one failure panel, and the raised ``RuntimeError`` chains the
-original error as ``__cause__``.
-
-Divi does not cap sub-program width; backend limits apply when circuits run. On
-:class:`~divi.backends.QoroService`, a circuit above the account's qubit limit
-raises :exc:`~divi.exceptions.CircuitTooWideError`, which carries the limit:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.exceptions import CircuitTooWideError
-
-   try:
-       ensemble.run()
-   except RuntimeError as exc:
-       if isinstance(exc.__cause__, CircuitTooWideError):
-           print(f"a partition exceeds {exc.__cause__.limit} qubits")
-
-Controlling a single round
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-:meth:`~divi.qprog.ensembles.ProgramEnsemble.run_one_round` dispatches an
-already-materialised program map exactly once, and is the lower-level control
-surface behind ``run()``. It can dispatch without blocking, and lets the caller
-drive rounds:
-
-.. skip: next
-
-.. code-block:: python
-
-   ensemble.create_programs()
-   ensemble.run_one_round(blocking=False)
-   # ... do other work ...
-   ensemble.join()
-
-If you materialise a program map yourself and then call ``run()``, that map is
-used as the first round rather than being rebuilt — so calling
-``create_programs()`` beforehand is safe. It just isn't needed: ``run()``
-materialises each round for you.
-
-See :ref:`ensemble-sample-solution` for how ``sampling_backend`` restricts
-``blocking=False`` here.
-
-.. _ensemble-reporting:
-
-Progress Reporting
-------------------
-
-Every ensemble accepts a ``reporting_level`` controlling how much live progress
-is rendered. It is a :class:`~divi.qprog.ensembles.ReportingLevel`:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 80
-
-   * - Level
-     - Rows shown
-   * - ``COMPACT``
-     - Workflow/round, preparation, and batch rows. Successful program rows are
-       hidden; failing ones are revealed so they stay diagnosable. The default.
-   * - ``FULL``
-     - Workflow/round, preparation, batch, and every program row.
-   * - ``OFF``
-     - No display at all. ``round_history`` is still recorded.
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.algorithms import QAOA
-   from divi.qprog.ensembles import ReportingLevel
-
-   ensemble = PartitioningProgramEnsemble(
-       problem=problem,
-       program_factory=QAOA,
-       n_layers=2,
-       backend=backend,
-       optimizer=optimizer,
-       reporting_level=ReportingLevel.FULL,
-   )
-
-The equivalent string works too — ``reporting_level="full"`` is accepted and
-coerced — and an unrecognised value raises :class:`ValueError` rather than
-silently falling back.
-
-Setting the ``DIVI_DISABLE_PROGRESS`` environment variable to a truthy value
-(``1``, ``true``, ``yes``, ``on``) suppresses progress output from standalone
-programs and ensembles regardless of the level. Ordinary log
-messages are unaffected, and round history is still retained.
-
-Custom Ensemble Workflows
--------------------------
-
-Subclass :class:`~divi.qprog.ensembles.ProgramEnsemble` and implement
-``create_programs``. Override the state hooks for adaptive rounds and
-``aggregate_results`` for a custom return shape. The multi-round example above
-is schematic; ``make_vqe`` and its geometry helpers stand for application code.
-A one-round subclass needs only this contract:
-
-.. skip: next
-
-.. code-block:: python
-
-   class MyEnsemble(ProgramEnsemble):
-       def create_programs(self, state=None):
-           super().create_programs()
-           self.programs = {"job": make_program(self.backend)}
-
-.. _ensemble-dry-run:
-
-Inspecting an Ensemble Before Running It
-----------------------------------------
-
-:meth:`~divi.qprog.ensembles.ProgramEnsemble.dry_run` traverses every
-sub-program without execution. Call ``create_programs()``, then render the
-nested report:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.pipeline import format_dry_run
-
-   ensemble.create_programs()
-   reports = ensemble.dry_run()
-   format_dry_run(reports)
-
-``format_dry_run`` auto-selects a layout from the program count; pass
-``style="compact"``, ``"grouped"``, or ``"verbose"`` to force one.
-
-``grouped`` requires matching widths, parameter counts, and objectives;
-differences appear as ``mixed (…)`` or ``factor_range``. Recurring and one-time
-pipelines remain separate. See :ref:`dry-run` for report semantics.
-
-Cancellation and Batch Status
------------------------------
-
-Reporting levels and display suppression are described in
-:ref:`ensemble-reporting`. During a batched run, an additional status line shows
-the merged circuit count, participating programs, polling state, and backend job
-identifier.
-
-Pressing :kbd:`Ctrl-C` cancels in-flight backend work and stops the current
-round. Completed rounds remain in ``round_history``; a partial round does not
-update workflow state or start another round. Cancellation is cooperative, so
-work already completing inside a backend may still return before shutdown. A
-local simulator call already running a circuit cannot be interrupted.
-
-.. _circuit-batching:
-
-Circuit Batching
-----------------
-
-By default, :meth:`~divi.qprog.ensembles.ProgramEnsemble.run` merges submissions
-through :class:`~divi.qprog.ensembles.BatchConfig`.
-
-**How it works**
-
-Each iteration, the coordinator:
-
-1. Collects circuit submissions from all active programs (barrier-based flush).
-2. Merges them into a single payload with namespaced circuit tags.
-3. Submits the merged payload to the real backend in one call.
-4. Polls for results once (instead of N times).
-5. Demultiplexes the results back to each program by tag prefix.
-
-**Limiting batch size**
-
-By default the coordinator waits for **all** active programs to submit before
-merging circuits. Use ``max_batch_size`` to cap the number of circuits per flush:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.ensembles import BatchConfig
-
-   # Flush as soon as 50 circuits are pending (partial flush)
-   ensemble.run(batch_config=BatchConfig(max_batch_size=50))
-
-At ``max_batch_size`` the coordinator flushes immediately. The limit controls
-merge granularity, not the size of one program's submission.
-
-**Cloud submission with one merged job**
-
-Set ``max_concurrent_programs=-1`` to include the entire ensemble in one cloud
-submission, bypassing the default 256-program barrier cap:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.ensembles import BatchConfig
-
-   # All programs run concurrently -> single merged backend submission.
-   ensemble.run(
-       batch_config=BatchConfig(max_concurrent_programs=-1),
-   )
-
-A positive integer caps concurrency. It can be combined with ``max_batch_size``:
-
-.. skip: next
-
-.. code-block:: python
-
-   ensemble.run(
-       batch_config=BatchConfig(
-           max_concurrent_programs=20,   # how many programs run at once
-           max_batch_size=1024,          # cap circuits per merged call
-       ),
-   )
-
-Values above 1024 warn; the explicit ``-1`` opt-in is silent.
-
-**Disabling batching**
-
-Pass ``BatchConfig(mode=BatchMode.OFF)`` to disable batching entirely:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.ensembles import BatchConfig, BatchMode
-
-   # Each program submits circuits independently
-   ensemble.run(batch_config=BatchConfig(mode=BatchMode.OFF))
-
-   # Merged submissions (default)
-   ensemble.run()
 
 Next Steps
 ----------

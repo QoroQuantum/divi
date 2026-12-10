@@ -291,8 +291,11 @@ class ReportingLevel(str, Enum):
     """Amount of live progress shown for an ensemble workflow."""
 
     OFF = "off"
+    """No live progress."""
     COMPACT = "compact"
+    """Workflow-level progress, without a row per program."""
     FULL = "full"
+    """Workflow-level progress and one row per program."""
 
 
 class WorkflowStatus(str, Enum):
@@ -305,9 +308,13 @@ class WorkflowStatus(str, Enum):
     """
 
     COMPLETE = "complete"
+    """The round or workflow finished normally."""
     FAILED = "failed"
+    """A program or the state update raised."""
     CANCELLED = "cancelled"
+    """The run was cancelled."""
     MAX_ROUNDS = "max_rounds"
+    """The ``max_rounds`` limit stopped the run."""
 
 
 @dataclass(frozen=True)
@@ -322,10 +329,15 @@ class RoundRecord:
 
     #: Round number, counting from 1.
     number: int
+    #: Programs the round ran.
     program_count: int
+    #: Circuits the round submitted.
     circuit_count: int
+    #: Backend execution time the round added, in seconds.
     run_time: float
+    #: How the round ended.
     status: WorkflowStatus
+    #: Formatted exception of a failed round, ``None`` otherwise.
     error: str | None = None
 
 
@@ -736,7 +748,7 @@ class ProgramEnsemble(ABC):
 
         This method must be implemented by subclasses to create the quantum programs
         that will be executed as part of the ensemble. The method operates via side effects:
-        it populates `self._programs` (or `self.programs`) with a dictionary mapping
+        it populates ``self.programs`` with a dictionary mapping
         program identifiers to `QuantumProgram` instances.
 
         Implementation Notes:
@@ -744,14 +756,14 @@ class ProgramEnsemble(ABC):
               validate that no programs already exist.
             - An override must accept the state argument; `run()` passes the
               current workflow state positionally on every round.
-            - After calling super(), subclasses should populate `self.programs` or
-              `self._programs` with their program instances.
+            - After calling super(), subclasses should populate `self.programs`
+              with their program instances.
             - Program identifiers can be any hashable type (e.g., strings, tuples).
               Common patterns include strings like "program_1", "program_2" or tuples like
               ('A', 5) for partitioned problems.
 
         Side Effects:
-            - Populates `self._programs` with program instances.
+            - Populates ``self.programs`` with program instances.
 
         Raises:
             RuntimeError: If programs already exist (should call `reset()` first).
@@ -914,7 +926,6 @@ class ProgramEnsemble(ABC):
         blocking: bool = False,
         *,
         batch_config: BatchConfig = BatchConfig(),
-        _checkpoint_session: _RoundCheckpointSession | None = None,
     ):
         """
         Execute the currently materialised programs once.
@@ -935,12 +946,12 @@ class ProgramEnsemble(ABC):
                 ``BatchConfig()`` which merges all submissions via a wait-for-all
                 barrier.  Use ``BatchConfig(mode=BatchMode.OFF)`` to let each
                 program submit independently, or
-                ``BatchConfig(max_batch_size=50)`` to cap the number of circuits
-                per merged backend call.
+                ``BatchConfig(max_batch_size=50)`` to flush once 50 circuits
+                are pending.
 
                 The default barrier requires one executor thread per program,
-                so it is capped at ``256`` programs.  Larger ensembles must
-                opt into ``max_batch_size`` (bounded pool, smaller merges),
+                so more than ``256`` programs raise :class:`RuntimeError`.
+                Larger ensembles must opt into ``max_batch_size`` (bounded pool, smaller merges),
                 ``max_concurrent_programs`` (explicit pool size, ideal for
                 cloud submission of one large merged job), or
                 ``BatchMode.OFF``.
@@ -966,10 +977,19 @@ class ProgramEnsemble(ABC):
                 "sampling needs training to finish first. Pass blocking=True, "
                 "or unset sampling_backend."
             )
+        return self._start_round(blocking, batch_config, None)
+
+    def _start_round(
+        self,
+        blocking: bool,
+        batch_config: BatchConfig,
+        checkpoint_session: _RoundCheckpointSession | None,
+    ):
+        """Dispatch the materialised programs and mark them submitted."""
         dispatched = self._dispatch_round(
             blocking=blocking,
             batch_config=batch_config,
-            checkpoint_session=_checkpoint_session,
+            checkpoint_session=checkpoint_session,
         )
         # Submitted — a later run() must not treat this map as pending.
         self._programs_pending = False
@@ -1090,7 +1110,10 @@ class ProgramEnsemble(ABC):
                 propagates, so catch it and inspect them to see which round
                 failed and why. An exception raised by :meth:`update_state` is
                 recorded the same way, so a ``FAILED`` round may still have
-                executed its circuits successfully.
+                executed its circuits successfully. Also raised if an
+                ensemble is already running, or if a round has more than 256
+                programs and ``batch_config`` sets none of ``max_batch_size``,
+                ``max_concurrent_programs`` or ``BatchMode.OFF``.
         """
         if max_rounds is not None and (
             not isinstance(max_rounds, Integral) or max_rounds < 1
@@ -1176,11 +1199,7 @@ class ProgramEnsemble(ABC):
                 interrupted_checkpoint = None
                 self._total_circuit_count += checkpoint_session.recovered_circuit_count
                 self._total_run_time += checkpoint_session.recovered_run_time
-                self.run_one_round(
-                    blocking=True,
-                    batch_config=batch_config,
-                    _checkpoint_session=checkpoint_session,
-                )
+                self._start_round(True, batch_config, checkpoint_session)
                 if self._round_cancelled:
                     # Ctrl-C during the round: don't reduce partial results
                     # into the state, and don't start another round.
@@ -1344,6 +1363,20 @@ class ProgramEnsemble(ABC):
         An interrupted round resumes on the next :meth:`run`. A completed
         checkpoint also rebuilds that round's programs from their completion
         files, so :meth:`aggregate_results` works without running again.
+
+        Args:
+            checkpoint_dir: Directory the ensemble checkpointed into.
+            subdirectory: A specific round checkpoint to restore instead of the
+                latest. Defaults to ``None``.
+
+        Returns:
+            ProgramEnsemble: Returns self for method chaining.
+
+        Raises:
+            RuntimeError: If the ensemble is running or already holds
+                materialised programs.
+            CheckpointNotFoundError: If no valid ensemble checkpoint is found.
+            ValueError: If the checkpoint was written by another ensemble type.
         """
         if self._executor is not None:
             raise RuntimeError("Cannot restore an ensemble while it is running.")
@@ -1615,18 +1648,18 @@ class ProgramEnsemble(ABC):
         EXPECTATION jobs are dispatched. Two usage paths:
 
         * ``params_per_program=None``: each sub-program uses its own
-          ``_best_params`` (typically populated by a prior ``run()`` or a
+          ``best_params`` (typically populated by a prior ``run()`` or a
           loaded checkpoint). A program with no trained parameters raises
           :class:`RuntimeError` upfront with the program ID.
         * ``params_per_program={program_id: params, ...}``: per-program
           parameter sets. Unknown program IDs raise :class:`ValueError`.
           Program IDs that are present in the ensemble but missing from
-          the dict fall back to that program's own ``_best_params`` and
+          the dict fall back to that program's own ``best_params`` and
           emit a :class:`UserWarning` listing the fallbacks (silence with
           ``suppress_strict_warning=True``).
 
         Mirrors :meth:`run` for everything else — executor pool sizing,
-        merged batching via :class:`_BatchCoordinator`, progress UI,
+        merged batching, progress UI,
         cancellation, and the blocking / non-blocking return contract.
         No optimizer state on any sub-program is mutated.
 
@@ -1649,7 +1682,7 @@ class ProgramEnsemble(ABC):
         Raises:
             RuntimeError: If the ensemble has no programs, if it is
                 already running, or if a sub-program has no parameters
-                available (no dict entry and empty ``_best_params``).
+                available (no dict entry and no ``best_params``).
             ValueError: If ``params_per_program`` contains unknown program
                 IDs, or any resolved parameter set has the wrong shape
                 for its sub-program's ``n_layers * n_params_per_layer``.

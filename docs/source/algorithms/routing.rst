@@ -5,7 +5,7 @@ Divi provides specialised :class:`~divi.qprog.problems.TSPProblem` and
 :class:`~divi.qprog.problems.CVRPProblem` classes for solving routing
 problems with QAOA.  Both are :class:`~divi.qprog.problems.QAOAProblem`
 subclasses and work with the same ``QAOA`` constructor described in
-:doc:`combinatorial_optimization_qaoa_pce`. With the default
+:doc:`combinatorial_optimisation_qaoa`. With the default
 ``encoding="one_hot"``, they implement the
 **Constraint-Enhanced QAOA** (CE-QAOA) protocol [#onah2025]_, which uses
 block one-hot encoding with W-state initialisation and an XY mixer, which keep
@@ -338,7 +338,7 @@ Next Steps
 
 - Run the ``tutorials/routing/ce_qaoa_routing.py`` tutorial
 - Explore the :doc:`../api_reference/qprog/optimizers`
-- See :doc:`combinatorial_optimization_qaoa_pce` for general QAOA usage
+- See :doc:`combinatorial_optimisation_qaoa` for general QAOA usage
 
 References
 ----------

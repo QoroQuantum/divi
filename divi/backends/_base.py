@@ -161,8 +161,15 @@ def _encode_observables(observables: Sequence[str]) -> dict[str, Any]:
 
 
 class CircuitRunner(ABC):
-    """
-    A generic interface for anything that can "run" quantum circuits.
+    """A generic interface for anything that can "run" quantum circuits.
+
+    Args:
+        shots: Measurement shots per circuit.
+        track_depth: Whether to record each submitted batch's circuit depths in
+            :attr:`depth_history`.
+
+    Raises:
+        ValueError: If ``shots`` is not a positive integer.
     """
 
     def __init__(self, shots: int, track_depth: bool = False):

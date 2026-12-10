@@ -619,6 +619,11 @@ class MeasurementStage(BundleStage):
                 to split shots across, so it is not applied there and ``expand``
                 emits a ``UserWarning`` saying so. When ``None`` (default),
                 every group is submitted with the backend's full shot count.
+
+        Raises:
+            ValueError: If ``grouping_strategy`` is not a known strategy, or a
+                shadow strategy is combined with ``shot_distribution`` or with
+                a ``COUNTS`` or ``PROBS`` ``result_format_override``.
         """
         super().__init__(name=type(self).__name__)
         if grouping_strategy not in (*_GROUPING_STRATEGY_NAMES, None):

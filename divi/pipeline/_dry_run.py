@@ -62,13 +62,10 @@ class StageInfo:
     ``"MeasurementStage"``). This is the value to match when checking a
     pipeline's composition via ``[s.name for s in report.stages]``."""
 
-    axis: str | None
+    axis: str
     """The result-key axis this stage fans out over — the stage's ``axis_name``
     (``"param_set"``, ``"twirl"``, ``"obs_group"``), and what the rendered tree
-    shows in brackets.
-
-    A stage that declares no axis falls back to its own name, so ``None`` is
-    rare."""
+    shows in brackets. A stage that declares no axis uses its own name."""
 
     factor: float
     """Ratio of logical circuits after this stage to circuits before it.
@@ -217,6 +214,7 @@ class DryRunReport:
         )
 
 
+#: Dry-run reports of an ensemble: ``{program_id: {pipeline_name: DryRunReport}}``.
 EnsembleReports: TypeAlias = dict[Hashable, dict[str, DryRunReport]]
 
 

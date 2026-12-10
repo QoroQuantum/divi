@@ -23,51 +23,34 @@ each contribute their own derivative. A stage you wrote yourself takes part
 too (see :ref:`differentiating-through-a-stage`).
 
 On a backend that estimates expectation values natively, without a noise model,
-and offers adjoint differentiation (:attr:`~divi.backends.CircuitRunner.supports_vjp`),
-Divi computes the gradient that way: one submission per gradient, however
-many parameters the circuit has, and no separate run for the loss, which the same
-submission returns. The pipeline must run one measured circuit per parameter set
-(or per data sample), bind parameters last, and allocate no per-group shots. Every
-stage must also leave the circuits for the backend to differentiate: the built-in
-spec, preprocessing, data-binding, measurement and parameter-binding stages do, and
-twirling and error mitigation, which rewrite the circuits, do not. A stage you wrote
-yourself does not by default; set its
-:attr:`~divi.pipeline.Stage.preserves_adjoint` to ``True`` if it leaves the
-circuits as they are.
-Where the loss is not linear in the expectation values, as a supervised data-binding
-loss is not, Divi runs the circuits once first so that the adjoint job is weighted
-by the loss's slopes. In a :class:`~divi.qprog.ensembles.ProgramEnsemble`
-these submissions go straight to the backend rather than into merged batches, and
-the progress display shows no batch row for them.
+and offers adjoint differentiation
+(:attr:`~divi.backends.CircuitRunner.supports_vjp`), Divi computes the gradient
+that way: one submission per gradient, however many parameters the circuit has,
+and the same submission returns the loss. The pipeline must run one measured
+circuit per parameter set (or per data sample), bind parameters last, and
+allocate no per-group shots, so a ``shot_distribution`` falls back to the
+parameter-shift rule. Error mitigation and twirling rewrite the circuits, so
+they rule adjoint differentiation out; a stage you wrote yourself must set its
+:attr:`~divi.pipeline.Stage.preserves_adjoint` to ``True`` to take part. In a
+:class:`~divi.qprog.ensembles.ProgramEnsemble`, adjoint submissions go straight
+to the backend rather than into merged batches, and the progress display shows
+no batch row for them.
 
-Otherwise Divi uses the parameter-shift rule, which evaluates the function at
-shifted parameter values, all in one batch, together with the unshifted run that
-gives the loss, so the loss and its gradient come from the same measurements.
-Divi also falls back to it when the backend cannot differentiate the circuit, for
-example on a simulator other than Maestro's QCSim statevector. A gradient job
-that fails on the Qoro Service for any other reason raises its error.
-
-Hessians use the parameter-shift rule, together with the curvature of the stages
-that are not linear in their results. Where adjoint differentiation applies, the
-rule is applied to the adjoint gradients: one adjoint job over the shifted points,
-run after one submission of the same points where the loss is not linear in the
-expectation values, and the gradient is the one at the unshifted parameters. The
-values at the shifted points also give the Jacobian of the expectation values,
-which carries the loss's curvature. Otherwise the rule is applied twice, to the expectation values, from
-one submission of every pair of shifted points. That grid holds two independent
-estimates of each tangent, so with sampled expectation values both the gradient
-and the Hessian are unbiased: the Hessian takes the symmetrised product of the
-two estimates in place of a noisy tangent multiplied by itself, and its gradient
-is their mean.
+Otherwise Divi uses the parameter-shift rule, which evaluates the loss at
+shifted parameter values in one batch together with the unshifted run, so the
+loss and its gradient come from the same measurements. Divi also falls back to
+it when the backend cannot differentiate the circuit, for example on a simulator
+other than Maestro's QCSim statevector. A gradient job that fails on the Qoro
+Service for any other reason raises its error. Hessians use the parameter-shift
+rule too.
 
 A run has no derivative, and raises :class:`~divi.pipeline.ContractViolation`
 before submitting anything, when it reads raw histograms, draws
 ``estimator_samples``, samples its Hamiltonians (stochastic trotterisation),
 mitigates with QuEPP, or uses a mitigation protocol that needs bound
-parameters. A program whose parameters have no known frequencies, so that its
-shift rule is declared rather than derived, is also refused when error
-mitigation such as zero-noise extrapolation rewrites its circuits: folding
-changes the frequencies the declared rule was written for.
+parameters. A program whose parameters have no known frequencies is also
+refused when error mitigation such as zero-noise extrapolation rewrites its
+circuits.
 
 .. note::
 
@@ -117,7 +100,8 @@ Program-Specific Constraints
 - A loss computed from raw measurement counts has no gradient, so it needs a
   gradient-free optimizer.
 - Checkpointing requires a
-  :class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
+  :class:`~divi.qprog.optimizers.CheckpointableOptimizer`; check with
+  ``isinstance(optimizer, CheckpointableOptimizer)``. See
   :doc:`resuming_long_runs`.
 
 .. _rosalin-optimizer:
@@ -213,17 +197,10 @@ still small.
 Inspecting Optimizer Results
 ----------------------------
 
-After running a variational algorithm, the loss history is available directly
-on the program object via
-:attr:`~divi.qprog.VariationalQuantumAlgorithm.min_losses_per_iteration` and
-:attr:`~divi.qprog.VariationalQuantumAlgorithm.losses_history` — see
-:ref:`reading results <reading-results>` in core concepts for their
-semantics and types.
-
-Beyond the loss history, you can inspect the raw result object returned by the
-underlying optimizer
-via the ``optimize_result`` attribute.
-This exposes optimizer-specific diagnostics such as:
+The loss history is described under
+:ref:`reading results <reading-results>` in core concepts. The raw result object
+returned by the underlying optimizer is available as ``optimize_result``, which
+exposes diagnostics such as:
 
 - ``nfev`` – number of cost-function evaluations
 - ``njev`` – number of Jacobian (gradient) evaluations (gradient-based optimizers)
@@ -248,7 +225,7 @@ Next Steps
 ----------
 
 - `tutorials/ <https://github.com/QoroQuantum/divi/tree/main/tutorials>`_ — runnable examples
-- :doc:`../algorithms/ground_state_energy_estimation_vqe` and :doc:`../algorithms/combinatorial_optimization_qaoa_pce` — algorithm-specific guidance
+- :doc:`../algorithms/ground_state_energy_estimation_vqe` and :doc:`../algorithms/combinatorial_optimisation_qaoa` — algorithm-specific guidance
 - :doc:`program_ensembles` — optimizers in large-scale sweeps and ensembles
 
 References

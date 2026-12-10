@@ -5,7 +5,7 @@
 """Binary polynomial types, normalisation, and JIT-compiled evaluation kernels.
 
 Handles HUBO/QUBO inputs, normalises them to :class:`BinaryPolynomialProblem`,
-and provides the compiled evaluators that PCE scores it with.
+and provides compiled evaluators for it.
 """
 
 import numbers
@@ -132,7 +132,13 @@ def _normalize_hubo_term_key(term: Any) -> HUBOTerm:
 
 
 def hubo_to_binary_polynomial(hubo: HUBOProblemTypes) -> dimod.BinaryPolynomial:
-    """Convert HUBO input to a dimod BinaryPolynomial with BINARY vartype."""
+    """Convert HUBO input to a dimod BinaryPolynomial with BINARY vartype.
+
+    Raises:
+        ValueError: If a ``BinaryPolynomial`` is not binary, a term key is not
+            a tuple or frozenset or repeats a variable, or the input type is
+            unsupported.
+    """
     if isinstance(hubo, dimod.BinaryPolynomial):
         if hubo.vartype != dimod.Vartype.BINARY:
             raise ValueError(
@@ -152,7 +158,12 @@ def hubo_to_binary_polynomial(hubo: HUBOProblemTypes) -> dimod.BinaryPolynomial:
 
 
 def qubo_to_binary_polynomial(qubo: QUBOProblemTypes) -> dimod.BinaryPolynomial:
-    """Convert supported QUBO inputs to a binary polynomial."""
+    """Convert supported QUBO inputs to a binary polynomial.
+
+    Raises:
+        ValueError: If a ``BinaryQuadraticModel`` is not binary, or the input
+            fails the checks of :func:`qubo_to_matrix`.
+    """
     if isinstance(qubo, dimod.BinaryQuadraticModel):
         if qubo.vartype != dimod.Vartype.BINARY:
             raise ValueError(
@@ -191,7 +202,19 @@ def normalize_binary_polynomial_problem(
     *,
     variable_order: tuple[Hashable, ...] | list[Hashable] | None = None,
 ) -> BinaryPolynomialProblem:
-    """Normalise QUBO/HUBO input into canonical binary-polynomial representation."""
+    """Normalise QUBO/HUBO input into canonical binary-polynomial representation.
+
+    Args:
+        problem: QUBO or HUBO input.
+        variable_order: Order of the variables as qubits. Defaults to
+            integers ascending, other labels by ``repr``.
+
+    Raises:
+        ValueError: If ``variable_order`` repeats a variable or does not name
+            exactly the problem's variables, or the input fails the checks of
+            :func:`qubo_to_binary_polynomial` or
+            :func:`hubo_to_binary_polynomial`.
+    """
     if isinstance(problem, QUBOProblemTypes):
         polynomial = qubo_to_binary_polynomial(problem)
     else:

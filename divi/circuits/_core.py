@@ -166,9 +166,8 @@ def flatten_observable_tuple(
     return union, [part.tolist() for part in np.split(slots, bounds)]
 
 
-# Canonical precision for QASM parameter rendering, threaded
-# through every MetaCircuit-producing path. Users override per-program
-# via ``QuantumProgram(precision=...)``.
+#: Default precision of numeric parameter values rendered into QASM; a program
+#: overrides it with ``QuantumProgram(precision=...)``.
 DEFAULT_PRECISION = 8
 
 

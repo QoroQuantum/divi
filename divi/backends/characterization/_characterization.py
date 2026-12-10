@@ -11,13 +11,12 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from numbers import Integral
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 import requests
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
     StrictFloat,
@@ -432,7 +431,7 @@ class CharacterizationResult:
 
         It is :attr:`recommended_layers` unless another layer count draws an
         optimal assignment markedly more often. ``None`` when no layer count
-        was sampled, or the report predates the field.
+        was sampled or the report omits it.
         """
         return self.qaoa.get("recommended_layers_for_sampling")
 
@@ -441,7 +440,7 @@ class CharacterizationResult:
         """Probability that a uniform pick over the assignments the circuit reaches is optimal.
 
         The baseline for each layer count's ``p_ground``. ``None`` without
-        the full statevector, or when the report predates the field.
+        the full statevector, or when the report omits it.
         """
         return self.qaoa.get("uniform_p_ground")
 
@@ -643,19 +642,21 @@ def _plain_list(value: Any) -> Any:
     return value.tolist() if isinstance(value, np.ndarray) else value
 
 
-_Int = Annotated[StrictInt, BeforeValidator(_plain_integer)]
-
-
-class _Ansatz(BaseModel):
+class CharacterizationAnsatz(BaseModel):
     """QAOA ansatz-shape controls (:attr:`CharacterizationOptions.ansatz`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     mixer: Literal["x", "xy", "I"] | None = None
-    layers: _Int | None = Field(default=None, gt=0)
+    """Mixer: ``"x"``, ``"xy"`` (Hamming-weight preserving) or ``"I"`` (none)."""
+
+    layers: StrictInt | None = Field(default=None, gt=0)
+    """Requested QAOA layer count."""
+
+    _plain_layers = field_validator("layers", mode="before")(_plain_integer)
 
 
-class _Constraint(BaseModel):
+class CharacterizationConstraint(BaseModel):
     """A single constraint descriptor (:attr:`CharacterizationOptions.constraints`)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -667,11 +668,24 @@ class _Constraint(BaseModel):
         "inequality",
         "equality",
     ]
-    bound: StrictFloat | StrictInt
-    qubits: list[Annotated[_Int, Field(ge=0)]] | None = None
-    weights: dict[Annotated[_Int, Field(ge=0)], StrictFloat | StrictInt] | None = None
+    """Constraint kind; see :attr:`CharacterizationOptions.constraints`."""
 
-    _plain_qubits = field_validator("qubits", mode="before")(_plain_list)
+    bound: StrictFloat | StrictInt
+    """Cardinality or weighted-sum bound."""
+
+    qubits: list[StrictInt] | None = None
+    """Variable indices the constraint applies to; all when ``None``. Each
+    index is non-negative."""
+
+    weights: dict[StrictInt, StrictFloat | StrictInt] | None = None
+    """Weight of each non-negative variable index, for ``"inequality"`` and
+    ``"equality"``."""
+
+    @field_validator("qubits", mode="before")
+    @classmethod
+    def _plain_qubits(cls, v):
+        v = _plain_list(v)
+        return [_plain_integer(q) for q in v] if isinstance(v, list) else v
 
     @field_validator("weights", mode="before")
     @classmethod
@@ -679,7 +693,9 @@ class _Constraint(BaseModel):
         """Accept the string keys a JSON round-trip produces."""
         if isinstance(v, dict):
             return {
-                int(k) if isinstance(k, str) and k.lstrip("-").isdigit() else k: w
+                int(k)
+                if isinstance(k, str) and k.lstrip("-").isdigit()
+                else _plain_integer(k): w
                 for k, w in v.items()
             }
         return v
@@ -688,6 +704,8 @@ class _Constraint(BaseModel):
     def _require_weights(self) -> Self:
         if self.type in ("inequality", "equality") and not self.weights:
             raise ValueError(f"'{self.type}' requires a non-empty 'weights' mapping.")
+        if any(i < 0 for i in [*(self.qubits or ()), *(self.weights or {})]):
+            raise ValueError("Constraint variable indices must be non-negative.")
         return self
 
 
@@ -704,7 +722,7 @@ class CharacterizationOptions(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
-    constraints: list[_Constraint] | None = None
+    constraints: list[CharacterizationConstraint] | None = None
     """Constraint descriptors, each a dict ``{"type": ..., "bound": ...}``.
 
     Supported ``type`` values:
@@ -727,7 +745,7 @@ class CharacterizationOptions(BaseModel):
         ]
     """
 
-    ansatz: _Ansatz | None = None
+    ansatz: CharacterizationAnsatz | None = None
     """Ansatz configuration dict (e.g. ``{"mixer": "x", "layers": 1}``).
 
     ``layers`` is the requested layer count. Supported ``mixer`` values are

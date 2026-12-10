@@ -76,7 +76,11 @@ def _resolve_edges_nodes_and_width(
 
 
 def x_mixer(n_qubits: int) -> SparsePauliOp:
-    """Return the standard QAOA X mixer ``sum_i X_i``."""
+    """Return the standard QAOA X mixer ``sum_i X_i``.
+
+    Raises:
+        ValueError: If ``n_qubits`` is negative.
+    """
     if n_qubits < 0:
         raise ValueError("n_qubits must be non-negative.")
     return SparsePauliOp.from_list(
@@ -96,6 +100,11 @@ def xy_mixer(
     The graph nodes must be integer qubit indices. Terms follow the edge
     order, XX then YY per edge. ``n_qubits`` may be provided to preserve
     isolated trailing qubits.
+
+    Raises:
+        TypeError: If a graph node is not an integer.
+        ValueError: If a graph node is negative or ``n_qubits`` is smaller
+            than the largest node requires.
     """
     edges, _, n_qubits = _resolve_edges_nodes_and_width(graph, n_qubits, "xy_mixer")
     return SparsePauliOp.from_list(
@@ -112,6 +121,9 @@ def bit_driver(n_qubits: int, b: int) -> SparsePauliOp:
 
     ``b=1`` returns ``+sum_i Z_i`` (rewards bitstrings with majority 1s);
     ``b=0`` returns ``-sum_i Z_i`` (rewards bitstrings with majority 0s).
+
+    Raises:
+        ValueError: If ``b`` is not 0 or 1, or ``n_qubits`` is negative.
     """
     if b not in (0, 1):
         raise ValueError(f"'b' must be either 0 or 1, got {b}")
@@ -147,6 +159,13 @@ def edge_driver(
 
     The graph nodes must be integer qubit indices. ``n_qubits`` may be
     provided to preserve isolated trailing qubits.
+
+    Raises:
+        TypeError: If a graph node is not an integer.
+        ValueError: If ``reward`` has an entry outside the four 2-bit
+            bitstrings or holds only one of ``"01"`` and ``"10"``, a graph node
+            is negative, or ``n_qubits`` is smaller than the largest node
+            requires.
     """
     allowed = {"00", "01", "10", "11"}
     bad = [e for e in reward if e not in allowed]

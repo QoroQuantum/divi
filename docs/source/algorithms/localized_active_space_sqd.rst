@@ -27,42 +27,6 @@ Each macro-cycle re-optimises the orbitals in the atomic-orbital basis, so a
 restricted DFT object (``dft.RKS``, ``dft.ROKS``) supplies starting orbitals
 only; its functional enters no energy.
 
-**Open-shell molecules** (radicals, ions, high-spin ground states) take a
-closed-shell core: the ``2S`` singly occupied orbitals, the highest occupied
-ones in ROHF order, must all be active, and the fragments' ``n_alpha - n_beta``
-must sum to ``spin``. Automatic fragmentation localises the singly occupied
-orbitals apart from the doubly occupied ones and gives each fragment one
-unpaired electron per singly occupied orbital it holds, unless ``local_spins``
-sets otherwise. ``n_active_orbitals`` takes as many occupied orbitals as
-virtual ones, so name a mostly singly occupied active space with
-``active_orbitals``. Build the molecule with a non-negative ``spin``;
-unrestricted mean fields (UHF, UKS) are rejected. A molecule's states all share
-its ``S_z``, so lower-spin states of a high-spin ground state (the singlets of
-triplet O2, say) need the molecule built with the lower ``spin``.
-
-.. code-block:: python
-
-   from pyscf import gto
-   from divi.backends import MaestroSimulator
-   from divi.qprog.ensembles.lassqd import LASSQD
-   from divi.qprog.ensembles.lassqd import FragmentationConfig, FragmentSpec
-   from divi.qprog.problems import MolecularProblem
-
-   # NH2, a doublet: orbitals 0-3 doubly occupied, 4 singly occupied in ROHF.
-   mol = gto.M(
-       atom="N 0 0 0; H 0 0.8 0.6; H 0 -0.8 0.6", basis="sto-3g", spin=1, verbose=0
-   )
-   ensemble = LASSQD(
-       MolecularProblem.from_molecule(mol),
-       fragmentation=FragmentationConfig(
-           active_spaces=[FragmentSpec(orbitals=(3, 4, 5), n_alpha=2, n_beta=1)],
-       ),
-       seed=0,
-       backend=MaestroSimulator(shots=2000),
-   )
-   ensemble.run(max_rounds=3)
-   print(ensemble.energy)
-
 :class:`~divi.qprog.ensembles.lassqd.LASSQD` subclasses
 :class:`~divi.qprog.ensembles.ProgramEnsemble`; multi-round execution, progress
 reporting and circuit batching are in
@@ -99,6 +63,10 @@ fragment's own, so the energy is comparable to full configuration interaction
    print(type(ensemble.preparation).__name__)  # CCSDPreparation
    ensemble.run(max_rounds=2)
    print(f"Energy: {ensemble.energy:.6f} Ha")
+
+The examples on this page run below :class:`~divi.qprog.ensembles.lassqd.SQDConfig`'s
+defaults (``n_batches=15``, ``batch_size=170``, ``n_recovery_iterations=6``)
+for speed.
 
 LUCJ, CCSD and VQE Preparation
 --------------------------------
@@ -154,26 +122,6 @@ final sample. The configured strategy is ``ensemble.preparation``. The
 with the other preparations. Set the VQE iteration count with
 ``VQEPreparation(max_iterations=...)`` and the ansatz options on the ansatz
 itself, e.g. ``VQEPreparation(ansatz=LUCJAnsatz(trailing_rotation=True), ...)``.
-
-.. important::
-
-   - Examples here run below :class:`~divi.qprog.ensembles.lassqd.SQDConfig`'s
-     defaults (``n_batches=15``, ``batch_size=170``,
-     ``n_recovery_iterations=6``) for speed.
-   - Each batch samples at most ``batch_size`` alpha and beta half-strings, so
-     its subspace holds at most ``batch_size**2`` determinants. The ``n_batches``
-     subspaces compete rather than pool.
-   - ``carryover_cutoff`` is on by default; ``None`` gives conventional SQD,
-     whose energies can oscillate (:ref:`lassqd-carryover`).
-   - ``extension`` defaults to ``"auto"``, which runs ``"singles"`` (Ext-SQD,
-     arXiv:2411.00468): once per round, every significant string gains those one
-     electron move away. Fragments over 16384 determinants must set
-     ``max_dim``, checked before any circuit runs. ``extension=None`` gives
-     plain SQD.
-   - ``stop_reason == COMPLETE`` means the energy stopped *changing*, not that
-     it is accurate.
-   - An energy equal to the mean field means the subspace held only the
-     reference determinant; the workflow warns.
 
 Explicit Fragment Specification
 --------------------------------
@@ -231,6 +179,48 @@ to choose which fragment carries a charge, use explicit
        max_orbitals_per_fragment=2,
    )
 
+Open-Shell Molecules
+--------------------
+
+Radicals, ions and high-spin ground states take a closed-shell core: the ``2S``
+singly occupied orbitals, the highest occupied ones in ROHF order, must all be
+active, and the fragments' ``n_alpha - n_beta`` must sum to ``spin``. Build the
+molecule with a non-negative ``spin``; unrestricted mean fields (UHF, UKS) are
+rejected.
+
+Automatic fragmentation localises the singly occupied orbitals apart from the
+doubly occupied ones and gives each fragment one unpaired electron per singly
+occupied orbital it holds, unless ``local_spins`` sets otherwise.
+``n_active_orbitals`` takes as many occupied orbitals as virtual ones, so name a
+mostly singly occupied active space with ``active_orbitals``.
+
+A molecule's states all share its ``S_z``, so lower-spin states of a high-spin
+ground state (the singlets of triplet O2, say) need the molecule built with the
+lower ``spin``.
+
+.. code-block:: python
+
+   from pyscf import gto
+   from divi.backends import MaestroSimulator
+   from divi.qprog.ensembles.lassqd import LASSQD
+   from divi.qprog.ensembles.lassqd import FragmentationConfig, FragmentSpec
+   from divi.qprog.problems import MolecularProblem
+
+   # NH2, a doublet: orbitals 0-3 doubly occupied, 4 singly occupied in ROHF.
+   mol = gto.M(
+       atom="N 0 0 0; H 0 0.8 0.6; H 0 -0.8 0.6", basis="sto-3g", spin=1, verbose=0
+   )
+   ensemble = LASSQD(
+       MolecularProblem.from_molecule(mol),
+       fragmentation=FragmentationConfig(
+           active_spaces=[FragmentSpec(orbitals=(3, 4, 5), n_alpha=2, n_beta=1)],
+       ),
+       seed=0,
+       backend=MaestroSimulator(shots=2000),
+   )
+   ensemble.run(max_rounds=3)
+   print(ensemble.energy)
+
 .. _lassqd-rounds-and-results:
 
 Rounds Are Macro-Cycles
@@ -254,7 +244,11 @@ at a saddle point, step off it and continue. Key results:
 - ``ensemble.round_reports`` — energy change, SQD subspace sizes, orbital-solve
   diagnostics, and timings. ``report.summary()`` renders one line.
 - ``ensemble.stop_reason`` — ``COMPLETE``, ``MAX_ROUNDS``, ``FAILED``, or
-  ``CANCELLED``.
+  ``CANCELLED``. ``COMPLETE`` means the energy stopped *changing*, not that it
+  is accurate.
+
+An energy equal to the mean field means the subspace held only the reference
+determinant; the workflow warns.
 
 Reports are recorded after reduction, so an interrupted reduction can appear in
 ``round_history`` without a report. Lifecycle and cancellation are in
@@ -330,36 +324,33 @@ orbitals. A singlet–triplet gap:
    print(f"T1 - S0: {gap * 27.2114:.3f} eV")
 
 - **Labels.** ``electronic_states`` maps ``(multiplicity, index)`` to an
-  :class:`~divi.qprog.ensembles.lassqd.ElectronicState`, ordered by energy.
-  ``index`` counts within one spin from 0, in energy order after the first
-  round's orbital update: S0 is ``(1, 0)``, S1 ``(1, 1)``, T1 ``(3, 0)``. Later
-  rounds keep each label with the same state, matched by CI-vector overlap, so
-  when states cross, labels and state-averaging weights follow the states, not
-  the energy order. States across two fragments are labelled by energy order
-  every round.
+  :class:`~divi.qprog.ensembles.lassqd.ElectronicState`, ordered by energy:
+  S0 is ``(1, 0)``, S1 ``(1, 1)``, T1 ``(3, 0)``. Indices are fixed by energy
+  order after the first round's orbital update; later rounds keep each label
+  with the same state, matched by CI-vector overlap, even when states cross.
+  Across two fragments, labels follow energy order every round.
 - **Orbitals.**
-  :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate` relaxes the orbitals
-  for a weighted average of the states (default: each root equally, a triplet
-  counting once), as SA-CASSCF does.
+  :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate` relaxes the
+  orbitals for a weighted average of the states (default: each root equally, a
+  triplet counting once), as SA-CASSCF does.
   :class:`~divi.qprog.ensembles.lassqd.FixedOrbitals` keeps the input orbitals.
   The other updates relax for the lowest state only and warn.
-- **Symmetry.** Build the molecule with
-  ``symmetry=True`` (or pass a mean field with symmetry-adapted orbitals) and
-  the state-averaged orbitals keep the abelian point group PySCF works in: the
-  molecule's own group when abelian, D2h or C2v for a linear molecule, otherwise
-  the largest abelian subgroup (NH3 keeps Cs, not C3v). A solve that breaks
-  the abelian group warns.
-- **Energies.** ``energy`` is always the lowest requested state's, of whichever
-  spin. Under state averaging the macro-cycle converges on the average,
-  reported as each round's ``averaged_energy``.
+- **Symmetry.** With ``symmetry=True`` on the molecule (or symmetry-adapted
+  orbitals in the mean field), state-averaged orbitals keep the abelian point
+  group PySCF works in: the molecule's own group when abelian, D2h or C2v for a
+  linear molecule, otherwise the largest abelian subgroup (NH3 keeps Cs). A
+  solve that breaks the group warns.
+- **Energies.** ``energy`` is the lowest requested state's, of whichever spin.
+  Under state averaging the macro-cycle converges on the average, reported as
+  each round's ``averaged_energy``.
 - **Coverage.** The circuit samples the ground state, so excited states rely on
   the default extension, ``"auto"`` (singles).
-- **Spin** is targeted by ``lambda_penalty``. A root nearer another spin is left
-  out, with a warning, so a subspace short of states of one spin returns fewer
-  than were requested. A state can still be partly contaminated, so each
-  reports its ``spin_square``, and a warning names any that misses.
-- **Fragments.** With one fragment, everything above applies. With two, see
-  :ref:`lassqd-states-across-fragments`; more are rejected.
+- **Spin.** ``lambda_penalty`` targets each multiplicity. A root nearer another
+  spin is left out with a warning, so a short subspace returns fewer states than
+  requested. Each state reports its ``spin_square``, and a warning names any
+  that misses.
+- **Fragments.** One fragment supports everything above. Two fragments are
+  covered in :ref:`lassqd-states-across-fragments`; more are rejected.
 
 .. _lassqd-states-across-fragments:
 
@@ -646,8 +637,18 @@ old orbital. ``carryover_mapping`` chooses the pairing:
 Guaranteeing a Floor, and Stopping Early
 ------------------------------------------
 
-Three further :class:`~divi.qprog.ensembles.lassqd.SQDConfig` knobs shape the
-subspace rather than its size.
+Each batch samples at most ``batch_size`` alpha and beta half-strings, so its
+subspace holds at most ``batch_size**2`` determinants. The ``n_batches``
+subspaces compete rather than pool.
+
+Further :class:`~divi.qprog.ensembles.lassqd.SQDConfig` options extend the
+subspace, fix which determinants it keeps, and end recovery early.
+
+``extension`` defaults to ``"auto"``, which runs ``"singles"`` (Ext-SQD,
+arXiv:2411.00468): once per round, every significant string gains those one
+electron move away. ``"doubles"`` also adds two-electron moves. Fragments over
+16384 determinants must set ``max_dim``, checked before any circuit runs.
+``extension=None`` gives plain SQD.
 
 ``include_reference`` (on by default) keeps the fragment's aufbau reference
 determinant in every batch, so a fragment's SQD energy cannot land above

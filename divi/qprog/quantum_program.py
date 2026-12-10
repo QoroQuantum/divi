@@ -52,32 +52,16 @@ from divi.reporting._session import get_current_run_scope
 class QuantumProgram(ABC):
     """Abstract base class for quantum programs.
 
-    Subclasses must implement:
-        - run(): Execute the quantum algorithm
+    Subclasses must implement :meth:`run`, which executes the quantum
+    algorithm.
 
-    **Program-author extension hooks** (override as needed):
-
-    - ``_spec_stage()`` — Returns the :class:`~divi.pipeline.SpecStage` that
-      converts the seed into a :class:`~divi.circuits.MetaCircuit` batch.
-      Default returns :class:`~divi.pipeline.stages.CircuitSpecStage`;
-      override with :class:`~divi.pipeline.stages.TrotterSpecStage` for
-      Hamiltonian-seeded programs (QAOA, TimeEvolution).
-
-    - ``_initial_spec()`` — Returns the seed passed into ``_spec_stage()``.
-      The base raises ``NotImplementedError``; any subclass that calls
-      :meth:`evaluate` must implement it.
-      :class:`~divi.qprog.VariationalQuantumAlgorithm` returns its cost
-      ansatz; QAOA / TimeEvolution return their Hamiltonian.  Programs that
-      never call ``evaluate`` (e.g. those that assemble their own pipeline
-      inside ``run``) do not need to implement this method.
-
-    Note: ``_spec_stage`` and ``_initial_spec`` are intentionally not
-    abstract — ``_spec_stage`` has a working default, and ``_initial_spec``
-    is only required by programs that use ``evaluate``.
+    A program whose seed is a Hamiltonian rather than a prepared circuit
+    supplies its own first pipeline stage.  A program that calls
+    :meth:`evaluate` must also supply the seed fed into that stage; the base
+    class raises :class:`NotImplementedError` when it is missing.
 
     Attributes:
         backend: The quantum circuit execution backend.
-        _seed: Random seed for reproducible results.
     """
 
     n_qubits: int
@@ -134,12 +118,16 @@ class QuantumProgram(ABC):
                 :class:`~divi.pipeline.DiviPerformanceWarning` from this
                 program's pipelines (e.g. exhaustive-QuEPP scaling or
                 bind-before-mitigation hints). Defaults to False.
+            **kwargs: ``qem_protocol`` (:class:`~divi.circuits.qem.QEMProtocol`
+                or ``None``): error-mitigation protocol applied to this
+                program's pipelines. ``None`` applies no mitigation.
 
         Raises:
-            ValueError: If ``backend`` is ``None`` or ``precision`` is not an
-                integer of at least 1.
+            ValueError: If ``backend`` is ``None``, ``precision`` is not an
+                integer of at least 1, or ``seed`` is not an integer or ``None``.
             TypeError: If ``qem_protocol`` is given and is not a
-                :class:`~divi.circuits.qem.QEMProtocol`.
+                :class:`~divi.circuits.qem.QEMProtocol`, or any other keyword
+                argument is passed.
         """
         if backend is None:
             raise ValueError("QuantumProgram requires a backend.")
@@ -367,8 +355,7 @@ class QuantumProgram(ABC):
         Collects the fan-out factor, per-stage metadata, and total circuit
         count into a dict of :class:`~divi.pipeline.DryRunReport` objects keyed
         by pipeline name. Covers the program's own routines and any auxiliary
-        metric/overlap pipelines the optimizer drives per evaluation (see
-        :meth:`_preprocessors`). Pass the returned dict to
+        metric/overlap pipelines the optimizer drives per evaluation. Pass the returned dict to
         :func:`~divi.pipeline.format_dry_run` for the tree output.
 
         Uses the analytic dry path by default, trading circuit generation for
@@ -661,8 +648,13 @@ class QuantumProgram(ABC):
             ``return_variance=True``.
 
         Raises:
+            ValueError: If both ``shots`` and ``estimator_samples`` are given,
+                or ``estimator_samples`` is not a positive integer or one
+                positive integer per parameter set.
             ContractViolation: If the preprocessor's pipeline leaves several
                 results for one parameter set; see :meth:`evaluate_by_branch`.
+            NotImplementedError: If the program does not declare a pipeline
+                seed.
         """
         values = self._run_preprocessor(
             params,
@@ -749,7 +741,25 @@ class QuantumProgram(ABC):
         estimator_samples: int | Sequence[int],
         backend: CircuitRunner | None = None,
     ) -> dict[int, CostEstimate]:
-        """Return sufficient statistics for sampled scalar cost estimates."""
+        """Return sufficient statistics for sampled scalar cost estimates.
+
+        Args:
+            params: Parameter set(s) to evaluate; coerced to 2D ``(n_sets, n_params)``.
+            preprocessor: Selects the routine (cost / sample / metric / ...).
+            estimator_samples: Total weighted-random operator samples, one
+                budget shared by every parameter set or one per set.
+            backend: Per-evaluation backend override. ``None`` uses the
+                program's configured backend.
+
+        Returns:
+            ``{param_set_idx: CostEstimate}`` in index order.
+
+        Raises:
+            ValueError: If ``estimator_samples`` is not a positive integer or
+                one positive integer per parameter set.
+            NotImplementedError: If the program does not declare a pipeline
+                seed.
+        """
         param_sets = np.atleast_2d(params)
         sample_plan = _EstimatorSamplePlan.from_value(
             estimator_samples, len(param_sets)

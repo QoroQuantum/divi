@@ -227,7 +227,6 @@ class TimeEvolution(_EvolutionProgram):
         order: int = 1,
         initial_state: InitialState | None = None,
         observable: SparsePauliOp | Sequence[SparsePauliOp] | None = None,
-        _template_meta: MetaCircuit | None = None,
         **kwargs,
     ):
         """Initialise TimeEvolution.
@@ -262,6 +261,12 @@ class TimeEvolution(_EvolutionProgram):
             **kwargs: Passed to QuantumProgram (backend, seed, etc.).
                 Accepts ``qem_protocol`` for quantum error mitigation (requires
                 ``observable`` to be set, since QEM operates on expectation values).
+
+        Raises:
+            ValueError: If ``n_steps`` is not a positive integer, ``order`` is
+                neither 1 nor an even integer, or an observable acts on more
+                qubits than ``hamiltonian`` or is not Hermitian.
+            TypeError: If ``initial_state`` is not an ``InitialState``.
         """
         super().__init__(
             hamiltonian,
@@ -274,7 +279,8 @@ class TimeEvolution(_EvolutionProgram):
             **kwargs,
         )
 
-        self._template_meta = _template_meta
+        # A trajectory sets a shared parametric template after construction.
+        self._template_meta: MetaCircuit | None = None
 
     @property
     def results(self) -> dict[str, float] | float | list[float]:

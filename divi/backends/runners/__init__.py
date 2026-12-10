@@ -10,7 +10,7 @@ from divi._optional import import_optional
 
 from divi.backends._job_status import JobStatus
 from ._maestro import MaestroConfig, MaestroSimulator
-from ._qoro import JobType, QoroService
+from ._qoro import JobType, MaxRetriesReachedError, QoroService
 from ._qrmi import QRMIBackend, QRMITaskFailedError
 
 __all__ = [
@@ -18,6 +18,7 @@ __all__ = [
     "JobType",
     "MaestroConfig",
     "MaestroSimulator",
+    "MaxRetriesReachedError",
     "QRMIBackend",
     "QRMITaskFailedError",
     "QiskitSimulator",

@@ -56,10 +56,10 @@ def _fetch_candidates(
 class AggregationStrategy(ABC):
     """Combines per-partition candidates into scored global solutions.
 
-    Subclasses implement :meth:`_aggregate`, which receives the executed
-    programs plus the problem-specific hooks needed to build and score global
-    solutions, and returns ``(score, solution)`` pairs best first; ``top_n`` is
-    validated before it is called.
+    Subclasses implement the abstract aggregation step, which receives the
+    executed programs plus the problem-specific hooks needed to build and
+    score global solutions, and returns ``(score, solution)`` pairs best
+    first; ``top_n`` is validated before it is called.
     """
 
     def aggregate(

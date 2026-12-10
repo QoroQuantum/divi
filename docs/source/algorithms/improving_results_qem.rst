@@ -133,31 +133,26 @@ residual. Select it with ``qem_protocol=QuEPP(truncation_order=2)``.
 
 - ``truncation_order`` *(int, default 2)* — Maximum CPT expansion order *K*.
   Higher *K* includes more Pauli paths (cost grows combinatorially with the
-  number of non-Clifford gates).  It governs every enumerated path set: always
-  with ``sampling="exhaustive"``, and on symbolic circuits otherwise (see
-  ``sampling``).
+  number of non-Clifford gates).  It applies whenever paths are enumerated and
+  does not enter when concrete circuits are sampled (see ``sampling``).
 - ``coefficient_threshold`` *(float, optional)* — Prune paths whose absolute
   weight falls below this threshold during enumeration (disabled on symbolic
   circuits, whose angle magnitudes are unknown).
   The weight is the path's trigonometric product, independent of the
   observable's coefficients, so the threshold means the same thing whatever
   scale the Hamiltonian is written in.
-- ``sampling`` — ``"auto"`` *(default)* picks per circuit. Variational programs
-  (VQE/QAOA) present a *symbolic* circuit at mitigation time — error mitigation
-  runs before parameter binding — so ``auto`` enumerates paths up to
-  ``truncation_order`` once and reuses them for every parameter set, and
-  ``n_samples`` has no effect. A :class:`~divi.qprog.algorithms.TimeEvolution`
-  at a fixed ``time`` has concrete angles, so ``auto`` draws ``n_samples``
-  random paths there and the knobs swap roles: ``n_samples`` sets the cost and
-  ``truncation_order`` does not enter. ``"montecarlo"`` insists on sampling and
-  warns when a symbolic circuit forces enumeration; ``"exhaustive"`` always
-  enumerates, binding parameters before mitigation so it sees concrete angles.
+- ``sampling`` — how paths are chosen. ``"auto"`` *(default)* picks per
+  circuit: a *symbolic* circuit (unbound parameters, as in variational programs,
+  since mitigation runs before parameter binding) has its paths enumerated up to
+  ``truncation_order`` once and reused for every parameter set; a circuit with
+  concrete angles (for example :class:`~divi.qprog.algorithms.TimeEvolution` at a
+  fixed ``time``) has ``n_samples`` random paths drawn. ``"montecarlo"`` always
+  samples and warns when a symbolic circuit forces enumeration;
+  ``"exhaustive"`` always enumerates, binding parameters before mitigation.
 - ``n_samples`` *(int, default 200)* — Monte Carlo path budget, used only when
-  a concrete circuit is sampled (see ``sampling``). If no sample ends on a
-  diagonal Pauli, QuEPP warns and uses the all-cos path (every rotation on its
-  cosine branch) instead of a zero estimate. That keeps a small budget stable
-  but biases it towards the all-cos value; it matters only when nearly every
-  sampled path ends off-diagonal.
+  paths are sampled. If no sampled path ends on a diagonal Pauli, QuEPP warns
+  and uses the all-cos path (every rotation on its cosine branch) instead of a
+  zero estimate, which biases a small budget towards the all-cos value.
 - ``seed`` *(int, optional)* — fixes the Monte Carlo paths, so every expansion
   samples the same ones. Without it, paths are drawn from the program's own
   generator and follow the program's ``seed``.
@@ -189,24 +184,21 @@ ZNE vs QuEPP
      - No
      - Yes (used for classical simulation)
 
+**Readout error.** Divi has no dedicated readout-error correction. ZNE scales
+noise by folding gates and leaves the final measurement unchanged. A custom
+:class:`~divi.circuits.qem.QEMProtocol` can add a readout step in its
+``expand`` and ``reduce``.
+
 Estimating Circuit Cost with Dry Run
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``format_dry_run(program.dry_run())`` shows QEM paths, Clifford simulations,
 and twirl fan-out. QuEPP's fan-out is ``n_paths + 1`` because it also submits
-the unmitigated circuit. See :ref:`dry-run` for the complete report contract.
-
-.. warning::
-
-   For concrete-angle programs that actually use Monte Carlo, path counts are
-   sampled estimates. Default previews report pre-mitigation circuit
-   shape. Use ``force_circuit_generation=True`` for post-rewrite depth and gate
-   counts; measurement basis changes add further depth.
-
-.. note::
-
-   ``shot_distribution`` caps shots per mitigation variant, not per evaluation.
-   Use :attr:`~divi.pipeline.DryRunReport.total_shots` for the full cost.
+the unmitigated circuit. For concrete-angle programs that sample paths, the
+path count is a sampled estimate. ``shot_distribution`` caps shots per
+mitigation variant, not per evaluation; use
+:attr:`~divi.pipeline.DryRunReport.total_shots` for the full cost. See
+:ref:`dry-run` for the report contract and its limits.
 
 Signal Destruction and Automatic Fallback
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -253,36 +245,15 @@ reliable η estimation.  QuEPP emits a warning when ``K / n_rotations > 33%``:
    4 non-Clifford rotations (50%). Mitigation quality may degrade on shallow
    circuits — consider reducing truncation_order or using a deeper circuit.
 
-.. _qem-quepp-pauli-sums:
-
-How QuEPP Handles Sums of Pauli Terms
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-For an observable that is a sum of Pauli terms, QuEPP treats each term
-separately and adds the results. The path weights belong to a specific term,
-and each path circuit is evaluated against **that term's** Pauli, not against
-the whole observable. So QuEPP measures each Pauli term separately, on both the
-classical and the noisy side.
-
-This adds no target-circuit variants and does not change the configured shot
-split. Grouping still uses the same distinct Pauli strings, and path circuits
-remain deduplicated across terms.
-
-You do not configure any of this, and it does not surface anywhere you look:
-:meth:`~divi.circuits.quepp.QuEPP.reduce` maps the per-term values back and
-returns one mitigated value per observable you asked for, and a dry run reports
-the same group and Pauli-term counts either way, because grouping deduplicates
-the Pauli set before it counts them.
-
 Performance Considerations
 --------------------------
 
 - **QuEPP**: Cost grows with path count (Monte Carlo budget or exhaustive
   enumeration), twirls, and circuit size.
-- **QuEPP on a many-term Hamiltonian**: Pauli-term handling does not by itself
-  add target-circuit variants, but each term gets its own paths and
-  its own weight (see :ref:`qem-quepp-pauli-sums`). QuEPP warns once ``1/η``
-  alone exceeds 5.
+- **QuEPP on a many-term Hamiltonian**: QuEPP treats each Pauli term of the
+  observable separately, with its own paths and weight, and adds the results.
+  This adds no target-circuit variants and does not change the shot split.
+  QuEPP warns once ``1/η`` alone exceeds 5.
 - **Budget**: Mitigation increases total shots or circuit evaluations.
 
 .. _qem-multi-observable:

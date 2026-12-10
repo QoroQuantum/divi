@@ -23,10 +23,8 @@ class LayeredAnsatzMixin:
     :class:`~divi.qprog.algorithms.Ansatz`.
 
     Mix in before :class:`~divi.qprog.VariationalQuantumAlgorithm`. The host
-    sets ``n_qubits``; :meth:`_cost_meta_from_ansatz` builds a cost circuit
-    from the layers. Every ansatz call receives the reference from
-    :meth:`_ansatz_reference`, so the parameter count and the circuit always
-    agree.
+    sets ``n_qubits``. The parameter count and the cost circuit are built from
+    the same ansatz reference, so they always agree.
     """
 
     n_qubits: int

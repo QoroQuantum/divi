@@ -115,6 +115,9 @@ class QEMStage(BundleStage):
     Threads ``QEMContext`` objects through the ``StageToken`` so that
     ``reduce`` can pass them back to the protocol together with the
     quantum results.
+
+    Args:
+        protocol: The mitigation protocol to apply.
     """
 
     tokens_by_item = True
@@ -347,7 +350,7 @@ class QEMStage(BundleStage):
             bound_per_obs = []
             for entry in per_obs:
                 bound_entry = replace(entry)
-                QuEPP.evaluate_symbolic_weights(bound_entry, symbols, symbol_values)
+                QuEPP._evaluate_symbolic_weights(bound_entry, symbols, symbol_values)
                 bound_per_obs.append(bound_entry)
             bound["per_obs"] = bound_per_obs
         bound["symbolic"] = False

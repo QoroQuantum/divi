@@ -230,8 +230,9 @@ def dag_to_qasm_body(dag: DAGCircuit, precision: int = DEFAULT_PRECISION) -> str
     parameters render at *precision*.
 
     Args:
-        dag: Qiskit DAG containing only barriers and gates from the internal
-            ``_QISKIT_TO_QASM2`` whitelist (single quantum register assumed).
+        dag: Qiskit DAG containing only barriers and the gates
+            :class:`~divi.circuits.MetaCircuit` lowers its bodies to (single
+            quantum register assumed).
         precision: See :attr:`~divi.circuits.MetaCircuit.precision`.
 
     Raises:

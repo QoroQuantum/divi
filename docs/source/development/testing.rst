@@ -42,21 +42,24 @@ Divi uses custom pytest markers to categorise tests:
 
 .. code-block:: bash
 
-   uv run pytest -m "requires_api_key"  # API-dependent tests only
    uv run pytest -m "e2e"               # End-to-end tests only
-   uv run pytest -m "not e2e"           # Skip slow e2e tests
 
-Available markers:
-- ``requires_api_key``: Tests requiring QORO_API_KEY
-- ``e2e``: Slow end-to-end integration tests
+Available markers (registered in ``pytest.ini``):
+
+- ``requires_api_key``: tests that call the Qoro cloud API
+- ``e2e``: slow end-to-end integration tests; they run by default, so do not
+  deselect them
 
 **API Testing**
 
-Tests requiring cloud API access are conditionally executed:
+Tests marked ``requires_api_key`` use the ``api_key`` fixture, which skips them
+unless ``--run-api-tests`` is passed and a key is available. Select them
+with ``--run-api-tests``; ``-m requires_api_key`` alone only selects tests that
+then skip.
 
 .. code-block:: bash
 
-   # Run API tests (requires QORO_API_KEY environment variable)
+   # Key from the QORO_API_KEY environment variable or a .env file
    uv run pytest --run-api-tests
 
    # Run API tests with specific key
@@ -68,9 +71,11 @@ Test Structure
 Tests under ``tests/`` mirror the ``divi/`` package layout. The only
 non-obvious split is within ``tests/qprog/``:
 
-- ``tests/qprog/problems/`` - one file per ``QAOAProblem`` subclass
+- ``tests/qprog/problems/`` - problem definitions, grouped by problem family and by shared utility
 - ``tests/qprog/algorithms/`` - algorithm-generic behaviour (QAOA pipeline, QDrift, VQE, PCE)
-- ``tests/qprog/ensembles/`` - workflow orchestrators (``PartitioningProgramEnsemble``, ``VQEHyperparameterSweep``)
+- ``tests/qprog/optimizers/`` - optimizer behaviour and shared optimizer contracts
+- ``tests/qprog/ensembles/`` - workflow orchestrators; the ``lassqd/`` and ``qsci/``
+  subdirectories hold the workflow tests for those solvers
 
 Shared test infrastructure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -92,7 +97,7 @@ import from ``conftest.py`` in test code.
 ``_contracts.py`` (or ``_<domain>_contracts.py`` when more specific)
    Shared **`verify_*`** behavioural checks used across multiple test
    modules in the same package (e.g. ``verify_basic_program_ensemble_behaviour``,
-   ``verify_depth_tracking_*`` for ``CircuitRunner``). Use a descriptive
+   the ``depth_contracts`` factory for ``CircuitRunner``). Use a descriptive
    module name when ``_contracts.py`` would be too vague.
 
 Fixtures that only one test file needs may stay in that file. Promote them
@@ -120,9 +125,9 @@ Current locations:
      - Stage doubles, meta builders, backend spies
    * - ``tests/qprog/_program_contracts.py``
      - ``QuantumProgram`` / VQA / ensemble behavioural contracts
-   * - ``tests/qprog/_optimizer_contracts.py``
-     - Optimizer save/load behavioural contracts
-   * - ``tests/qprog/conftest.py``
+   * - ``tests/qprog/optimizers/_optimizer_contracts.py``, ``_checkpointing_contracts.py``
+     - Optimizer behavioural and save/load contracts
+   * - ``tests/qprog/optimizers/conftest.py``
      - ``optimizer`` / ``checkpointing_optimizer`` parametrized fixtures
    * - ``tests/qprog/problems/_helpers.py``
      - Shared QUBO/graph test data
@@ -140,13 +145,20 @@ Current locations:
 - ``dummy_pipeline_env``: ``PipelineEnv`` wrapping the expval backend (for pipeline tests)
 - ``async_backend``: ``FakeAsyncBackend`` that records jobs, polls and cancels, and completes every job (for tests of job handling and cancellation; script polling with ``FakeAsyncBackend(poll=...)`` from ``tests/_helpers.py``)
 - ``default_test_simulator``: ``MaestroSimulator`` with 5000 shots (for integration tests)
-- ``api_key``: Fixture providing API key for cloud tests (module-scoped)
+- ``make_maestro_simulator(**overrides)``: real ``MaestroSimulator`` on the test defaults, for tests that need their own shots, seed or noise
+- ``api_key``: Fixture providing API key for cloud tests (module-scoped); skips without ``--run-api-tests``
+- ``qoro_service`` / ``qoro_service_factory`` / ``submit_circuits_mock`` (``tests/backends/conftest.py``): ``QoroService`` on a real key, a factory for mocked instances, and a mocked-request submission setup
+- ``pyscf_h2``: H2 as a PySCF molecule; skips when the ``chem`` extra is not installed
+
+Never construct a simulator or ``QoroService`` directly in a test; take one of
+the fixtures above. The backend test files that exercise the constructors
+themselves are the exception.
 
 Problem Test Structure
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Each ``QAOAProblem`` subclass has a dedicated test file under ``tests/qprog/problems/``.
-Tests within each file follow a layered structure, from isolated units to full integration:
+Test files for problem definitions under ``tests/qprog/problems/`` follow a
+layered structure, from isolated units to full integration:
 
 1. **Utility functions** — standalone helpers (QUBO construction, validation, decoding, repair)
 2. **Problem class** — construction, properties, input validation, error handling
@@ -211,20 +223,20 @@ Writing Tests
 **Example Test with Fixtures:**
 
 The ``dummy_simulator`` fixture is defined in ``tests/conftest.py`` and provides
-a fake backend (no real circuit execution). Common test data (e.g. a minimal molecule) can be created inline
-or in a shared fixture:
+a fake backend (no real circuit execution). A test that needs an optional
+package skips itself when the package is missing, either through a fixture such
+as ``pyscf_h2`` or with ``pytest.importorskip``:
 
 .. code-block:: python
 
    import pytest
-   from pyscf import gto
    from divi.qprog.algorithms import VQE
    from divi.qprog.algorithms import HartreeFockAnsatz
    from divi.qprog.problems import MolecularProblem
 
    def test_vqe_initialization(dummy_simulator):
        """Test that VQE initializes correctly with mock backend."""
-       # Minimal H2 molecule for testing (or use a fixture from conftest)
+       gto = pytest.importorskip("pyscf.gto")
        mol = gto.M(
            atom="H 0 0 -0.6614; H 0 0 0.6614", basis="sto-3g", unit="Bohr"
        )
@@ -237,42 +249,28 @@ or in a shared fixture:
        assert vqe.n_layers is not None
 
    @pytest.mark.requires_api_key
-   def test_cloud_backend_integration(api_key):
+   def test_cloud_backend_integration(qoro_service):
        """Test integration with cloud backend."""
        # This test only runs with --run-api-tests
        pass
 
 **Mocking with pytest-mock**
 
-Divi uses `pytest-mock <https://pytest-mock.readthedocs.io/>`_ for mocking in tests. The ``mocker`` fixture provides access to Python's ``unittest.mock``:
+Divi uses `pytest-mock <https://pytest-mock.readthedocs.io/>`_ for mocking in tests. The ``mocker`` fixture provides access to Python's ``unittest.mock``. For ``QoroService``, the ``submit_circuits_mock`` fixture returns a service whose requests are mocked, together with the mock:
 
 .. code-block:: python
 
-   import pytest
-   from divi.backends import ExecutionResult, QoroService
+   from divi.backends import ExecutionResult
 
-   def test_qoro_service_submission(mocker):
+   def test_qoro_service_submission(submit_circuits_mock):
        """Test QoroService circuit submission with mocked API."""
-       # Mock the requests library
-       mock_post = mocker.patch('requests.post')
-       mock_post.return_value.json.return_value = {"job_id": "test-123"}
-       mock_post.return_value.status_code = 200
+       service, mock_make_request = submit_circuits_mock
 
-       service = QoroService()
-       result = service.submit_circuits({"test": "OPENQASM 2.0; qreg q[1];"})
+       result = service.submit_circuits({"test": "mock_qasm"})
 
        assert isinstance(result, ExecutionResult)
-       assert result.job_id == "test-123"
-       mock_post.assert_called_once()
-
-   def test_backend_error_handling(mocker):
-       """Test error handling in backend operations."""
-       # Mock a failing API call
-       mocker.patch('requests.post', side_effect=ConnectionError("API unavailable"))
-
-       service = QoroService()
-       with pytest.raises(ConnectionError):
-           service.submit_circuits({"test": "circuit"})
+       assert result.job_id == "mock_job_id"
+       assert mock_make_request.call_count == 2
 
 **Test Configuration**
 
@@ -290,6 +288,7 @@ Generate detailed coverage reports:
    uv run pytest --cov=divi --cov-report=html --cov-report=term-missing
 
 This generates:
+
 - Terminal output with missing line numbers
 - HTML report in ``htmlcov/index.html``
 - Detailed coverage analysis by file

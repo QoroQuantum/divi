@@ -46,14 +46,9 @@ class QSCISolver:
     :class:`QSCIState` takes the place of PySCF's CI vector, so ``mc.ci`` is
     that state. Requires the ``chem`` extra.
 
+    The constructor arguments are stored as attributes of the same names.
+
     Attributes:
-        backend: Backend the QSCI ensembles run on.
-        optimizer: Optimizer configuration; each VQE trains with its own copy.
-        ansatz: Ansatz of every VQE, or None for
-            :class:`~divi.qprog.algorithms.VQE`'s default.
-        max_iterations: Optimisation iterations of each VQE.
-        qsci_options: Further :class:`QSCI` arguments.
-        vqe_kwargs: Further :class:`~divi.qprog.algorithms.VQE` arguments.
         nroots: States solved for; only 1 is supported.
         converged: Whether the last VQE run's optimizer reported success.
     """

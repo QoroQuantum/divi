@@ -138,6 +138,37 @@ a ``QuantumProgram``. Both accept a circuit, sequence, or mapping. For example:
    index, such as ``{0: [1.0]}``.
 
 
+.. _pipeline-data-model:
+
+Node Keys and Batches
+---------------------
+
+Batches and results are keyed by **node keys** so that multi-stage expansion
+and reduction stay consistent:
+
+- **NodeKey** (from :mod:`divi.pipeline`): a tuple of ``(axis_name, value)``
+  pairs. A single-circuit batch has a key like ``(("circuit", 0),)``. As stages
+  fan out the batch, axes are appended, for example
+  ``(("circuit", 0), ("obs_group", 2))`` after measurement grouping. Keys are
+  preserved from the spec stage's ``expand`` through execute and into each
+  stage's reduction.
+- **MetaCircuitBatch**: a ``dict[NodeKey, MetaCircuit]``. The spec stage produces
+  it; bundle stages consume and produce batches keyed by the same or extended
+  keys.
+- **Flow**: spec ``expand`` yields one batch of
+  :class:`~divi.circuits.MetaCircuit`; bundle stages add axes (parameter sets,
+  measurement groups); execute compiles to OpenQASM and runs on the backend;
+  **reduce**, in reverse order, collapses results back to the final shape.
+- **Reading single-circuit results**: use
+  :attr:`~divi.pipeline.PipelineResult.value` for the natural shape: a scalar
+  for a single-observable expectation value, a ``list[float]`` for several
+  observables, a ``dict`` for probabilities and counts. ``result[()]`` is the
+  pipeline-internal form after the spec stage strips its own axis. It exists
+  only when the spec stage defines a ``reduce`` that collapses its axis; a spec
+  stage without ``reduce`` leaves the axis in the key, so ``result[()]`` does
+  not exist.
+
+
 Writing a Custom SpecStage
 --------------------------
 
@@ -351,6 +382,66 @@ The key mechanic: ``set_circuit_bodies`` replaces the body list on an
 ``(axis_name, idx)`` is the pipeline's bookkeeping token; the pipeline strips
 it to find each group of replicas, and :func:`~divi.pipeline.average_values`
 averages them in any result format.
+
+
+.. _how-programs-assemble-pipelines:
+
+How Programs Assemble a Pipeline
+--------------------------------
+
+A program declares **how it prepares its state** and **which measurement
+protocols** it runs over that state. State preparation is two hooks:
+``_spec_stage`` returns the :class:`~divi.pipeline.SpecStage` and
+``_initial_spec`` returns its seed. A
+:class:`~divi.pipeline.CircuitPreprocessor` pairs a post-spec ``MetaCircuit``
+transform with a :class:`~divi.pipeline.ResultFormat` and an optional terminal
+stage; each one is a measurement protocol.
+
+.. code-block:: python
+
+   # Simplified from quantum_program.py / variational_quantum_algorithm.py
+   def _spec_stage(self):
+       return CircuitSpecStage()                  # SpecStage → MetaCircuit batch
+
+   def _initial_spec(self):
+       # VariationalQuantumAlgorithm: returns self.cost_circuit (the cost ansatz).
+       # A subclass can return another seed, such as a Hamiltonian.
+       return self.cost_circuit
+
+   def cost_preprocessor(self):
+       # Public + overridable, e.g. to read raw counts instead.
+       # identity transform, EXPVALS, recurring per evaluation (the defaults)
+       return CircuitPreprocessor("cost", cache_key="cost")
+
+   # A caller (e.g. an optimizer) measures the prepared state through one verb:
+   #   losses = program.evaluate(params, program.cost_preprocessor())
+
+``assemble_pipeline`` builds the single pipeline: spec stage, the protocol's
+``PreprocessStage`` (its post-spec transform), error mitigation (plus Pauli
+twirls) when the QEM protocol applies to the result format, then the terminal
+measurement. :class:`~divi.qprog.VariationalQuantumAlgorithm` appends a
+:class:`~divi.pipeline.stages.ParameterBindingStage` last; the base
+:class:`~divi.qprog.QuantumProgram` does not (see below).
+
+.. _custom-program-dry-run:
+
+``dry_run()`` reports the routines a program *registers*, which is what
+``_preprocessors()`` returns, not every pipeline the program runs. Calling
+:meth:`~divi.qprog.QuantumProgram.evaluate` with an ad-hoc preprocessor
+registers nothing, so a custom program that only does that returns ``{}``. To
+make a routine previewable, add it to ``_preprocessors()``:
+
+.. skip: next
+
+.. code-block:: python
+
+   def _preprocessors(self):
+       return (*super()._preprocessors(), self._my_routine())
+
+Optimizers that measure extra quantities, such as a metric, evaluate them with a
+dynamic :class:`~divi.pipeline.CircuitPreprocessor` and declare them through
+:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`; the program folds those
+into its own set, so a dry run includes them.
 
 
 Custom QuantumProgram with ``evaluate``
@@ -644,7 +735,7 @@ This example also reuses ``ReplicaBundleStage`` from
    from divi.pipeline.abc import ContractViolation, MetaCircuitBatch
    from divi.pipeline.stages import CircuitSpecStage, MeasurementStage
 
-   class PreprocessStage(BundleStage):
+   class LeadingStage(BundleStage):
        """Pass-through stage that must run before any ReplicaBundleStage.
 
        This constraint is custom — the built-in pipeline check only validates
@@ -652,17 +743,17 @@ This example also reuses ``ReplicaBundleStage`` from
        """
 
        def __init__(self):
-           super().__init__(name="preprocess")
+           super().__init__(name="leading")
 
        @property
        def axis_name(self):
-           return "preprocess"
+           return "leading"
 
        def validate(self, before, after):
            # Ordering constraint: no ReplicaBundleStage may precede this stage.
            if any(type(s).__name__ == "ReplicaBundleStage" for s in before):
                raise ContractViolation(
-                   "PreprocessStage must come before any ReplicaBundleStage."
+                   "LeadingStage must come before any ReplicaBundleStage."
                )
 
        def expand(self, batch: MetaCircuitBatch, env) -> StageOutput:
@@ -672,20 +763,20 @@ This example also reuses ``ReplicaBundleStage`` from
    # Both pipelines below have a SpecStage first and one MeasurementStage,
    # satisfying the built-in structural check; the difference is only ordering.
 
-   # Valid: PreprocessStage before ReplicaBundleStage — no ContractViolation.
+   # Valid: LeadingStage before ReplicaBundleStage — no ContractViolation.
    pipeline_ok = CircuitPipeline(stages=[
        CircuitSpecStage(),
-       PreprocessStage(),
+       LeadingStage(),
        ReplicaBundleStage(n=2),
        MeasurementStage(),
    ])
 
-   # Wrong ordering: ReplicaBundleStage before PreprocessStage — constraint fires.
+   # Wrong ordering: ReplicaBundleStage before LeadingStage — constraint fires.
    with pytest.raises(ContractViolation):
        CircuitPipeline(stages=[
            CircuitSpecStage(),
            ReplicaBundleStage(n=2),
-           PreprocessStage(),
+           LeadingStage(),
            MeasurementStage(),
        ])
 

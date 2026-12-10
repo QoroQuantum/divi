@@ -63,8 +63,11 @@ _LUCJ_PROGRAM_OPTIONS = (
 class Preparation(ABC):
     """How each fragment's circuit is prepared before it is sampled.
 
-    Pass one of :class:`CCSDPreparation`, :class:`LinearMethodPreparation` or
-    :class:`VQEPreparation` as ``LASSQD``'s ``preparation``.
+    Pass an instance as ``LASSQD``'s ``preparation``. The choices differ in how
+    the circuit parameters are found: from the fragment's CCSD alone
+    (:class:`CCSDPreparation`), refined by the linear method on the exact
+    fragment statevector (:class:`LinearMethodPreparation`), or optimised
+    against backend-estimated energies (:class:`VQEPreparation`).
     """
 
     @abstractmethod
@@ -238,9 +241,12 @@ class VQEPreparation(Preparation):
 class OrbitalUpdate(ABC):
     """How each macro-cycle updates the orbitals.
 
-    Pass one of :class:`SecondOrderOrbitalUpdate`, :class:`LBFGSOrbitalUpdate`,
-    :class:`StateAveragedOrbitalUpdate` or :class:`FixedOrbitals` as
-    ``LASSQD``'s ``orbital_update``.
+    Pass an instance as ``LASSQD``'s ``orbital_update``. The choices differ in
+    what the orbitals relax for: the lowest state, by a second-order
+    (:class:`SecondOrderOrbitalUpdate`) or L-BFGS-B
+    (:class:`LBFGSOrbitalUpdate`) solver; a weighted average of the requested
+    states (:class:`StateAveragedOrbitalUpdate`); or nothing, keeping the
+    orbitals fixed (:class:`FixedOrbitals`).
     """
 
     #: The state the update relaxes the orbitals for.

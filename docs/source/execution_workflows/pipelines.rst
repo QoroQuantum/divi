@@ -65,39 +65,9 @@ Execution has three phases:
        style row2 fill:#CC3366,stroke:#e8e8e8
        style row3 fill:#CC3366,stroke:#e8e8e8
 
-Pipeline data model
-~~~~~~~~~~~~~~~~~~~
-
-Batches and results are keyed by **node keys** so that multi-stage expansion
-and reduction stay consistent:
-
-- **NodeKey** (from :mod:`divi.pipeline`): A tuple of ``(axis_name, value)``
-  pairs.  A single-circuit batch has a key like ``(("circuit", 0),)``.  As
-  stages fan out the batch, axes are appended — e.g.
-  ``(("circuit", 0), ("obs_group", 2))`` after measurement grouping.  Keys are
-  preserved from the spec stage's ``expand`` through execute and into each
-  stage's reduction.
-
-- **MetaCircuitBatch**: A ``dict[NodeKey, MetaCircuit]``. The spec stage produces
-  this; bundle stages consume and produce batches (or expansion results) keyed
-  by the same or extended keys.
-
-- **Flow**: Spec ``expand`` → one batch of :class:`~divi.circuits.MetaCircuit` →
-  bundle stages add axes (e.g. parameter sets, measurement groups) → execute
-  compiles to OpenQASM and runs on the backend → **reduce** in reverse order
-  collapses results back to the final shape (e.g. a single expectation value or
-  a dict of bitstring probabilities per key).
-
-- **Reading single-circuit results**: Use :attr:`~divi.pipeline.PipelineResult.value`
-  for the natural shape — a scalar for single-observable expectation values,
-  a ``list[float]`` for multi-observable runs, a ``dict`` for probabilities and
-  counts.  ``result[()]`` is the canonical key for the pipeline-internal form
-  *after* the spec stage strips its own axis; it is not universally available
-  — it depends on the spec stage's ``reduce`` collapsing the circuit axis.
-  Built-in spec stages (``CircuitSpecStage``, ``PennyLaneSpecStage``,
-  ``QiskitSpecStage``) do this automatically for single-circuit batches. A custom
-  spec stage with no ``reduce`` leaves its axis in the key, so ``result[()]`` does
-  not exist.
+Batches and results are keyed by node keys, tuples of ``(axis_name, value)``
+pairs that grow as stages fan out the batch. See :ref:`pipeline-data-model` for
+node keys, batches and reading a result.
 
 Built-in Stages
 ---------------
@@ -202,18 +172,18 @@ above, with some metadata rows trimmed:
 .. code-block:: text
 
    cost
-   ├── CircuitSpecStage [circuit] → 14
+   ├── CircuitSpecStage [circuit] → 15
    │   ├── n_qubits: 4
-   │   ├── n_gates: 42
-   │   ├── n_2q_gates: 18
-   │   └── depth: 24
+   │   ├── n_2q_gates: 17
+   │   └── depth: 30
    ├── PreprocessStage [PreprocessStage] → 1
-   ├── QEMStage [qem_quepp] → ×10
+   ├── QEMStage [qem_quepp] → ×9.33333
    │   ├── protocol: quepp
    │   ├── n_paths: 9
    │   └── n_clifford_sims: 9
    ├── PauliTwirlStage [twirl] → ×10
-   │   └── n_twirls: 10
+   │   ├── n_twirls: 10
+   │   └── fast_path: False
    ├── MeasurementStage [obs_group] → ÷2.8
    │   ├── strategy: qwc
    │   ├── n_groups: 5
@@ -221,15 +191,25 @@ above, with some metadata rows trimmed:
    │   └── shots_per_circuit: 5000
    ├── ParameterBindingStage [param_set] → 1
    │   ├── n_param_sets: 1
-   │   └── n_bound_params: 3
-   ├── Total (per evaluation): 14 × 10 × 10 ÷ 2.8 = 500 circuits · 2,500,000 shots
-   └── Summary: avg depth 24, width 4, 9000 2q-gates total
+   │   ├── n_bound_params: 3
+   │   ├── fast_path: True
+   │   └── deferred_binding: False
+   ├── Total (per evaluation): 15 × 9.33333 × 10 ÷ 2.8 = 500 circuits · 2,500,000 shots
+   └── Summary: avg depth 30, width 4, 8500 2q-gates total
 
-Reading the tree: the spec stage's ``14`` is the naive baseline (one circuit per
-Pauli term); ``×K`` stages fan out (QEM paths, twirls), ``÷K`` stages reduce
-(observable grouping).  The ``Total`` line is what one pass through this
+Reading the tree: the spec stage's ``15`` is the naive baseline, one circuit per
+term of the observable, identity term included (``n_pauli_terms`` counts the 14
+non-identity terms). ``×K`` stages fan out (QEM paths, twirls), ``÷K`` stages
+reduce (observable grouping).  The ``Total`` line is what one pass through this
 pipeline submits — **one evaluation** — and the ``Summary`` line describes the
 *shape* of those circuits (depth, width, entangling-gate count).
+
+``fast_path`` and ``deferred_binding`` describe how a stage produces circuits.
+``fast_path: True`` means no later stage needs circuit DAGs, so the stage binds
+parameters into QASM text templates instead of circuit DAGs. ``deferred_binding: True`` means the backend
+substitutes parameter values itself (``CircuitRunner.resolves_parameters``), so
+the stage submits one template plus a parameter matrix instead of bound
+circuits.
 
 The name in brackets after each stage is the *axis* it fans out over — the
 dimension its extra circuits vary along (``[obs_group]`` one per commuting group,
@@ -271,27 +251,13 @@ data and trainable parameter counts separately.
 
    ``strategy: analytic`` means the backend
    evaluates the observable directly; ``strategy: qwc`` means sampling circuits
-   were grouped. ``force_sampling=True`` on
-   :class:`~divi.backends.MaestroSimulator` or
-   :class:`~divi.backends.QiskitSimulator` selects the latter path; both use
-   expval mode by default.
+   were grouped. Forcing sampling selects the latter; see
+   :ref:`analytic-vs-sampling`.
 
 ``dry_run()`` is print-free — it returns a ``dict[str, DryRunReport]`` keyed by
 pipeline name for programmatic use, so you can assert on pipeline structure in a
-test or a notebook.
-
-It reports the routines a program *registers*, which is what
-``_preprocessors()`` returns — not every pipeline the program happens to run.
-Calling :meth:`~divi.qprog.QuantumProgram.evaluate` with an ad-hoc preprocessor
-does not register anything, so a custom program that only does that returns
-``{}``.  To make a routine previewable, add it to ``_preprocessors()``:
-
-.. skip: next
-
-.. code-block:: python
-
-   def _preprocessors(self):
-       return (*super()._preprocessors(), self._my_routine())
+test or a notebook. It reports the routines a program registers; to preview a
+custom routine, see :ref:`previewing a custom routine <custom-program-dry-run>`.
 
 .. code-block:: python
 
@@ -300,7 +266,7 @@ does not register anything, so a custom program that only does that returns
 
    # What is in this pipeline, and what does each stage do to the batch?
    # `factor` is the ratio of circuits out to circuits in, so a reduction reads as
-   # a fraction: the tree's ÷14 is factor == 1 / 14 here.
+   # a fraction: the ÷2.8 of the measurement stage is factor == 1 / 2.8.
    print([(s.name, s.factor) for s in cost.stages])
    print(cost.total_circuits)        # 500 — one evaluation (this optimizer: one θ)
    print(cost.cadence)               # PipelineCadence.PER_EVALUATION
@@ -311,30 +277,14 @@ skips solution sampling altogether.
 Metric-Optimizer Pipelines
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A dry run includes optimizer-owned pipelines. QNG and QN-SPSA add ``metric``;
-:class:`~divi.qprog.optimizers.metrics.FubiniStudyMetricEstimator` adds one
-``metric[block N]`` per commuting block. Cadence labels keep these recurring
-pipelines separate from the one-time ``sample`` pipeline:
-
-.. code-block:: text
-
-   cost
-   ├── …
-   ├── Total (per evaluation): 14 ÷ 2.8 = 5 circuits · 25,000 shots
-   └── Summary: avg depth 24, width 4, 90 2q-gates total
-
-   sample
-   ├── …
-   ├── Total (once): 1 circuit · 5,000 shots
-   └── Summary: avg depth 24, width 4, 18 2q-gates total
-
-   metric
-   ├── …
-   ├── Total (per evaluation): 1 circuit · 5,000 shots
-   └── Summary: avg depth 48, width 4, 36 2q-gates total
-
-This example exposes QN-SPSA's doubled-depth overlap circuit. The optimizer
-guide documents its evaluation budget; a dry run still covers one evaluation.
+A dry run includes the pipelines an optimizer declares through
+:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`. A natural-gradient or
+metric-based optimizer adds a ``metric`` pipeline (the Fubini-Study estimator,
+:class:`~divi.qprog.optimizers.metrics.FubiniStudyMetricEstimator`, adds one
+``metric[block N]`` per commuting block). Cadence labels (``Total (per
+evaluation)`` against ``Total (once)``) keep these recurring pipelines separate
+from the one-time ``sample`` pipeline. The optimizer guide documents each
+optimizer's evaluation budget; a dry run still covers one evaluation.
 
 .. _what-a-dry-run-does-not-tell-you:
 
@@ -375,67 +325,24 @@ by ensemble size, or accepts ``style=``:
 
 Failures name the sub-program instead of returning a partial report. Cadence,
 width, and depth remain separate in ensemble totals. See
-:ref:`ensemble-dry-run` for a runnable example and grouping details.
+:ref:`ensemble-dry-run` for a runnable example.
 
 How Existing Algorithms Build Pipelines
 ---------------------------------------
 
-A program declares **how it prepares its state** and **which measurement
-protocols** it runs over that state; one verb,
-:meth:`~divi.qprog.QuantumProgram.evaluate`, assembles and runs the single
-pipeline for any protocol.  State preparation is two hooks —
-``_spec_stage`` (the :class:`~divi.pipeline.SpecStage`) and
-``_initial_spec`` (its seed).  A
-:class:`~divi.pipeline.CircuitPreprocessor` pairs a post-spec ``MetaCircuit``
-transform with a :class:`~divi.pipeline.ResultFormat` and an optional terminal
-stage.  :class:`~divi.qprog.algorithms.VQE` exposes a ``cost`` protocol;
-solution-extracting programs add a ``sample`` protocol from
-:class:`~divi.qprog.mixins.SolutionSamplingMixin`:
-
-.. code-block:: python
-
-   # Simplified from quantum_program.py / variational_quantum_algorithm.py
-   def _spec_stage(self):
-       return CircuitSpecStage()                  # SpecStage → MetaCircuit batch
-
-   def _initial_spec(self):
-       # VariationalQuantumAlgorithm: returns self.cost_circuit (the cost ansatz).
-       # QAOA / TimeEvolution override this to return their Hamiltonian instead.
-       return self.cost_circuit
-
-   def cost_preprocessor(self):
-       # Public + overridable, e.g. to read raw counts instead.
-       # identity transform, EXPVALS, recurring per evaluation (the defaults)
-       return CircuitPreprocessor("cost", cache_key="cost")
-
-   # A caller (e.g. an optimizer) measures the prepared state through one verb:
-   #   losses = program.evaluate(params, program.cost_preprocessor())
-
-The single pipeline is assembled by ``assemble_pipeline`` — spec → the
-protocol's ``PreprocessStage`` (its post-spec transform) → [error mitigation
-(+ Pauli twirls) when the QEM protocol applies to the result format] → terminal
-measurement.  :class:`~divi.qprog.VariationalQuantumAlgorithm` appends a
-``ParameterBindingStage`` last; the base :class:`~divi.qprog.QuantumProgram`
-does **not** — a direct ``QuantumProgram`` subclass with a parameterised seed
-must add :class:`~divi.pipeline.stages.ParameterBindingStage` itself (or
-subclass ``VariationalQuantumAlgorithm``), or execution raises
-:class:`~divi.pipeline.abc.ContractViolation`.
-
-The **cost protocol** evaluates expectation values (or a classical objective)
-during optimisation; the **sample protocol** samples the probability
-distribution afterwards to extract the solution.  Whether error mitigation rides
-a protocol is decided by the QEM protocol itself
-(:meth:`~divi.circuits.qem.QEMProtocol.applies_to`), so extrapolation-style
-mitigation rides expectation-value protocols but not the probability-sampling
-one. Natural-gradient optimizers measure their metric by passing a dynamic
-:class:`~divi.pipeline.CircuitPreprocessor` to
-:meth:`~divi.qprog.QuantumProgram.evaluate` rather than registering it as one of
-the program's own routines. They do, however, declare those routines through
-:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`, which the program folds
-into its own set — so a dry run accounts for their cost (see the metric-optimizer
-example under :ref:`dry-run`).
-
-Each stage in the expand pass fans out the batch it receives.
+A program declares **which measurement protocols** it runs over its prepared
+state; :meth:`~divi.qprog.QuantumProgram.evaluate` assembles and runs the single
+pipeline for any protocol. A program with a ``cost`` protocol (as
+:class:`~divi.qprog.algorithms.VQE` has) evaluates expectation values or a
+classical objective during optimisation; a program that extracts a solution
+(through :class:`~divi.qprog.mixins.SolutionSamplingMixin`) adds a ``sample``
+protocol that samples the probability distribution afterwards. Each pipeline is
+spec stage, then the protocol's post-spec transform, then error mitigation
+(plus Pauli twirls) when the QEM protocol applies to the result format, then the
+terminal measurement stage. Whether mitigation rides a protocol is decided by
+the QEM protocol itself (:meth:`~divi.circuits.qem.QEMProtocol.applies_to`).
+For the hooks that define these pieces, see
+:ref:`how-programs-assemble-pipelines`.
 
 ``ParameterBindingStage`` runs last by default — structural stages process the
 symbolic circuit once instead of repeating work per parameter set.  When using
@@ -466,9 +373,8 @@ value. ``grouping_strategy`` chooses the circuits and ``shot_distribution``
 splits the shots between them; :data:`~divi.pipeline.GroupingStrategy` lists
 every grouping strategy.
 
-To sample on a backend that would otherwise compute expectation values, use
-``MaestroSimulator(force_sampling=True)``, ``QiskitSimulator(force_sampling=True)``,
-or ``JobConfig(force_sampling=True)`` with QoroService.
+To sample on a backend that would otherwise compute expectation values, see
+:ref:`analytic-vs-sampling`.
 
 Observable Grouping
 ~~~~~~~~~~~~~~~~~~~
@@ -514,9 +420,9 @@ groups. For other distributions, a zero-shot group is skipped and contributes
 zero, which is generally biased. A :class:`UserWarning` reports the omitted
 fraction of the Hamiltonian L1 norm in that case.
 
-Allocation requires ``supports_expval=False``; ``grouping_strategy`` alone does
-not force sampling. Expval-capable backends ignore ``shot_distribution`` and
-warn because they create no measurement groups.
+Allocation requires a sampling backend (``supports_expval=False``);
+``grouping_strategy`` alone does not force sampling, and an expval backend
+ignores ``shot_distribution`` with a warning (see :ref:`analytic-vs-sampling`).
 
 Classical Shadows
 ~~~~~~~~~~~~~~~~~

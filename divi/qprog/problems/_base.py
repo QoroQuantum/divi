@@ -88,7 +88,7 @@ class QAOAProblem(ABC):
     def apply_mixer(self, circuit: QuantumCircuit, beta, qubits: Sequence[int]) -> None:
         """Append one mixer layer ``exp(-i·beta·H_M)`` to ``circuit`` on ``qubits``.
 
-        Defaults to :attr:`mixer_hamiltonian`, one Pauli rotation per term in
+        Defaults to :attr:`~divi.qprog.problems.QAOAProblem.mixer_hamiltonian`, one Pauli rotation per term in
         term order. Override to apply the mixer as gates without building its
         Hamiltonian.
         """
@@ -103,7 +103,7 @@ class QAOAProblem(ABC):
 
     @property
     def _applies_mixer_as_gates(self) -> bool:
-        """Whether :meth:`apply_mixer` builds its layer without :attr:`mixer_hamiltonian`."""
+        """Whether :meth:`apply_mixer` builds its layer without :attr:`~divi.qprog.problems.QAOAProblem.mixer_hamiltonian`."""
         return False
 
     @property
@@ -118,7 +118,7 @@ class QAOAProblem(ABC):
     def extract_assignments(self, bitstrings: Sequence[str]) -> list[str]:
         """The decision-variable assignment of each measured bitstring.
 
-        Feasibility, energy, repair and :attr:`decode_fn` all take assignments.
+        Feasibility, energy, repair and :attr:`~divi.qprog.problems.QAOAProblem.decode_fn` all take assignments.
         Defaults to the measured bitstrings themselves, one bit per qubit;
         override when qubits also carry auxiliary bits such as slack.
         """

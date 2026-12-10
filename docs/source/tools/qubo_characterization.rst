@@ -239,5 +239,5 @@ See Also
   result's sections and shortcuts.
 * :class:`~divi.backends.characterization.CharacterizationOptions` for the
   complete configuration schema.
-* :doc:`../algorithms/combinatorial_optimization_qaoa_pce` for the QAOA
+* :doc:`../algorithms/combinatorial_optimisation_qaoa` for the QAOA
   workflow.

@@ -457,9 +457,7 @@ def test_resolve_sample_loss_callable_passthrough():
 def test_resolve_sample_loss_rejects_unknown_literal():
     with pytest.raises(
         ValueError,
-        match=exact_match(
-            "loss_fn must be 'squared_error' or a callable; got 'huber'."
-        ),
+        match=exact_match("loss must be 'squared_error' or a callable; got 'huber'."),
     ):
         resolve_sample_loss("huber")  # type: ignore[arg-type]
 

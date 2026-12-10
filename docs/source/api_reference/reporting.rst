@@ -10,11 +10,9 @@ Usage
 Importing Divi does not configure logging. Call
 :func:`~divi.reporting.enable_logging` to add Divi's Rich handler and
 :func:`~divi.reporting.disable_logging` to remove it again. These functions
-leave application-owned handlers unchanged. When the existing effective
-threshold would suppress the requested level, ``enable_logging()`` temporarily
-lowers the ``divi`` logger threshold; ``disable_logging()`` restores the old
-explicit level unless the application changed it in the meantime.
-These logging controls do not select or suppress progress rendering. Set
+leave application-owned handlers unchanged. ``enable_logging()`` sets the
+``divi`` logger and handler to the requested level; ``disable_logging()``
+restores the logger level it replaced. These logging controls do not select or suppress progress rendering. Set
 ``DIVI_DISABLE_PROGRESS`` to ``1``, ``true``, ``yes``, or ``on`` to silence
 progress output for both standalone programs and ensembles; ordinary Divi log
 messages are unaffected.

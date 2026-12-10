@@ -18,8 +18,7 @@ Three parts, all driven through :class:`~divi.qprog.algorithms.VQE`:
 
 import time
 
-import numpy as np
-import pennylane as qp
+from pyscf import gto
 
 from divi.pipeline import format_dry_run
 from divi.qprog.algorithms import VQE, HartreeFockAnsatz
@@ -28,9 +27,7 @@ from divi.qprog.problems import MolecularProblem
 from tutorials._backend import get_backend
 
 if __name__ == "__main__":
-    mol = qp.qchem.Molecule(
-        symbols=["H", "H"], coordinates=np.array([(0, 0, 0), (0, 0, 0.5)])
-    )
+    mol = gto.M(atom="H 0 0 -0.6614; H 0 0 0.6614", basis="sto-3g", unit="Bohr")
     problem = MolecularProblem.from_molecule(mol)
 
     # ------------------------------------------------------------------ #
@@ -137,9 +134,7 @@ if __name__ == "__main__":
         # to divide a shot budget between and no allocation to show.
         print(
             f"Skipped: {type(backend).__name__} computes expectation values\n"
-            "analytically, so shots are never split across measurement groups.\n"
-            "Shot allocation applies to sampling backends — re-run this\n"
-            "tutorial with --local-qiskit to see it."
+            "analytically, so shots are never split across measurement groups."
         )
     else:
         header2 = f"{'shot_distribution':<18} {'per-group shots':<40} {'total':>10}"

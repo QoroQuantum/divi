@@ -111,6 +111,11 @@ Here's how to set up a basic :class:`~divi.qprog.algorithms.VQE` calculation for
    for i, sol in enumerate(top_eigenstates, 1):
        print(f"{i}. {sol.bitstring}: {sol.prob:.2%}")
 
+``best_loss`` is the expectation value of the problem's qubit Hamiltonian,
+constant term included. For a molecule it is the total energy: nuclear repulsion
+plus, for :meth:`~divi.qprog.problems.MolecularProblem.from_casci`, the
+energy of the frozen core.
+
 PySCF and OpenFermion Inputs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -118,13 +123,10 @@ Divi does not require converting between PennyLane, PySCF and OpenFermion
 inputs before building a problem for :class:`~divi.qprog.algorithms.VQE`.
 
 Pass a PySCF ``gto.Mole`` or restricted mean-field object to
-:meth:`~divi.qprog.problems.MolecularProblem.from_molecule`. When the
-resulting problem is passed to :class:`~divi.qprog.algorithms.VQE`, VQE reads
-``problem.hamiltonian`` during construction, which runs (or reuses) RHF and
-builds the Jordan-Wigner qubit Hamiltonian at that point — this requires the
-``chem`` extra. Building a problem that is never passed to a VQE, or reading
-its ``one_body``/``two_body`` integrals directly, computes them lazily on
-first access instead.
+:meth:`~divi.qprog.problems.MolecularProblem.from_molecule`. RHF (or the given
+mean field) and the Jordan-Wigner Hamiltonian are computed on first access,
+which :class:`~divi.qprog.algorithms.VQE` triggers when it reads
+``problem.hamiltonian`` at construction. This requires the ``chem`` extra.
 
 OpenFermion ``QubitOperator`` inputs also require ``chem``. OpenFermion qubit
 ``q`` maps to Divi circuit qubit ``q``. Convert explicitly and wrap the result
@@ -177,17 +179,15 @@ therefore needs either an explicit non-chemistry ansatz, such as
 Initial Parameters
 ^^^^^^^^^^^^^^^^^^
 
-Without ``initial_params``,
-:class:`~divi.qprog.algorithms.HartreeFockAnsatz` and
-:class:`~divi.qprog.algorithms.UCCSDAnsatz` start with every excitation
-amplitude at zero, which prepares exactly the Hartree-Fock state, so the energy
-starts at the Hartree-Fock energy; the other sets of a population start near
-it. Every other ansatz starts from random parameters across each parameter's
-period.
+Without ``initial_params``, an ansatz whose ``starts_at_reference_state``
+attribute is ``True`` starts with every parameter at zero, which prepares
+exactly its reference state, so the energy starts at the Hartree-Fock energy;
+the other sets of a population start near it. Check the attribute on an ansatz
+instance, for example ``HartreeFockAnsatz().starts_at_reference_state``. Every
+other ansatz starts from random parameters across each parameter's period.
 
-Pass ``initial_params`` to ``run()`` to warm-start from known parameters or
-continue a geometry sweep or interrupted optimisation. See
-:ref:`variational-run-controls`.
+Pass ``initial_params`` to ``run()`` to warm-start; see
+:doc:`../execution_workflows/core_concepts`.
 
 Initial State
 ^^^^^^^^^^^^^
@@ -214,12 +214,17 @@ example above:
 
 .. code-block:: python
 
-   (dm1a, dm1b), (dm2aa, dm2ab, dm2bb) = vqe_problem.measure_rdms()
+   from divi.hamiltonians import sum_spin_rdms
+
+   rdms = vqe_problem.measure_rdms()
+   (dm1a, dm1b), (dm2aa, dm2ab, dm2bb) = rdms
    print(f"Electrons: {dm1a.trace() + dm1b.trace():.6f}")
+   dm1, dm2 = sum_spin_rdms(rdms)
 
 The result uses PySCF's ``make_rdm12s`` layout, so it can be passed to PySCF
-routines that consume spin RDMs; :func:`~divi.hamiltonians.sum_spin_rdms` gives
-the spin-summed ``make_rdm12`` pair. Only real parts are measured, so the RDMs
+routines that consume spin RDMs; :func:`~divi.hamiltonians.sum_spin_rdms` takes
+that whole result as one argument and returns the spin-summed ``make_rdm12``
+pair. Only real parts are measured, so the RDMs
 are exact for real wave functions. Measuring them requires the ``chem`` extra.
 
 PySCF Active-Space Solver
@@ -416,15 +421,12 @@ aggregates the results for comparison.
 Configuring the Molecular Transformations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to modify molecules. These modifications can be declared and configured using the :class:`~divi.qprog.ensembles.MoleculeTransformer` class, which takes as input the base molecule onto which the transformations are applied. Additionally, these arguments are used to define the specifics of the modifications:
+Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to modify molecules. :class:`~divi.qprog.ensembles.MoleculeTransformer` takes the base molecule and these arguments:
 
-- **atom_connectivity**: The connectivity structure of the molecule, provided as a list of tuples of indices of the atoms that have a bond between them. When not provided, the molecule would be assumed to have a chain structure (i.e. the connectivity would look like ``[(0, 1), (1, 2), ...]``).
-
-- **bonds_to_transform**: A subset of the bonds listed in ``atom_connectivity`` to be modified. If this argument is not provided, all bonds will be affected.
-
-- **bond_modifiers**: A list of actual numeric changes to apply to the chosen bonds. This has two modes: ``scale`` and ``delta``. If the provided list contains only strictly positive values, ``scale`` mode will be activated, where the values represent a multiplier to apply to the original bond length. Otherwise, the ``delta`` mode is enabled, where the provided values act as additives to the original bond length. Include the base molecule in the sweep by providing ``1`` in ``scale`` mode or ``0`` in ``delta`` mode.
-
-- **alignment_atoms**: For debugging purposes, the output molecules can be aligned using `Kabsch algorithm <https://en.wikipedia.org/wiki/Kabsch_algorithm>`_, where users provide a list of indices of reference atoms that act as the "spine" of the whole molecule. An example of such would be the carbon chain of an alkane group.
+- **atom_connectivity**: Tuples of atom indices that share a bond. Defaults to a chain, ``[(0, 1), (1, 2), ...]``.
+- **bonds_to_transform**: The subset of ``atom_connectivity`` to modify. Defaults to all bonds.
+- **bond_modifiers**: The changes to apply to the chosen bonds, one variant per value. If every value is strictly positive, the mode is ``scale`` and each value is a dimensionless multiplier of the original bond length. Otherwise the mode is ``delta`` and each value is added to the bond length in Bohr. Include the base molecule by providing ``1`` in ``scale`` mode or ``0`` in ``delta`` mode.
+- **alignment_atoms**: Indices of reference atoms, such as an alkane's carbon chain. Each modified variant is rotated and translated onto the base molecule's pose with the `Kabsch algorithm <https://en.wikipedia.org/wiki/Kabsch_algorithm>`_ over these atoms, so variants share the base orientation. Energies do not depend on orientation. Without it, variants keep the orientation the Z-matrix rebuild gives them.
 
 .. dashboard-example: chemistry
 
@@ -475,6 +477,14 @@ Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to 
 - **Execution model** — ``run()`` dispatches all VQE programs, potentially in
   parallel, and blocks the script until every one of them finishes before
   returning.
+- **Results** — ``aggregate_results()`` returns only the lowest-energy
+  ``(ansatz_name, bond_modifier)`` key and its energy. Every geometry's energy
+  is in ``vqe_sweep.programs``, keyed the same way:
+
+.. code-block:: python
+
+   for (ansatz_name, modifier), program in vqe_sweep.programs.items():
+       print(f"{ansatz_name} {modifier}: {program.best_loss:.6f} Ha")
 
 Sweeping Over Arbitrary Problems
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -553,13 +563,10 @@ allocates the total budget by group weight:
    )
 
 The ``"weighted"`` strategy allocates shots proportional to each group's
-coefficient L1 norm.  Note that ``shot_distribution`` only takes effect on a
-sampling backend (``supports_expval=False``).
-:class:`~divi.backends.MaestroSimulator` computes expectation values
-analytically by default, in which case the allocation is ignored (with a
-:class:`UserWarning`); ``force_sampling=True`` makes it sample, as the example
-above does.  See the :ref:`adaptive-shot-allocation` section of the pipelines
-guide for the full list of strategies and the ``force_sampling`` recipe.
+coefficient L1 norm. ``shot_distribution`` only takes effect on a sampling
+backend, which is why the example sets ``force_sampling=True``; see
+:ref:`analytic-vs-sampling`. :ref:`adaptive-shot-allocation` lists
+every strategy.
 
 Next Steps
 ----------

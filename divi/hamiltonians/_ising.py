@@ -67,10 +67,13 @@ class IsingEncoding:
     """
 
     operator: SparsePauliOp
+    """Pauli-Z cost operator, excluding :attr:`constant`."""
     constant: float
+    """Energy offset to add to the operator's expectation value."""
     variable_qubits: tuple[int, ...]
     """Qubit holding each variable of the problem, in its variable order."""
     metadata: dict[str, object] | None = None
+    """Converter details, such as the strategy name and quadratisation penalty."""
 
     @cached_property
     def decode_fn(self) -> Callable[[str], npt.NDArray[np.int32]]:
@@ -197,8 +200,8 @@ class QuadratizedIsingConverter(BinaryToIsingConverter):
     The penalty term enforcing ``p == u·v`` for each aux-var substitution
     must dominate the objective for the QUBO's global minimum to coincide
     with the original HUBO's. When :attr:`strength` is ``None`` the
-    converter picks ``strength_multiplier * max(|hubo coefficient|)``
-    (with a floor of ``strength_multiplier``).
+    converter picks ``strength_multiplier * max(|hubo coefficient|)``, or
+    ``strength_multiplier`` itself when every coefficient is zero.
 
     .. warning::
 
@@ -287,8 +290,11 @@ class IsingResult:
     """Result of converting a QUBO/HUBO to an Ising Hamiltonian."""
 
     cost_hamiltonian: SparsePauliOp
+    """Cost operator with the encoding's constant as its identity term."""
     n_qubits: int
+    """Number of qubits, including any quadratisation ancilla qubits."""
     encoding: IsingEncoding
+    """Full encoding, including the variable-to-qubit map."""
 
 
 def qubo_to_spo(

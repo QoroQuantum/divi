@@ -65,9 +65,8 @@ class DataBindingMixin(_MixinBase):
     :class:`~divi.qprog.mixins.ObservableMeasuringMixin` sits ahead of
     ``QuantumProgram``). It owns the orchestration common to
     :class:`~divi.qprog.algorithms.QNN` and
-    :class:`~divi.qprog.algorithms.CustomVQA`; each subclass still constructs the
-    ``_data_symbols`` / ``_weight_symbols`` split and the ``_composed_circuit``
-    itself and sets the attributes ``build_data_binding_stage`` reads.
+    :class:`~divi.qprog.algorithms.CustomVQA`; each subclass still builds its
+    own data/weight parameter split and composed circuit.
 
     The mixin declares no ``__init__``: the data-binding state is populated
     during each subclass's own construction, so there is no init ordering to

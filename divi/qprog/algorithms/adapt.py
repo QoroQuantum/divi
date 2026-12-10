@@ -104,6 +104,14 @@ class QubitExcitation(PoolOperator):
     """Givens rotation exchanging the occupations of ``source`` and ``target``.
 
     A fermionic excitation without its Jordan-Wigner parity string.
+
+    Attributes:
+        source: One or two qubits the excitation moves occupation from.
+        target: The qubits it moves occupation onto, as many as ``source``.
+
+    Raises:
+        ValueError: If ``source`` is not one or two qubits, or ``target`` has
+            a different length.
     """
 
     source: tuple[int, ...]
@@ -142,7 +150,12 @@ class QubitExcitation(PoolOperator):
 
 @dataclass(frozen=True)
 class PauliRotation(PoolOperator):
-    """``exp(-i theta/2 P)`` for the Pauli word ``letters`` on ``wires``."""
+    """``exp(-i theta/2 P)`` for the Pauli word ``letters`` on ``wires``.
+
+    Attributes:
+        wires: Qubits the Pauli word acts on.
+        letters: One Pauli letter per wire, in the order of ``wires``.
+    """
 
     wires: tuple[int, ...]
     letters: str
@@ -239,6 +252,16 @@ class CoupledExchange(PoolOperator):
     With ``signs``, one parameter scales ``sum_k signs[k] G_k`` (circuit of Fig.
     9 of Ramôa et al.); without, each excitation takes its own parameter (their
     Fig. 4).
+
+    Attributes:
+        excitations: Double excitations on the same four qubits, each pairing
+            of source and target at most once.
+        signs: One sign per excitation for the shared-parameter form; ``None``
+            gives each excitation its own parameter.
+
+    Raises:
+        ValueError: If an excitation is not a double excitation, they do not
+            share four qubits, or one pairing repeats.
     """
 
     excitations: tuple[QubitExcitation, ...]

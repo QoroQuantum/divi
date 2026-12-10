@@ -1,31 +1,14 @@
 Quick Start Guide
 =================
 
-Welcome to Divi! This guide will get you up and running with quantum program execution.
-
-What is Divi?
--------------
-
-Divi is a Python library that automates the orchestration around quantum
-programs: circuit generation, batching, error mitigation, parameter optimisation,
-and result aggregation. Whether you're studying molecular systems or solving
-combinatorial optimisation problems, Divi handles the plumbing so you can focus
-on the problem.
-
-**Core capabilities:**
-
-* **Automated execution** — run quantum programs with minimal boilerplate.
-* **Parallel circuit execution** — distribute circuits across available resources automatically.
-* **Pluggable backends** — swap between local simulators, noisy simulators, and cloud hardware without changing program code.
-* **Integrated error mitigation** — ZNE and QuEPP plug into the variational loop.
-* **Progress tracking** — real-time feedback during long-running computations.
+Run a variational quantum eigensolver (VQE) on a local simulator, then preview
+the other built-in algorithms.
 
 Five-Minute Tutorial
 --------------------
 
-Let's solve a quantum chemistry problem - finding the ground state energy of a hydrogen molecule:
-
-Molecule inputs come from the ``chem`` extra. Install it first:
+This example finds the ground state energy of a hydrogen molecule. Molecule
+inputs come from the ``chem`` extra:
 
 .. code-block:: bash
 
@@ -60,14 +43,14 @@ Molecule inputs come from the ``chem`` extra. Install it first:
       backend=MaestroSimulator(shots=1000),  # Local simulator
    )
 
-   # Step 4: Run and get results!
+   # Step 4: Run and get results
    vqe.run()
 
-   # Check your results
    print(f"Ground state energy: {vqe.best_loss:.6f} Hartree")
    print(f"Circuits executed: {vqe.total_circuit_count}")
 
-That's it — you just ran a variational quantum algorithm.
+Result attributes, parameter initialisation and the iteration budget are
+covered in :doc:`execution_workflows/core_concepts`.
 
 .. tip::
 
@@ -96,7 +79,7 @@ Divi offers specialised algorithms for different problem types:
       )
 
 **QAOA – Optimisation Problems**
-   :class:`~divi.qprog.algorithms.QAOA` covers combinatorial optimisation: Max-Cut, Max-Clique, travelling salesman, QUBO/HUBO, and similar NP-hard problems (graphs or binary polynomial formulations).
+   :class:`~divi.qprog.algorithms.QAOA` solves graph and binary-polynomial optimisation problems; :doc:`/algorithms/combinatorial_optimisation_qaoa` lists the supported ones.
 
    .. dashboard-example: qaoa-basic
 
@@ -123,7 +106,7 @@ Divi offers specialised algorithms for different problem types:
       print(f"Solution: {best.decoded}")
 
 **PCE – QUBO/HUBO with Pauli Correlation Encoding**
-   :class:`~divi.qprog.algorithms.PCE` covers QUBO and higher-order (HUBO) binary optimisation with parity-based encoding. PCE is a VQE variant; see :doc:`/algorithms/combinatorial_optimization_qaoa_pce` for the encoding details.
+   :class:`~divi.qprog.algorithms.PCE` covers QUBO and higher-order (HUBO) binary optimisation with parity-based encoding. PCE is a VQE variant; see :doc:`/algorithms/pce` for the encoding details.
 
    .. dashboard-example: pce
 
@@ -208,8 +191,7 @@ Divi offers specialised algorithms for different problem types:
 Check Before You Run
 --------------------
 
-Every program can tell you what it *would* submit, without executing anything.
-Rebuilding the H₂ VQE from the top of this page:
+``dry_run()`` reports what a program would submit, without executing anything:
 
 .. dashboard-example: dry-run
 
@@ -229,44 +211,20 @@ Rebuilding the H₂ VQE from the top of this page:
 .. code-block:: text
 
    cost
-   ├── CircuitSpecStage [circuit] → 14
-   │   ├── n_qubits: 4
-   │   ├── n_gates: 82
-   │   └── depth: 47
-   ├── MeasurementStage [obs_group] → ÷14
-   │   ├── strategy: analytic
-   │   └── n_pauli_terms: 14
-   ├── Total (per evaluation): 14 ÷ 14 = 1 circuit · 1,000 shots
-   └── Summary: avg depth 47, width 4, 36 2q-gates total
+   ├── CircuitSpecStage [circuit] → 15
+   ├── MeasurementStage [obs_group] → ÷15
+   │   └── strategy: analytic
+   └── Total (per evaluation): 15 ÷ 15 = 1 circuit · 1,000 shots
 
    sample
    ├── CircuitSpecStage [circuit] → 1
    ├── MeasurementStage [obs_group] → 1
-   ├── Total (once): 1 circuit · 1,000 shots
-   └── Summary: avg depth 47, width 4, 36 2q-gates total
+   └── Total (once): 1 circuit · 1,000 shots
 
-One tree per **routine** the program runs — here ``cost``, which the optimizer
-re-evaluates, and ``sample``, the single readout VQE performs after training.
-Abridged above: each stage also reports more metadata rows, and the real trees
-carry two further stages (``PreprocessStage`` and ``ParameterBindingStage``, both
-at factor ``1`` here).
-
-The ``Total`` line gives the circuits and shots submitted per evaluation — this program
-submits **1 circuit per evaluation**. Maestro evaluates this expectation value
-analytically, so the displayed 1,000 shots are configured but not consumed. The
-rows above show how it got there. The
-spec stage's ``14`` is the starting point (this Hamiltonian has 14 Pauli terms),
-and each stage below multiplies or divides it: here ``MaestroSimulator`` evaluates
-the whole observable at once, so ``÷14`` collapses those 14 terms back into a
-single circuit. A different backend, or error mitigation, changes those factors —
-and a natural-gradient optimizer drives extra routines of its own, which appear as
-further trees.
-
-One caveat: ``Total`` is per *evaluation*, not per iteration and not per run.
-Optimizers evaluate the cost more than once per step — COBYLA, used here, decides
-how often as it goes — so ``Total × max_iterations`` is a floor, not a bill. See
-:ref:`dry-run` for the full reading guide, and for what a dry run deliberately
-does **not** tell you.
+The tree is abridged. There is one tree per routine the program runs: ``cost``,
+which the optimizer re-evaluates, and ``sample``, the readout after training.
+``Total`` is per evaluation, not per run. See :ref:`dry-run` for how to read
+the full report.
 
 Backend Options
 ---------------
@@ -279,7 +237,7 @@ Backend Options
    (:ref:`optional-extras`).
 
 **Cloud simulation & hardware**
-   Access scalable cloud simulators (statevector, tensor-network, and more) through :class:`~divi.backends.QoroService`. Sign up at `dash.qoroquantum.net <https://dash.qoroquantum.net/>`_ to get started with free credits. For real quantum hardware access, `contact us <https://qoroquantum.net>`_:
+   Access scalable cloud simulators (statevector, tensor-network, and more) through :class:`~divi.backends.QoroService`. Sign up at `dash.qoroquantum.net <https://dash.qoroquantum.net/>`_ to receive 1,000 free credits. For real quantum hardware access, `contact us <https://qoroquantum.net>`_:
 
    .. code-block:: python
 
@@ -311,7 +269,7 @@ What to read next
 
 Now that you have a VQE run working, continue with the focused guides:
 
-* **Deepen your understanding of the algorithms** — :doc:`algorithms/ground_state_energy_estimation_vqe`, :doc:`algorithms/combinatorial_optimization_qaoa_pce`, :doc:`algorithms/hamiltonian_time_evolution`.
+* **Deepen your understanding of the algorithms** — :doc:`algorithms/ground_state_energy_estimation_vqe`, :doc:`algorithms/combinatorial_optimisation_qaoa`, :doc:`algorithms/hamiltonian_time_evolution`.
 * **Train a quantum model** — build a quantum neural network with :doc:`algorithms/quantum_neural_networks`, or bring your own PennyLane/Qiskit circuit via :doc:`execution_workflows/framework_integration`.
 * **Scale up** — run many programs in parallel, or over adaptive rounds, with
   :doc:`execution_workflows/program_ensembles`.

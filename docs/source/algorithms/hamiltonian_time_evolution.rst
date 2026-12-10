@@ -36,6 +36,9 @@ Without ``observable``, the program runs in probability mode:
    print(probs)
    print(f"Circuits executed: {te.total_circuit_count}")
 
+Bitstring keys put qubit 0 leftmost, the opposite of Qiskit's labels; see
+:ref:`qubit-ordering`.
+
 Observable Mode
 ---------------
 
@@ -132,19 +135,20 @@ must be ``1`` or an even integer ``>= 2`` (a non-conforming value raises
 
    backend = MaestroSimulator(shots=5000)
    H = 0.7 * SparsePauliOp("Z") + 0.4 * SparsePauliOp("X")
-   Z0 = SparsePauliOp("Z")
+   X0 = SparsePauliOp("X")
 
-   # Second-order Suzuki-Trotter with 8 steps.
-   te = TimeEvolution(
-       hamiltonian=H,
-       time=1.0,
-       n_steps=8,
-       order=2,
-       observable=Z0,
-       backend=backend,
-   )
-   te.run()
-   print(te.expval())
+   # Compare first- and second-order Suzuki-Trotter at the same step count.
+   for order in (1, 2):
+       te = TimeEvolution(
+           hamiltonian=H,
+           time=1.0,
+           n_steps=2,
+           order=order,
+           observable=X0,
+           backend=backend,
+       )
+       te.run()
+       print(f"order {order}: {te.expval():.4f}")
 
 The default term-selection strategy is
 :class:`~divi.hamiltonians.trotterization.ExactTrotterization`, which keeps every Hamiltonian
@@ -160,7 +164,7 @@ keeps the N largest-magnitude terms, ``keep_fraction`` keeps a fraction in
        hamiltonian=H,
        trotterization_strategy=ExactTrotterization(keep_top_n=1),
        time=1.0,
-       observable=Z0,
+       observable=X0,
        backend=backend,
    )
    te.run()
@@ -253,27 +257,17 @@ initial state, observable and time that ``TimeEvolution`` hands it. It needs:
 - ``sampling_budget`` set, and no ``keep_fraction`` or ``keep_top_n``.
 
 The probabilities follow the paper's optimiser for the full circuit depth
-(Appendices F and J): they minimise the fourth-order mean-squared error of
-``n_hamiltonians_per_iteration`` averaged runs, or the bias alone when every
-term's first-order effect on the observable vanishes, while keeping both the
-bias and the variance within 5% of weighted sampling's. The expansion behind
-the optimiser holds only for small rotations, so every sampled rotation angle
-:math:`|c_j|\,\mathrm{d}t/q_j` stays within 0.5, where :math:`\mathrm{d}t` is
-``time / (n_steps * sampling_budget)``. The strategy warns and samples by
-weight when:
+(Appendices F and J). Its expansion holds only for small rotations, so the
+strategy warns and samples by weight when
+:math:`\lambda\,\mathrm{d}t > 0.5` (:math:`\lambda = \sum_j |c_j|`,
+:math:`\mathrm{d}t` = ``time / (n_steps * sampling_budget)``), when no term
+changes the observable in the initial state, or when the expansion's third- and
+fourth-order corrections are too large next to the result.
 
-- :math:`\lambda\,\mathrm{d}t > 0.5`, with :math:`\lambda = \sum_j |c_j|`, so no
-  distribution keeps the angles within 0.5;
-- no term changes the observable in the initial state;
-- the expansion is not reliable for the evolution, because its third- and
-  fourth-order corrections are too large next to the result.
-
-The strategy evaluates each initial state and observable once and reuses the
-result for every time, also across the copies of it that
-:class:`~divi.qprog.ensembles.TimeEvolutionTrajectory` makes, so a trajectory
-evaluates the state once and only re-solves the probabilities per time point.
-QAOA gives the strategy no initial state or observable, so it raises an error
-there.
+The initial state and observable are evaluated once and reused for every time,
+including across the programs of a
+:class:`~divi.qprog.ensembles.TimeEvolutionTrajectory`. QAOA gives the strategy
+no initial state or observable, so it raises an error there.
 
 Time Evolution Trajectory
 -------------------------
@@ -366,31 +360,17 @@ decided when its programs are created, so a checkpoint only restores onto a
 backend that makes the same choice.  A fixed step also gives more Trotter
 error at early times than splitting each short time into ``n_steps`` steps.
 
-**Batching across time points**
+**Inspecting and batching**
 
-Unless the trajectory evolves incrementally as above, each time point becomes
-its own program in a
-:class:`~divi.qprog.ensembles.ProgramEnsemble`, so the trajectory inherits
-the ensemble's circuit-batching machinery — the default ``BatchConfig()``
-already merges every program's submission into a single backend call.  On
-:class:`~divi.backends.QoroService`, ``max_concurrent_programs=-1`` runs all
-time points concurrently and submits the entire ensemble as one cloud job:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.ensembles import BatchConfig
-
-   trajectory.run(
-       batch_config=BatchConfig(max_concurrent_programs=-1),
-   )
-
-See :ref:`circuit-batching` for the full batching reference.
+Unless the trajectory evolves incrementally as above, each time point is its own
+program in a :class:`~divi.qprog.ensembles.ProgramEnsemble` and inherits its
+circuit batching; see :ref:`circuit-batching`. Like any ensemble,
+``trajectory.dry_run()`` raises ``RuntimeError`` until ``create_programs()`` has
+built the programs; see :ref:`ensemble-dry-run`.
 
 Next Steps
 ----------
 
 - Tutorial script: `time_evolution.py <https://github.com/QoroQuantum/divi/blob/main/tutorials/dynamics/time_evolution.py>`_ — covers single-time-point evolution, trajectories, multi-observable groups, and QDrift.
-- Learn about optimisation-based workflows in :doc:`ground_state_energy_estimation_vqe` and :doc:`combinatorial_optimization_qaoa_pce`
+- Learn about optimisation-based workflows in :doc:`ground_state_energy_estimation_vqe` and :doc:`combinatorial_optimisation_qaoa`
 - Explore backend choices in :doc:`../execution_workflows/backends`

@@ -20,7 +20,7 @@ class ResultFormat(Enum):
     """
 
     COUNTS = "counts"
-    """Raw shot counts — no conversion. Used by PCE (nonlinear reduce)."""
+    """Raw shot counts, with no conversion; for a reduce that is nonlinear in the counts."""
 
     PROBS = "probs"
     """Probability distributions (``{bitstring: probability}``)."""

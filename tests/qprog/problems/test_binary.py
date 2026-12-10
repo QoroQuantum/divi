@@ -28,7 +28,6 @@ from divi.qprog.algorithms import (
 )
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.ensembles import (
-    BatchConfig,
     BeamSearchStrategy,
     HierarchicalStrategy,
     PartitioningProgramEnsemble,
@@ -1272,7 +1271,7 @@ class TestQUBOPartitioningEnsemble:
             seed=1997,
         )
 
-        ensemble.run(batch_config=BatchConfig(_sort_programs=True))
+        ensemble.run()
         solution, energy = ensemble.aggregate_results()
 
         expected_solution = np.array([1, 1, 0, 0])
@@ -1297,7 +1296,7 @@ class TestQUBOPartitioningEnsemble:
             seed=1997,
         )
 
-        ensemble.run(batch_config=BatchConfig(_sort_programs=True))
+        ensemble.run()
         solution, energy = ensemble.aggregate_results()
 
         expected_solution = np.array([1, 1, 0, 0])
@@ -1325,7 +1324,7 @@ class TestQUBOPartitioningEnsemble:
             seed=1997,
         )
 
-        ensemble.run(batch_config=BatchConfig(_sort_programs=True))
+        ensemble.run()
         solution, energy = ensemble.aggregate_results()
 
         assert all(
@@ -1351,7 +1350,7 @@ class TestQUBOPartitioningEnsemble:
             seed=1997,
         )
 
-        ensemble.run(batch_config=BatchConfig(_sort_programs=True))
+        ensemble.run()
         solution, energy = ensemble.aggregate_results()
 
         assert all(
@@ -1655,7 +1654,7 @@ class TestCommunityDecomposer:
             seed=1997,
         )
 
-        ensemble.run(batch_config=BatchConfig(_sort_programs=True))
+        ensemble.run()
         solution, energy = ensemble.aggregate_results()
 
         np.testing.assert_array_equal(solution, np.array([1, 1, 0, 0]))

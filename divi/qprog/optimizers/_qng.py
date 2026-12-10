@@ -60,11 +60,12 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
     Args:
         step_size: Learning rate :math:`\\eta` for the parameter update.
         regularization: Tikhonov damping :math:`\\lambda` added to the metric
-            diagonal before solving. Must be positive when ``solver`` is
-            ``"tikhonov"`` so the damped system is positive-definite, and large
-            relative to the metric's own scale: the step along a null direction
-            grows as :math:`1/\\lambda`, so ``1e-12`` yields a finite but
-            enormous update.
+            diagonal before solving; non-negative. With the ``"tikhonov"``
+            solver, ``0`` leaves a singular metric undamped, which ends the run
+            with a warning, so use a positive value that is large relative to
+            the metric's own scale: the step along a null direction grows as
+            :math:`1/\\lambda`, so ``1e-12`` yields a finite but enormous
+            update.
         scale_regularization: When ``True``, scale :math:`\\lambda` by
             ``max(1, mean(diag(G)))`` so the damping tracks the metric's
             magnitude instead of being fixed in absolute terms.

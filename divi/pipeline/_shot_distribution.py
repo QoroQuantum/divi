@@ -17,8 +17,11 @@ from typing import Literal
 
 import numpy as np
 
-#: How to distribute a total shot budget across measurement groups.
-#: See :func:`_compute_shot_distribution` for the behaviour of each choice.
+#: How to distribute a total shot budget across measurement groups:
+#: ``"uniform"`` splits it equally; ``"weighted"`` splits it in proportion to
+#: each group's coefficient L1 norm; ``"weighted_random"`` draws a multinomial
+#: sample with those proportions, so runs are stochastic; a callable
+#: ``(group_l1_norms, total_shots) -> per_group_shots`` allocates freely.
 ShotDistStrategy = (
     Literal["uniform", "weighted", "weighted_random"]
     | Callable[[list[float], int], list[int]]

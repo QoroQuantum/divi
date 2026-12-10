@@ -2,9 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Cost-function domain logic: PennyLane Hamiltonian ops, binary-polynomial
-normalisation + evaluation, and QUBO/HUBO-to-Ising conversion. Trotterization
-strategies live in :mod:`divi.hamiltonians.trotterization`.
+"""Cost-function domain logic: molecular Hamiltonians, mixer and driver
+operators, binary-polynomial normalisation and evaluation, and QUBO/HUBO-to-Ising
+conversion. Trotterization strategies live in
+:mod:`divi.hamiltonians.trotterization`.
 """
 
 from ._openfermion import qubit_operator_to_spo
@@ -24,7 +25,11 @@ from ._mixers import (
     x_mixer,
     xy_mixer,
 )
-from ._molecular import molecular_hamiltonian, molecular_hamiltonian_from_pyscf
+from ._molecular import (
+    MoleculeLike,
+    molecular_hamiltonian,
+    molecular_hamiltonian_from_pyscf,
+)
 from ._polynomial import (
     compile_problem,
     hubo_to_binary_polynomial,
@@ -50,6 +55,7 @@ __all__ = [
     "HUBOTerm",
     "IsingEncoding",
     "IsingResult",
+    "MoleculeLike",
     "NativeIsingConverter",
     "QUBOProblemTypes",
     "QuadratizedIsingConverter",

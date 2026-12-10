@@ -191,10 +191,7 @@ _INVALID_OPTIONS = [
     pytest.param(
         # Weight keys are qubit indices; negatives must not reach the wire.
         {"constraints": [{"type": "inequality", "bound": 10, "weights": {-1: 4}}]},
-        _pydantic_error(
-            "constraints.0.weights.-1.[key]",
-            "Input should be greater than or equal to 0",
-        ),
+        "Constraint variable indices must be non-negative",
         id="negative-weight-index",
     ),
     pytest.param(
@@ -862,7 +859,7 @@ class TestWrapResponse:
         with pytest.raises(
             CharacterizationFailedError,
             match=exact_match(
-                f"Characterization job j ({payload['status']}): the job returned "
+                f"Characterisation job j ({payload['status']}): the job returned "
                 "no completed report."
             ),
         ):

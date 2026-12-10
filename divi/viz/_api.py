@@ -64,7 +64,7 @@ from ._results import (
 )
 
 if TYPE_CHECKING:
-    from divi.qprog import ParameterSpace
+    from divi.qprog import ParameterSpace, VariationalQuantumAlgorithm
 
 # orqviz-style 1D/2D scans use scalar endpoints in (-pi, pi) along the direction vector.
 _DEFAULT_SCAN_SPAN: tuple[float, float] = (-np.pi, np.pi)
@@ -117,25 +117,26 @@ class _SupportsVizScan(Protocol):
     ) -> dict[int, float]: ...
 
 
+_ProgramT = TypeVar("_ProgramT", bound=_SupportsVizScan)
+
+
 def _with_viz_progress(
     label: str,
 ) -> Callable[
-    [Callable[Concatenate[_SupportsVizScan, _P], _R]],
-    Callable[Concatenate[_SupportsVizScan, _P], _R],
+    [Callable[Concatenate[_ProgramT, _P], _R]],
+    Callable[Concatenate[_ProgramT, _P], _R],
 ]:
     """Run one visualisation in the program's run scope."""
 
     def decorate(
-        visualise: Callable[Concatenate[_SupportsVizScan, _P], _R],
-    ) -> Callable[Concatenate[_SupportsVizScan, _P], _R]:
+        visualise: Callable[Concatenate[_ProgramT, _P], _R],
+    ) -> Callable[Concatenate[_ProgramT, _P], _R]:
         scoped = run_in_scope(
             f"divi.viz {label}", finished=f"divi.viz {label}: finished."
         )(visualise)
 
         @wraps(visualise)
-        def wrapped(
-            program: _SupportsVizScan, *args: _P.args, **kwargs: _P.kwargs
-        ) -> _R:
+        def wrapped(program: _ProgramT, *args: _P.args, **kwargs: _P.kwargs) -> _R:
             _require_supported_program(program)
             return scoped(program, *args, **kwargs)
 
@@ -404,7 +405,7 @@ def _param_sets_from_pca_grid(
 
 @_with_viz_progress("1D scan")
 def scan_1d(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     *,
     center: OptionalArray = None,
     direction: OptionalArray = None,
@@ -417,10 +418,8 @@ def scan_1d(
 
     The scan is constructed by taking a centre point in parameter space and a
     direction vector, then evaluating the program's cost function at evenly
-    spaced offsets along that line. Internally, the scan uses
-    :meth:`~divi.qprog.VariationalQuantumAlgorithm._evaluate_cost_param_sets`
-    directly, so it reuses the program's normal batched evaluation path instead
-    of going through ``run()``.
+    spaced offsets along that line. The scan evaluates the program's cost
+    function in one batch, without running an optimisation.
 
     Geometry matches the usual ``orqviz`` 1D pattern when ``span`` uses the
     default :math:`(-\\pi, \\pi)` and ``normalize_directions`` is ``False``: each
@@ -442,13 +441,14 @@ def scan_1d(
             unit-normalised before building ``center + t * direction``.
         rng: Optional :class:`numpy.random.Generator` or integer seed used when
             ``direction`` is ``None``.
+
     Returns:
         Scan1DResult: Object containing offsets, sampled loss values, the
         concrete parameter sets that were evaluated, and plotting helpers.
 
     Raises:
         TypeError: If ``program`` is not a supported
-            :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`.
+            :class:`~divi.qprog.VariationalQuantumAlgorithm`.
         NotImplementedError: If ``program`` is an ``IterativeQAOA`` instance.
         ValueError: If ``center`` or ``direction`` has the wrong shape or a
             non-zero imaginary part, if ``direction`` is zero, or if
@@ -487,7 +487,7 @@ def scan_1d(
 
 @_with_viz_progress("2D scan")
 def scan_2d(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     *,
     center: OptionalArray = None,
     direction_x: OptionalArray = None,
@@ -532,6 +532,7 @@ def scan_2d(
             pairs keep matched norms like ``orqviz``.
         rng: Optional :class:`numpy.random.Generator` or integer seed for any
             randomly generated directions.
+
     Returns:
         Scan2DResult: Object containing the sampled grid, loss values,
         evaluated parameter sets, and plotting helpers.
@@ -588,7 +589,7 @@ def scan_2d(
 
 @_with_viz_progress("PCA scan")
 def scan_pca(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     *,
     samples: npt.ArrayLike,
     center: OptionalArray = None,
@@ -735,7 +736,7 @@ def scan_pca(
 
 @_with_viz_progress("1D interpolation")
 def scan_interp_1d(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     theta_1: npt.ArrayLike,
     theta_2: npt.ArrayLike,
     *,
@@ -792,7 +793,7 @@ def scan_interp_1d(
 
 @_with_viz_progress("2D interpolation")
 def scan_interp_2d(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     theta_1: npt.ArrayLike,
     theta_2: npt.ArrayLike,
     *,
@@ -884,7 +885,7 @@ def scan_interp_2d(
 
 @_with_viz_progress("Hessian")
 def compute_hessian(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     center: npt.ArrayLike,
     *,
     gradient_method: GradientMethod = GradientMethod.PROGRAM,
@@ -966,7 +967,7 @@ def compute_hessian(
 
 @_with_viz_progress("NEB")
 def run_neb(
-    program: _SupportsVizScan,
+    program: "VariationalQuantumAlgorithm",
     theta_1: npt.ArrayLike,
     theta_2: npt.ArrayLike,
     *,
@@ -1137,7 +1138,8 @@ class ProgramViz:
     underlying execution behaviour.
     """
 
-    program: _SupportsVizScan
+    program: "VariationalQuantumAlgorithm"
+    """The wrapped variational program."""
 
     def scan_1d(self, **kwargs) -> Scan1DResult:
         """Call :func:`divi.viz.scan_1d` for the wrapped program."""

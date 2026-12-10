@@ -27,7 +27,7 @@ class ExactTrotterization(TrotterizationStrategy):
     """Exact Trotterization strategy."""
 
     keep_fraction: float | None = None
-    """Fraction of terms to keep by coefficient magnitude (largest first). Must be in (0, 1]. If None, keep all terms."""
+    """Fraction of the total coefficient magnitude to keep, as the L1 norm of the non-identity terms. The fewest largest-magnitude terms that reach it are kept. Must be in (0, 1]. If None, keep all terms."""
     keep_top_n: int | None = None
     """Number of top terms to keep by coefficient magnitude. Must be >= 1. If None, keep all terms. Mutually exclusive with keep_fraction."""
 
