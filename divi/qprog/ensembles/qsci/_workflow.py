@@ -295,7 +295,7 @@ class QSCI(ProgramEnsemble):
         super().aggregate_results()
         return self.workflow_state
 
-    def _save_workflow_checkpoint_state(
+    def save_workflow_state(
         self, state: QSCIState, round_dir: Path, stem: str
     ) -> dict[str, Any]:
         """Write ``state`` as an NPZ in the round's checkpoint directory."""
@@ -310,10 +310,10 @@ class QSCI(ProgramEnsemble):
         )
         return {"artifact": artifact, "solved": eigenvector is not None}
 
-    def _load_workflow_checkpoint_state(
+    def load_workflow_state(
         self, payload: Mapping[str, Any], round_dir: Path, stem: str
     ) -> QSCIState:
-        """Read the state :meth:`_save_workflow_checkpoint_state` wrote."""
+        """Read the state :meth:`save_workflow_state` wrote."""
         with np.load(round_dir / payload["artifact"]) as data:
             return QSCIState(
                 float(data["energy"]),

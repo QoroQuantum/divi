@@ -66,7 +66,7 @@ def test_vqe_checkpoint_rejects_changed_optimizer_or_ansatz_options(
         preparation=VQEPreparation(ScipyOptimizer(ScipyMethod.COBYLA)),
         n_layers=1,
     )
-    payload = source._save_workflow_checkpoint_state(
+    payload = source.save_workflow_state(
         source.initial_state(), tmp_path, "output_state"
     )
     target = _raw_lassqd(
@@ -76,7 +76,7 @@ def test_vqe_checkpoint_rejects_changed_optimizer_or_ansatz_options(
     )
 
     with pytest.raises(ValueError, match="different configuration"):
-        target._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+        target.load_workflow_state(payload, tmp_path, "output_state")
 
 
 def test_a_fixed_orbitals_run_restores_from_its_checkpoint(
@@ -107,14 +107,14 @@ def test_the_solvent_field_survives_a_checkpoint(
         dummy_expval_backend, mocker, FixedOrbitals(), {1: 2}
     )
     ensemble.run(max_rounds=2)
-    payload = ensemble._save_workflow_checkpoint_state(
+    payload = ensemble.save_workflow_state(
         ensemble.workflow_state, tmp_path, "output_state"
     )
     resumed, _ = _solvated_h2o_lassqd(
         dummy_expval_backend, mocker, FixedOrbitals(), {1: 2}
     )
 
-    resumed._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+    resumed.load_workflow_state(payload, tmp_path, "output_state")
 
     np.testing.assert_array_equal(
         resumed._ao_integrals().h_core, ensemble._ao_integrals().h_core
@@ -126,12 +126,12 @@ def test_state_wavefunctions_survive_a_checkpoint(
 ):
     ensemble, _ = _h2o_states_lassqd(dummy_expval_backend, mocker, FixedOrbitals())
     ensemble.run(max_rounds=1)
-    payload = ensemble._save_workflow_checkpoint_state(
+    payload = ensemble.save_workflow_state(
         ensemble.workflow_state, tmp_path, "output_state"
     )
     resumed, _ = _h2o_states_lassqd(dummy_expval_backend, mocker, FixedOrbitals())
 
-    resumed._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+    resumed.load_workflow_state(payload, tmp_path, "output_state")
 
     for saved, loaded in zip(
         ensemble.state_wavefunctions().values(),
@@ -187,7 +187,7 @@ def _save_checkpoint(ensemble, state, directory):
         ),
     ]
     ensemble._solver_for(0, state.fragments[0].spec)
-    return ensemble._save_workflow_checkpoint_state(state, directory, "output_state")
+    return ensemble.save_workflow_state(state, directory, "output_state")
 
 
 def _rewrite_checkpoint(directory, payload, corrupt):
@@ -295,7 +295,7 @@ class _PickleTripwire:
 
 def _resume_one_round(ensemble, payload, directory, *, restore_solvers):
     """Load a checkpoint into ``ensemble``, run one round, return its history."""
-    state = ensemble._load_workflow_checkpoint_state(payload, directory, "output_state")
+    state = ensemble.load_workflow_state(payload, directory, "output_state")
     if not restore_solvers:
         ensemble._solvers.clear()
     ensemble.create_programs(state)
@@ -320,9 +320,7 @@ def test_workflow_checkpoint_state_round_trips_npz(
     ensemble._round_reports.clear()
     ensemble._solvers.clear()
 
-    restored = ensemble._load_workflow_checkpoint_state(
-        payload, tmp_path, "output_state"
-    )
+    restored = ensemble.load_workflow_state(payload, tmp_path, "output_state")
 
     np.testing.assert_array_equal(restored.mo_coeff, state.mo_coeff)
     for loaded, saved in zip(restored.fragments, state.fragments, strict=True):
@@ -369,7 +367,7 @@ def test_resuming_from_a_checkpoint_reproduces_an_uninterrupted_run(
         dummy_expval_backend, mocker, **settings
     )
     interrupted.run(max_rounds=1)
-    payload = interrupted._save_workflow_checkpoint_state(
+    payload = interrupted.save_workflow_state(
         interrupted.workflow_state, tmp_path, "output_state"
     )
 
@@ -570,7 +568,7 @@ def test_workflow_checkpoint_rejects_a_corrupt_snapshot(
     _rewrite_checkpoint(tmp_path, payload, corrupt)
 
     with pytest.raises(ValueError, match=match):
-        ensemble._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+        ensemble.load_workflow_state(payload, tmp_path, "output_state")
 
 
 def test_a_checkpoint_resumes_under_an_identically_configured_preparation(
@@ -584,7 +582,7 @@ def test_a_checkpoint_resumes_under_an_identically_configured_preparation(
         dummy_expval_backend, mocker, preparation=vqe_preparation()
     )
 
-    same._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+    same.load_workflow_state(payload, tmp_path, "output_state")
 
 
 def _different_configuration(field):
@@ -646,7 +644,7 @@ def test_a_checkpoint_resumes_only_under_the_same_configuration(
     other, _ = build_exact_sampler_lassqd(dummy_expval_backend, mocker, **changed)
 
     with pytest.raises(ValueError, match=exact_match(_different_configuration(field))):
-        other._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+        other.load_workflow_state(payload, tmp_path, "output_state")
 
 
 def test_workflow_checkpoint_refuses_to_unpickle_an_object_array(
@@ -659,7 +657,7 @@ def test_workflow_checkpoint_refuses_to_unpickle_an_object_array(
     _rewrite_checkpoint(tmp_path, payload, _set_array("fragment_0_rdm1", tripwire))
 
     with pytest.raises(ValueError, match="allow_pickle=False"):
-        ensemble._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+        ensemble.load_workflow_state(payload, tmp_path, "output_state")
     assert not _PickleTripwire.unpickled
 
 
@@ -675,7 +673,7 @@ def test_a_failed_checkpoint_save_leaves_no_temporary_file(
     mocker.patch.object(module, failing, side_effect=OSError("disk full"))
 
     with pytest.raises(OSError, match=exact_match("disk full")):
-        ensemble._save_workflow_checkpoint_state(state, tmp_path, "output_state")
+        ensemble.save_workflow_state(state, tmp_path, "output_state")
 
     assert list(tmp_path.iterdir()) == []
 
@@ -688,7 +686,7 @@ def test_a_checkpoint_save_does_not_depend_on_the_system_temporary_directory(
     ensemble, state = exact_sampler_lassqd
     monkeypatch.setattr(_checkpoint.tempfile, "tempdir", str(tmp_path / "missing"))
 
-    ensemble._save_workflow_checkpoint_state(state, tmp_path, "output_state")
+    ensemble.save_workflow_state(state, tmp_path, "output_state")
 
     assert [path.name for path in tmp_path.iterdir()] == ["output_state.npz"]
 
@@ -698,7 +696,7 @@ def test_a_checkpoint_save_rejects_a_foreign_state(exact_sampler_lassqd, tmp_pat
     message = "LASSQD checkpoint state must be LASSQDState, got NoneType."
 
     with pytest.raises(TypeError, match=exact_match(message)):
-        ensemble._save_workflow_checkpoint_state(None, tmp_path, "output_state")
+        ensemble.save_workflow_state(None, tmp_path, "output_state")
 
 
 def test_a_closed_shell_fragment_without_spin_rdms_round_trips(
@@ -712,11 +710,9 @@ def test_a_closed_shell_fragment_without_spin_rdms_round_trips(
             for fragment in initial.fragments
         ),
     )
-    payload = ensemble._save_workflow_checkpoint_state(state, tmp_path, "output_state")
+    payload = ensemble.save_workflow_state(state, tmp_path, "output_state")
 
-    restored = ensemble._load_workflow_checkpoint_state(
-        payload, tmp_path, "output_state"
-    )
+    restored = ensemble.load_workflow_state(payload, tmp_path, "output_state")
 
     assert all(
         fragment.rdm1_alpha is None and fragment.rdm1_beta is None
@@ -738,7 +734,7 @@ def _built_round(ensemble, state, directory):
 
 def _loaded_checkpoint(ensemble, state, directory):
     payload = _save_checkpoint(ensemble, _checkpoint_state(state), directory)
-    return ensemble._load_workflow_checkpoint_state(payload, directory, "output_state")
+    return ensemble.load_workflow_state(payload, directory, "output_state")
 
 
 @pytest.mark.parametrize(
@@ -807,11 +803,11 @@ def test_workflow_checkpoint_rejects_a_different_problem(
     fragmentation or SQD setup, would otherwise resume silently against the
     wrong orbitals or budget."""
     source, state = exact_sampler_lassqd
-    payload = source._save_workflow_checkpoint_state(state, tmp_path, "output_state")
+    payload = source.save_workflow_state(state, tmp_path, "output_state")
     target, _ = build_exact_sampler_lassqd(dummy_expval_backend, mocker, **overrides)
 
     with pytest.raises(ValueError, match=exact_match(message)):
-        target._load_workflow_checkpoint_state(payload, tmp_path, "output_state")
+        target.load_workflow_state(payload, tmp_path, "output_state")
 
 
 def test_workflow_checkpoint_round_trips_a_linearly_dependent_basis(
@@ -825,10 +821,8 @@ def test_workflow_checkpoint_round_trips_a_linearly_dependent_basis(
         active_spaces=[FragmentSpec(orbitals=(0, 1), n_alpha=1, n_beta=1)],
     )
     state = ensemble.initial_state()
-    payload = ensemble._save_workflow_checkpoint_state(state, tmp_path, "output_state")
+    payload = ensemble.save_workflow_state(state, tmp_path, "output_state")
 
-    restored = ensemble._load_workflow_checkpoint_state(
-        payload, tmp_path, "output_state"
-    )
+    restored = ensemble.load_workflow_state(payload, tmp_path, "output_state")
 
     np.testing.assert_array_equal(restored.mo_coeff, state.mo_coeff)

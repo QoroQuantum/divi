@@ -134,10 +134,10 @@ class _TerminalTestEnsemble(ProgramEnsemble):
     def aggregate_results(self):
         return self.workflow_state
 
-    def _save_workflow_checkpoint_state(self, state, round_dir, stem):
+    def save_workflow_state(self, state, round_dir, stem):
         return {"value": state}
 
-    def _load_workflow_checkpoint_state(self, payload, round_dir, stem):
+    def load_workflow_state(self, payload, round_dir, stem):
         return payload["value"]
 
 
@@ -208,23 +208,23 @@ class _LifecycleEnsemble(ProgramEnsemble):
     def aggregate_results(self):
         return self.workflow_state
 
-    def _save_workflow_checkpoint_state(self, state, round_dir, stem):
+    def save_workflow_state(self, state, round_dir, stem):
         return {"value": state}
 
-    def _load_workflow_checkpoint_state(self, payload, round_dir, stem):
+    def load_workflow_state(self, payload, round_dir, stem):
         return payload["value"]
 
 
 class _ArtifactEnsemble(_LifecycleEnsemble):
     """Persists its state as a stem-named file inside the round directory."""
 
-    def _save_workflow_checkpoint_state(self, state, round_dir, stem):
+    def save_workflow_state(self, state, round_dir, stem):
         self.calls.append(f"save({stem})")
         artifact = f"{stem}.json"
         (round_dir / artifact).write_text(json.dumps(state))
         return {"artifact": artifact}
 
-    def _load_workflow_checkpoint_state(self, payload, round_dir, stem):
+    def load_workflow_state(self, payload, round_dir, stem):
         if payload["artifact"] != f"{stem}.json":
             raise ValueError(f"Expected the {stem} artifact.")
         return json.loads((round_dir / payload["artifact"]).read_text())
@@ -239,11 +239,11 @@ class _StatefulLoadEnsemble(_ArtifactEnsemble):
         self.fail_on_stem = fail_on_stem
         self.restored_from = None
 
-    def _load_workflow_checkpoint_state(self, payload, round_dir, stem):
+    def load_workflow_state(self, payload, round_dir, stem):
         if stem == self.fail_on_stem:
             raise ValueError(f"{stem} boom")
         self.restored_from = stem
-        return super()._load_workflow_checkpoint_state(payload, round_dir, stem)
+        return super().load_workflow_state(payload, round_dir, stem)
 
 
 class _MixedCheckpointEnsemble(_TerminalTestEnsemble):
@@ -306,6 +306,13 @@ class _OneShotEnsemble(ProgramEnsemble):
 
     def aggregate_results(self):
         return None
+
+
+class _StatefulOneShotEnsemble(_OneShotEnsemble):
+    """A one-shot ensemble with workflow state but no checkpoint hooks."""
+
+    def initial_state(self):
+        return {"round": 0}
 
 
 class _FailingMaterialisationEnsemble(_LifecycleEnsemble):
@@ -617,6 +624,17 @@ class TestEnsembleCheckpointing:
         assert restored.stop_reason is WorkflowStatus.COMPLETE
         assert restored.reporting_level is ReportingLevel.FULL
 
+    def test_state_without_checkpoint_hooks_names_them(self, dummy_simulator, tmp_path):
+        ensemble = _StatefulOneShotEnsemble(
+            backend=dummy_simulator, reporting_level=ReportingLevel.OFF
+        )
+
+        with pytest.raises(
+            NotImplementedError,
+            match="implement save_workflow_state and load_workflow_state",
+        ):
+            ensemble.run(checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path))
+
     def test_checkpoint_names_the_ensemble_class_without_its_module(
         self, dummy_simulator, tmp_path
     ):
@@ -706,14 +724,14 @@ class TestEnsembleCheckpointing:
         self, lifecycle_ensemble, tmp_path
     ):
         ensemble = lifecycle_ensemble(n_rounds=1)
-        save_state = ensemble._save_workflow_checkpoint_state
+        save_state = ensemble.save_workflow_state
 
         def fail_output(state, round_dir, stem):
             if stem == "output_state":
                 raise OSError("disk full")
             return save_state(state, round_dir, stem)
 
-        ensemble._save_workflow_checkpoint_state = fail_output
+        ensemble.save_workflow_state = fail_output
 
         with pytest.raises(OSError, match="disk full"):
             ensemble.run(checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path))

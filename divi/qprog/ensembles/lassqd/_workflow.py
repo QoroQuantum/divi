@@ -700,7 +700,7 @@ ProgramEnsemble.workflow_state` holds it.
         if self._solvent is not None:
             self._solvent.reset()
 
-    def _save_workflow_checkpoint_state(
+    def save_workflow_state(
         self, state: Any, round_dir: Path, stem: str
     ) -> dict[str, Any]:
         """Write a non-pickled snapshot of mutable LASSQD state."""
@@ -730,7 +730,7 @@ ProgramEnsemble.workflow_state` holds it.
             configuration=self._configuration_record(),
         )
 
-    def _load_workflow_checkpoint_state(
+    def load_workflow_state(
         self, payload: Mapping[str, Any], round_dir: Path, stem: str
     ) -> LASSQDState:
         """Load and validate a LASSQD NPZ snapshot."""

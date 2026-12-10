@@ -251,11 +251,11 @@ programs. Recovered circuit accounting remains exact, but cumulative runtime
 does not include the recovered children's share of an interrupted merged
 round.
 
-One-shot ensembles use the built-in ``None`` workflow-state serialisation.
-Custom ensembles with state must override ``_save_workflow_checkpoint_state`` and
-``_load_workflow_checkpoint_state`` with an explicit, validated format, as
-:class:`~divi.qprog.ensembles.lassqd.LASSQD` does for its orbitals, fragment
-RDMs, solver occupancy, reports, and RNG state, without pickle.
+Custom ensembles with workflow state must implement
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.save_workflow_state` and
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.load_workflow_state` with an
+explicit, validated format, as :class:`~divi.qprog.ensembles.lassqd.LASSQD`
+does without pickle.
 
 See :ref:`ensemble-checkpoint-layout` for the on-disk layout and
 :doc:`resuming_long_runs` for optimizer compatibility and single-program
@@ -520,8 +520,8 @@ Custom Ensemble Workflows
 -------------------------
 
 Subclass :class:`~divi.qprog.ensembles.ProgramEnsemble` and implement
-``create_programs``. Override the state hooks for adaptive rounds and
-``aggregate_results`` for a custom return shape. A one-round subclass needs only this contract:
+``create_programs`` and ``aggregate_results``; override the state hooks for
+adaptive rounds. A one-round subclass:
 
 .. skip: next
 
@@ -531,6 +531,10 @@ Subclass :class:`~divi.qprog.ensembles.ProgramEnsemble` and implement
        def create_programs(self, state=None):
            super().create_programs()
            self.programs = {"job": make_program(self.backend)}
+
+       def aggregate_results(self):
+           super().aggregate_results()
+           return self.programs["job"].best_loss
 
 Aggregation Strategies
 ----------------------

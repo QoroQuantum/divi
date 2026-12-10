@@ -701,23 +701,37 @@ class ProgramEnsemble(ABC):
         """Return the state supplied to the first workflow round."""
         return None
 
-    def _save_workflow_checkpoint_state(
+    def save_workflow_state(
         self, state: Any, round_dir: Path, stem: str
     ) -> dict[str, Any]:
-        """Serialize mutable workflow state for an ensemble checkpoint."""
+        """Write the workflow state to a checkpoint; override when the state is
+        not ``None``.
+
+        Args:
+            state: The state :meth:`initial_state` or :meth:`update_state` made.
+            round_dir: The round's checkpoint directory, for any files written.
+            stem: ``"input_state"`` or ``"output_state"``, to name those files.
+
+        Returns:
+            A JSON-serialisable payload, passed back to
+            :meth:`load_workflow_state`.
+        """
         if state is not None:
             raise NotImplementedError(
-                f"{type(self).__name__} must implement workflow-state checkpointing."
+                f"{type(self).__name__} has workflow state to checkpoint; "
+                "implement save_workflow_state and load_workflow_state."
             )
         return {}
 
-    def _load_workflow_checkpoint_state(
+    def load_workflow_state(
         self, payload: Mapping[str, Any], round_dir: Path, stem: str
     ) -> Any:
-        """Deserialize mutable workflow state from an ensemble checkpoint."""
+        """Read the state :meth:`save_workflow_state` wrote, from its ``payload``
+        and files in ``round_dir`` named by ``stem``."""
         if payload:
             raise NotImplementedError(
-                f"{type(self).__name__} must implement workflow-state checkpointing."
+                f"{type(self).__name__} has workflow state to checkpoint; "
+                "implement save_workflow_state and load_workflow_state."
             )
         return None
 
@@ -1301,7 +1315,7 @@ class ProgramEnsemble(ABC):
         """Snapshot round input before program construction consumes RNG state."""
         round_path = _round_dir(checkpoint_root, self._round_index)
         round_path.mkdir(parents=True, exist_ok=True)
-        ensemble_state_payload = self._save_workflow_checkpoint_state(
+        ensemble_state_payload = self.save_workflow_state(
             state, round_path, "input_state"
         )
         return round_path, ensemble_state_payload
@@ -1320,7 +1334,7 @@ class ProgramEnsemble(ABC):
     ) -> Path:
         round_path = _round_dir(checkpoint_root, self._round_index)
         round_path.mkdir(parents=True, exist_ok=True)
-        ensemble_state_payload = self._save_workflow_checkpoint_state(
+        ensemble_state_payload = self.save_workflow_state(
             state, round_path, "output_state"
         )
         completed = RoundCompletionCheckpoint(
@@ -1435,7 +1449,7 @@ class ProgramEnsemble(ABC):
         if completed:
             self._rebuild_completed_round(round_path)
         try:
-            state = self._load_workflow_checkpoint_state(
+            state = self.load_workflow_state(
                 checkpoint.ensemble_state, round_path, stem
             )
         except BaseException:
@@ -1466,7 +1480,7 @@ class ProgramEnsemble(ABC):
             (round_path / ROUND_START_FILE).read_text()
         )
         self.create_programs(
-            self._load_workflow_checkpoint_state(
+            self.load_workflow_state(
                 round_start.ensemble_state, round_path, "input_state"
             )
         )
