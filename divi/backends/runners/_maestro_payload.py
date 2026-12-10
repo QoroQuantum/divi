@@ -12,6 +12,8 @@ from typing import Any
 import maestro
 import numpy as np
 
+from divi._warnings import find_outside_divi_stacklevel
+
 from ._maestro import _ENUMS, _SIMULATOR_OPTIONS, MaestroConfig
 
 _PAYLOAD_KEYS = _SIMULATOR_OPTIONS | {"noise_model", "noise_seed", "noise_realizations"}
@@ -110,6 +112,6 @@ def maestro_config_from_payload(data: Mapping[str, Any]) -> MaestroConfig:
             "Ignoring stored maestro_config keys this version of divi does not "
             f"support: {sorted(unknown)}. Please report this to the divi "
             "maintainers.",
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return MaestroConfig(**fields)

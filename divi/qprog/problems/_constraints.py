@@ -18,6 +18,8 @@ from typing import Literal, get_args
 import dimod
 import numpy as np
 
+from divi._warnings import find_outside_divi_stacklevel
+
 _MAX_SLACK_BITS = 8
 _SLACK_MAX = 2**_MAX_SLACK_BITS - 1
 _MAX_DENOMINATOR = 10**6
@@ -318,7 +320,7 @@ def _encode_constraint(
             "the constraint itself does not; is_feasible still checks the original "
             "constraint.",
             UserWarning,
-            stacklevel=4,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     # dimod builds λ(Σ a·x + Σ c·s - target)² in integer units; λ = r² turns it
     # into the constraint's own units, so a violation of v costs v².

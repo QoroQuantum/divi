@@ -394,6 +394,12 @@ class TestQDrift:
             assert len(record) == 1
             assert result.effective_hamiltonian == simple_hamiltonian
 
+    def test_warning_is_attributed_to_the_calling_test(self, simple_hamiltonian):
+        strategy = QDrift(keep_fraction=1.0, sampling_budget=5, seed=0)
+        with pytest.warns(UserWarning, match=_NO_TERMS_LEFT) as record:
+            strategy.process_hamiltonian(TrotterSpec(simple_hamiltonian))
+        assert [w.filename for w in record] == [__file__]
+
     def test_keeping_every_term_without_a_sampling_budget_does_not_warn(
         self, simple_hamiltonian
     ):

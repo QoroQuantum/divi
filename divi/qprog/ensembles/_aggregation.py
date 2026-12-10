@@ -25,6 +25,7 @@ from heapq import nsmallest
 from operator import itemgetter
 from typing import Any
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 
 ExtendFn = Callable[[list[int], Any, SolutionEntry], list[int]]
@@ -48,7 +49,7 @@ def _fetch_candidates(
             f"Partition {prog_id!r} returned no candidates; its variables keep "
             "their initial values in every aggregated solution.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return candidates
 

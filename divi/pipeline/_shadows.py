@@ -23,6 +23,8 @@ import numpy as np
 import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
+
 # Fitting stops once no probability moves by more than this in a sweep.
 _FIT_TOLERANCE = 1e-10
 _MAX_FIT_SWEEPS = 500
@@ -280,5 +282,5 @@ def _warn_uncovered_terms(
         f"term(s) of spec {spec_key!r} in no basis; those terms contribute zero "
         "to the estimate. Raise the shot count to cover them.",
         UserWarning,
-        stacklevel=2,
+        stacklevel=find_outside_divi_stacklevel(),
     )

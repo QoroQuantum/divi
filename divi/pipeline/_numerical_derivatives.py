@@ -12,6 +12,8 @@ import numpy as np
 import numpy.typing as npt
 from scipy.differentiate import derivative, hessian, jacobian
 
+from divi._warnings import find_outside_divi_stacklevel
+
 from ._layout import build_value, count_numbers, flatten_value, scan_value
 
 #: Absolute tolerance of numerical loss derivatives; without it an entry that is
@@ -50,6 +52,7 @@ def check_convergence(result, quantity: str) -> None:
             f"{failed} of {np.size(result.success)} entries of the loss's "
             f"{quantity} did not converge; the loss may not be smooth there.",
             DerivativeConvergenceWarning,
+            stacklevel=find_outside_divi_stacklevel(),
         )
 
 

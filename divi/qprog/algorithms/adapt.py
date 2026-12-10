@@ -34,6 +34,7 @@ from scipy.linalg import block_diag
 from scipy.optimize import minimize
 from scipy.stats import norm
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.pipeline import CircuitPreprocessor, ResultFormat
 from divi.pipeline._grouping import _compute_measurement_groups
 from divi.pipeline._shot_distribution import _weighted_distribution
@@ -1084,7 +1085,7 @@ class AdaptVQE(VQE):
                 "This AdaptVQE has already run, so run() neither grows nor "
                 "finalises it. Build a new program to run again.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return self
 
@@ -1099,7 +1100,7 @@ class AdaptVQE(VQE):
                 "No pool gradient at the reference state counts as nonzero, "
                 "so no operator was appended.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return self
 
@@ -1157,7 +1158,7 @@ class AdaptVQE(VQE):
                 f"AdaptVQE reached max_steps={self.max_steps} before its "
                 "gradients fell below gradient_threshold.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         self._settle(params, reason)
 
@@ -1220,7 +1221,7 @@ class AdaptVQE(VQE):
                 f"AdaptVQE reached max_steps={self.max_steps} while a pool "
                 "gradient was still significant.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         self._settle(params, reason)
 

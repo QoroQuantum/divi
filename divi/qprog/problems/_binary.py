@@ -19,6 +19,7 @@ from dimod import BinaryQuadraticModel
 from qiskit.quantum_info import SparsePauliOp
 
 from divi._optional import import_optional
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians import (
     BinaryPolynomialProblem,
     CompiledBinaryPolynomial,
@@ -499,7 +500,7 @@ class BinaryOptimizationProblem(QAOAProblem):
                 "on the ones it allows, and is_feasible accepts only zero. Include "
                 "its constant term, e.g. as a dict with a () key or a BQM offset.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return np.abs(penalties) <= tol
 

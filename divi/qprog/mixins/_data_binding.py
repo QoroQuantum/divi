@@ -27,6 +27,7 @@ import numpy as np
 import numpy.typing as npt
 from qiskit.converters import circuit_to_dag
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit
 from divi.pipeline import CircuitPipeline, CircuitPreprocessor, ResultFormat
 from divi.pipeline.abc import Stage
@@ -437,7 +438,7 @@ class DataBindingMixin(_MixinBase):
                 "rows have no class and their labels are NaN. Pass "
                 "return_scores=True to inspect the scores.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return np.where(undefined, np.nan, np.where(scores >= 0.0, 1.0, -1.0))
 

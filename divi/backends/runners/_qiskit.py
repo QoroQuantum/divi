@@ -26,6 +26,7 @@ from qiskit_aer.library import SaveExpectationValue
 from qiskit_aer.noise import NoiseModel
 
 from divi._optional import import_optional
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._pauli_serde import split_padded_terms
@@ -211,7 +212,8 @@ class QiskitSimulator(CircuitRunner):
         if qiskit_backend and noise_model:
             warn(
                 "Both `qiskit_backend` and `noise_model` have been provided."
-                " `noise_model` will be ignored and the model from the backend will be used instead."
+                " `noise_model` will be ignored and the model from the backend will be used instead.",
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         self.n_processes = (
@@ -524,7 +526,10 @@ class QiskitSimulator(CircuitRunner):
                 total_run_time_s += duration
             except TranspilerError:
                 if node.name != "barrier":
-                    warn(f"Instruction duration not found: {node.name}")
+                    warn(
+                        f"Instruction duration not found: {node.name}",
+                        stacklevel=find_outside_divi_stacklevel(),
+                    )
 
         return total_run_time_s
 

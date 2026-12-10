@@ -72,11 +72,6 @@ def polling_event(limit: int | None) -> ProgressEvent:
     ("event", "expected"),
     [
         (RegisterEvent("p", ProgressScope.PROGRAM, "Program", 3), ["Program"]),
-        (AdvanceEvent("p", amount=2), ["Progress advanced by 2"]),
-        (
-            AdvanceEvent("p", loss=-0.5),
-            ["Progress advanced by 1 (loss=-0.500000)"],
-        ),
         (ShowEvent("p", "Preparing"), ["Preparing"]),
         (ShowEvent("p", ""), []),
         (polling_event(None), ["Job abc-def is RUNNING. Polling attempt 3 / ∞"]),
@@ -88,11 +83,45 @@ def polling_event(limit: int | None) -> ProgressEvent:
         ),
     ],
 )
-def test_log_progress_event_logs_one_line_per_event(caplog, event, expected):
+def test_log_progress_event_logs_one_info_line_per_event(caplog, event, expected):
     with caplog.at_level(logging.INFO, logger=LIBRARY_LOGGER_NAME):
         logging_module.log_progress_event(event)
 
     assert logged_messages(caplog) == expected
+    assert {record.levelno for record in caplog.records} <= {logging.INFO}
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        (AdvanceEvent("p", amount=2), "Progress advanced by 2"),
+        (AdvanceEvent("p", loss=-0.5), "Progress advanced by 1 (loss=-0.500000)"),
+    ],
+)
+def test_log_progress_event_logs_iterations_at_debug(caplog, event, expected):
+    with caplog.at_level(logging.DEBUG, logger=LIBRARY_LOGGER_NAME):
+        logging_module.log_progress_event(event)
+
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.DEBUG, expected)
+    ]
+
+
+def test_progress_state_renderer_logs_iterations_at_debug_and_ends_at_info(caplog):
+    state = ProgressState()
+    with caplog.at_level(logging.DEBUG, logger=LIBRARY_LOGGER_NAME):
+        for event in (
+            RegisterEvent("p", ProgressScope.PROGRAM, "Program", 2),
+            AdvanceEvent("p"),
+            FinishEvent("p", TerminalStatus.SUCCESS),
+        ):
+            logging_module.log_progress_state(state, state.apply(event))
+
+    assert [record.levelno for record in caplog.records] == [
+        logging.INFO,
+        logging.DEBUG,
+        logging.INFO,
+    ]
 
 
 @pytest.fixture
@@ -195,6 +224,18 @@ def test_disable_logging_removes_only_divis_managed_handler(library_logger):
 
     assert library_logger.handlers == [application_handler]
     assert library_logger.level == logging.ERROR
+
+
+def test_enable_logging_keeps_records_off_the_root_logger_until_disabled(
+    library_logger, caplog
+):
+    with caplog.at_level(logging.INFO):
+        enable_logging()
+        logging.getLogger("divi.probe").info("once")
+        disable_logging()
+        logging.getLogger("divi.probe").warning("after")
+
+    assert logged_messages(caplog) == ["after"]
 
 
 def render_through_managed_handler(message: str) -> str:

@@ -23,6 +23,7 @@ from pymoo.core.termination import NoTermination
 from pymoo.problems.static import StaticProblem
 from scipy.optimize import OptimizeResult
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.qprog._parameter_space import ParameterSpace
 
 from ._base import CheckpointableOptimizer, OptimizerState, build_unconverged_result
@@ -203,6 +204,7 @@ class PymooOptimizer(CheckpointableOptimizer):
                 f"The initial parameter sets span more than the DE search box in "
                 f"parameters {clipped.tolist()}, so they were clipped to its edges.",
                 UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         optimizer_obj.pop = Population.create(*[Individual(X=row) for row in rows])
 

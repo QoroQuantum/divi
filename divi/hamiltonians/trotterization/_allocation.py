@@ -11,6 +11,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians.trotterization._state_drift import StateDriftExpansion
 
 # Least share τ of the vanilla (|c_j| / λ) distribution mixed into every term.
@@ -56,7 +57,7 @@ def fit_state_drift_distribution(
         warn(
             f"StateDRIFT falls back to weighted sampling: {reason}.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
         probs = problem.vanilla
     else:

@@ -19,6 +19,7 @@ from matplotlib.colors import to_rgba
 from sklearn.cluster import SpectralClustering
 
 from divi._optional import import_if_available
+from divi._warnings import find_outside_divi_stacklevel
 
 from ._graph_hamiltonians import _edge_weight, _read_edge_weight, _wire_edges
 from ._partitioning_config import GraphPartitioningConfig
@@ -60,7 +61,7 @@ def _canonical_edges(graph: GraphProblemTypes) -> tuple[list, list[_WeightedEdge
             f"Edge weights of type(s) {sorted(unusable)} are not real numbers; "
             "those edges are treated as unweighted.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     edges.sort(key=lambda edge: edge[:2])
     return ids, edges
@@ -647,7 +648,7 @@ def _partition_graph_by_nodes(
             f"Partitioning produced {len(clusters)} cluster(s), below the "
             f"requested 'minimum_n_clusters'={minimum}.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return clusters
 

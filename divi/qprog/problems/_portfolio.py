@@ -24,6 +24,7 @@ from qiskit.quantum_info import SparsePauliOp
 from scipy.optimize import LinearConstraint as ScipyLinearConstraint
 from scipy.optimize import minimize
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians import IsingResult, qubo_to_ising, xy_mixer
 from divi.hamiltonians._mixers import build_single_pauli_label
 from divi.qprog.initial_states import (
@@ -92,7 +93,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
                 f"covariance is not positive semi-definite (smallest eigenvalue "
                 f"{min_eig:.3g}); some portfolios will have negative variance.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         risk_tolerance = float(risk_tolerance)
         if not math.isfinite(risk_tolerance) or risk_tolerance < 0:

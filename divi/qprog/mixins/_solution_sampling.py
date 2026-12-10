@@ -20,6 +20,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.pipeline import CircuitPreprocessor, sample_preprocessor
 from divi.qprog.checkpointing.write import write_program_completion
@@ -168,7 +169,7 @@ class SolutionSamplingMixin(_SamplingMixinBase):
             warn(
                 f"best_probs is empty: nothing has been sampled yet. {self._SAMPLE_HINT}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return best_probs.copy()
 
@@ -194,7 +195,7 @@ class SolutionSamplingMixin(_SamplingMixinBase):
                 "only the first (lowest-index) set is used. "
                 "Access best_probs for the per-set distributions.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return next(iter(best_probs.values()))
 

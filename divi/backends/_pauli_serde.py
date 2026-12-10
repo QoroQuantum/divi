@@ -18,6 +18,8 @@ import gzip
 import warnings
 from collections.abc import Sequence
 
+from divi._warnings import find_outside_divi_stacklevel
+
 
 def _assign_circuit_groups(
     n_circuits: int, n_groups: int, circuit_ham_map: Sequence[list[int]] | None
@@ -61,7 +63,6 @@ def pad_ham_ops(
     ham_ops: str,
     circuit_ham_map: Sequence[list[int]] | None,
     n_qubits: Sequence[int],
-    stacklevel: int = 3,
 ) -> str:
     """Pad terms shorter than their circuits onto the circuits' first qubits.
 
@@ -116,7 +117,7 @@ def pad_ham_ops(
         warnings.warn(
             "Observables shorter than their circuit are padded onto its first "
             f"qubits, e.g. {example[0]!r} -> {example[1]!r}.",
-            stacklevel=stacklevel,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return "|".join(padded)
 
@@ -151,9 +152,9 @@ def split_padded_terms(
     circuit_ham_map: Sequence[list[int]] | None,
     n_qubits: Sequence[int],
 ) -> list[list[str]]:
-    """Each circuit's terms after :func:`pad_ham_ops`, whose warning names the
-    caller's caller; lists are shared within a group, so do not mutate them."""
-    padded = pad_ham_ops(ham_ops, circuit_ham_map, n_qubits, stacklevel=4)
+    """Each circuit's terms after :func:`pad_ham_ops`; lists are shared within a
+    group, so do not mutate them."""
+    padded = pad_ham_ops(ham_ops, circuit_ham_map, n_qubits)
     return split_ham_ops_terms_per_circuit(len(n_qubits), padded, circuit_ham_map)
 
 

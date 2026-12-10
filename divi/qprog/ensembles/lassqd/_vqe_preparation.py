@@ -14,6 +14,7 @@ from warnings import warn
 import numpy as np
 from pyscf import cc, scf
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner, MaestroConfig, MaestroSimulator
 from divi.qprog.algorithms import (
     VQE,
@@ -27,7 +28,6 @@ from divi.qprog.problems import MolecularProblem
 
 from ._preparation import run_fragment_coupled_cluster, run_fragment_mean_field
 from ._state import FragmentSpec, FragmentState
-from ._warnings import _outside_divi_stacklevel
 
 # Below this the embedding potential's spin channels are the same to seeding precision.
 _SEED_SPIN_ASYMMETRY_TOL = 1e-6
@@ -315,7 +315,7 @@ def build_fragment_vqe(
                 "different basin than the symmetry-broken solution; the "
                 "optimised Hamiltonian keeps both channels.",
                 UserWarning,
-                stacklevel=_outside_divi_stacklevel(),
+                stacklevel=find_outside_divi_stacklevel(),
             )
         try:
             seed_params = _compute_ccsd_seed_params(
@@ -343,7 +343,7 @@ def build_fragment_vqe(
                 f"CCSD seeding skipped for fragment {fragment.spec.orbitals}: "
                 f"{reason} Falling back to VQE's default start.",
                 UserWarning,
-                stacklevel=_outside_divi_stacklevel(),
+                stacklevel=find_outside_divi_stacklevel(),
             )
             seed_params = None
 

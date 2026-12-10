@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians._term_ops import _split_identity_terms
 from divi.hamiltonians.trotterization._allocation import fit_state_drift_distribution
 from divi.hamiltonians.trotterization._base import (
@@ -83,12 +84,14 @@ class QDrift(TrotterizationStrategy):
                 "Neither keep_fraction, keep_top_n, nor sampling_budget is set; "
                 "the Hamiltonian will be returned unchanged.",
                 UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         elif self.sampling_budget is None:
             warn(
                 "sampling_budget is not set; only the kept terms will be applied, "
                 "equivalent to ExactTrotterization.",
                 UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         if isinstance(self.sampling_strategy, Mapping):
@@ -278,6 +281,7 @@ class QDrift(TrotterizationStrategy):
             warn(
                 "No terms to sample; returning the kept Hamiltonian.",
                 UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return TrotterizationResult(identity)
 
@@ -288,6 +292,7 @@ class QDrift(TrotterizationStrategy):
                         "All terms were kept; there are no terms left to sample. "
                         "Returning the full Hamiltonian.",
                         UserWarning,
+                        stacklevel=find_outside_divi_stacklevel(),
                     )
                 return TrotterizationResult(hamiltonian)
 
@@ -307,6 +312,7 @@ class QDrift(TrotterizationStrategy):
             warn(
                 "All term coefficients are zero; returning the kept Hamiltonian.",
                 UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return TrotterizationResult(keep_spo)
         distribution = self.sampling_strategy

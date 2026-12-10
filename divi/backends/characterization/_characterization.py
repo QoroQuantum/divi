@@ -29,6 +29,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends.runners._qoro import QoroService
 from divi.exceptions import CharacterizationFailedError
 from divi.qprog.problems import BinaryOptimizationProblem, QAOAProblem
@@ -294,7 +295,7 @@ def _serialize_qubo_for_wire(problem: "BinaryOptimizationProblem") -> dict:
             "The analysis is unaffected — a constant shifts every energy "
             "equally — but the reported energies exclude it.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     has_hubo = any(len(k) > 2 for k in canonical.terms.keys())
     legacy = _serialize_qubo_legacy(canonical)

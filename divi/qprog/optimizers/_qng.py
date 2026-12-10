@@ -10,6 +10,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.qprog._early_stopping import StopReason
 
 from ._base import Optimizer, build_unconverged_result
@@ -195,7 +196,7 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
             f"{type(self).__name__}: a step moved a parameter by {largest:.3g} rad "
             "(more than pi/4), so the update is likely overshooting. Lower "
             "`step_size`, raise `regularization`, or set `max_step_norm`.",
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
         return True
 
@@ -269,7 +270,7 @@ class QNGOptimizer(_MetricOptimizerMixin, Optimizer):
                 warnings.warn(
                     f"QNGOptimizer stopped at iteration {it + 1} and returned its "
                     f"best iterate: {exc}",
-                    stacklevel=2,
+                    stacklevel=find_outside_divi_stacklevel(),
                 )
                 return build_unconverged_result(
                     best_x,

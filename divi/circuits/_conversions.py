@@ -15,6 +15,7 @@ from qiskit.converters import circuit_to_dag
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits._core import _QASM2_EMITTED, DEFAULT_PRECISION, MetaCircuit
 
 
@@ -53,7 +54,7 @@ def qiskit_to_meta(
             "Provided QuantumCircuit has no measurement operations. "
             "Defaulting to all wires.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
 
     return MetaCircuit(

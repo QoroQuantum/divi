@@ -17,6 +17,7 @@ import numpy.typing as npt
 from qiskit.circuit.library import CXGate, RYGate, RZGate
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit
 from divi.hamiltonians import BinaryPolynomialProblem
 from divi.hamiltonians._polynomial import _compute_hard_cvar_energy_jit
@@ -323,6 +324,7 @@ class PCEEncoding(ABC):
                 "n_qubits exceeds the minimum required; extra qubits increase circuit "
                 "size and can add noise without representing more variables.",
                 UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         n_qubits = min_qubits if self.n_qubits is None else self.n_qubits
         return n_qubits, self.strings(n_vars, n_qubits)

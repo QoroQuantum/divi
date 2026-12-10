@@ -492,6 +492,9 @@ Setting the ``DIVI_DISABLE_PROGRESS`` environment variable to a truthy value
 programs and ensembles regardless of the level. Ordinary log
 messages are unaffected, and round history is still retained.
 
+The live view renders only in a terminal or Jupyter; see
+:ref:`logging in batch jobs <reporting-without-a-terminal>` otherwise.
+
 .. _ensemble-dry-run:
 
 Inspecting an Ensemble Before Running It

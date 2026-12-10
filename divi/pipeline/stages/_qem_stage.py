@@ -12,6 +12,7 @@ import numpy as np
 import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit
 from divi.circuits.qem import (
     OBSERVABLE_OVERRIDE,
@@ -161,7 +162,7 @@ class QEMStage(BundleStage):
                 "filter DiviPerformanceWarning via warnings.filterwarnings "
                 "(import it from divi.pipeline).",
                 DiviPerformanceWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
     def _expand_bodies(

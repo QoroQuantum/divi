@@ -11,6 +11,7 @@ import numpy as np
 from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.dagcircuit import DAGCircuit
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit, render_template
 from divi.circuits._conversions import (
     _assert_finite,
@@ -258,7 +259,7 @@ class ParameterBindingStage(BundleStage):
                 "(one full QEM pass per param set). Consider placing "
                 "ParameterBindingStage after QEMStage.",
                 DiviPerformanceWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
     def expand(

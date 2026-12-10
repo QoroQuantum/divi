@@ -11,11 +11,18 @@ Importing Divi does not configure logging. Call
 :func:`~divi.reporting.enable_logging` to add Divi's Rich handler and
 :func:`~divi.reporting.disable_logging` to remove it again. These functions
 leave application-owned handlers unchanged. ``enable_logging()`` sets the
-``divi`` logger and handler to the requested level; ``disable_logging()``
-restores the logger level it replaced. These logging controls do not select or suppress progress rendering. Set
+``divi`` logger and handler to the requested level and stops ``divi`` records
+propagating; ``disable_logging()`` restores both. Set
 ``DIVI_DISABLE_PROGRESS`` to ``1``, ``true``, ``yes``, or ``on`` to silence
 progress output for both standalone programs and ensembles; ordinary Divi log
 messages are unaffected.
+
+.. _reporting-without-a-terminal:
+
+The live progress view renders only in a terminal or Jupyter. In batch jobs and
+CI, ``enable_logging()`` writes run output to the log instead. Start and finish
+log at ``INFO``; per-iteration progress, and in ensembles every update between,
+at ``DEBUG``.
 
 .. code-block:: python
 

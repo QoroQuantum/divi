@@ -17,6 +17,7 @@ from qiskit.quantum_info import SparsePauliOp
 from qiskit.synthesis import LieTrotter
 
 from divi._optional import module_if_imported
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians._openfermion import qubit_operator_to_spo
 
 if TYPE_CHECKING:
@@ -168,7 +169,7 @@ def _observable_to_sparse_pauli_op(
                 f"Observable coefficient {c} has non-negligible imaginary "
                 f"part ({c.imag:.2e}); dropping it. This may indicate a "
                 f"non-Hermitian observable.",
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         pw_items = list(dict(pauli_word).items())
         if not pw_items:

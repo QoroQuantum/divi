@@ -14,6 +14,8 @@ import numpy as np
 from pyscf import lo
 from pyscf.lo.pipek import atomic_pops
 
+from divi._warnings import find_outside_divi_stacklevel
+
 from ._integrals import AOIntegrals, transform_integrals
 from ._state import FragmentSpec
 
@@ -465,7 +467,7 @@ def merge_clusters(
             "orbitals, so they do not follow the molecule's couplings. Lower "
             "coupling_threshold, or set fragment_atoms or active_spaces.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return clusters
 

@@ -12,6 +12,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit
 from divi.hamiltonians._rdm import (
     SpinRDMs,
@@ -123,7 +124,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 f"will be prepended before the ansatz and may produce "
                 f"unphysical circuits.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
     def _ansatz_reference(self) -> ElectronCounts | None:

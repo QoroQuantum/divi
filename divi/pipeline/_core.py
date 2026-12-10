@@ -16,6 +16,7 @@ import numpy as np
 import numpy.typing as npt
 from qiskit import QuantumCircuit
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends._cancellation import _funnel_sigint_to, raise_if_cancelled
 from divi.circuits import MetaCircuit
 from divi.circuits._core import combine_batch_frequencies
@@ -123,7 +124,7 @@ def _warn_dry_fallback(stage: Stage, unsafe_stages: Sequence[Stage]) -> None:
         f"{culprits}, or set consumes_dag_bodies=False if they don't "
         f"mutate DAGs.",
         DiviPerformanceWarning,
-        stacklevel=4,
+        stacklevel=find_outside_divi_stacklevel(),
     )
 
 

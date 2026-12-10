@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.tree import Tree
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.pipeline._compilation import batch_lineage
 from divi.pipeline._dry_run import (
     DryRunReport,
@@ -744,7 +745,7 @@ def format_dry_run(
                 "layouts, and this is a single program's report. Pass the nested "
                 "result from ProgramEnsemble.dry_run() to use it.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         _render_reports(cast(dict[str, DryRunReport], reports), console)
         return

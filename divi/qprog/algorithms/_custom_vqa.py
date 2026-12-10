@@ -18,6 +18,7 @@ from qiskit.converters import dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi._optional import module_if_imported
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit, qiskit_to_meta
 from divi.hamiltonians._mixers import build_single_pauli_label
 
@@ -270,7 +271,11 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
             loss_fn=loss_fn,
         )
         if labels is None and loss_fn != "squared_error":
-            warn(self._LOSS_FN_IGNORED_MSG, UserWarning, stacklevel=2)
+            warn(
+                self._LOSS_FN_IGNORED_MSG,
+                UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
+            )
 
     @staticmethod
     def _infer_data_arg_from_batch_input(

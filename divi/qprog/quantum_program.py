@@ -12,6 +12,7 @@ from warnings import warn
 
 import numpy as np
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.circuits import DEFAULT_PRECISION
 from divi.circuits.qem import QEMProtocol, _NoMitigation
@@ -395,7 +396,7 @@ class QuantumProgram(ABC):
                     f"'{key}#{suffix}'. Give each routine a distinct name to "
                     "keep the report readable.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=find_outside_divi_stacklevel(),
                 )
                 key = f"{key}#{suffix}"
             pipeline = self._build_preprocessor_pipeline(preprocessor)

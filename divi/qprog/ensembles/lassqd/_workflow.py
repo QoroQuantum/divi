@@ -19,6 +19,7 @@ import scipy.linalg
 from pyscf import scf
 from pyscf.solvent import ddcosmo, pcm
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.hamiltonians._molecular import (
     is_pyscf_input,
@@ -84,7 +85,6 @@ from ._state import (
     validate_fragment_specs,
 )
 from ._subspace import solve_subspace_wavefunctions
-from ._warnings import _outside_divi_stacklevel
 
 #: Scale of the random rotation applied to the starting orbitals.
 _ORBITAL_NUDGE = 1e-3
@@ -122,7 +122,7 @@ def _warn_no_round(name: str) -> None:
         f"{name} is not available: no LASSQD round has completed yet. Call run() "
         "first.",
         UserWarning,
-        stacklevel=3,
+        stacklevel=find_outside_divi_stacklevel(),
     )
 
 
@@ -338,7 +338,7 @@ from_molecule` from a PySCF ``gto.Mole`` (RHF, or ROHF for a non-zero ``spin``,
                 "starting orbitals are not its stationary point. Converge it "
                 "first unless those orbitals are intended.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         # Validated here so an out-of-range index fails at construction.
@@ -379,7 +379,7 @@ from_molecule` from a PySCF ``gto.Mole`` (RHF, or ROHF for a non-zero ``spin``,
                 "none, so it runs in gas phase from those orbitals. Pass "
                 "solvent=mean_field.with_solvent to solvate it.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         self._fragmentation = fragmentation
@@ -473,7 +473,7 @@ from_molecule` from a PySCF ``gto.Mole`` (RHF, or ROHF for a non-zero ``spin``,
                 f"relaxation and gaps to them tend to come out too large. {remedy} "
                 "to compare with CASCI on the same orbitals.",
                 UserWarning,
-                stacklevel=_outside_divi_stacklevel(),
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
     def _register_size(self) -> int:
@@ -562,7 +562,7 @@ from_molecule` from a PySCF ``gto.Mole`` (RHF, or ROHF for a non-zero ``spin``,
                 "mHa below the HOMO. Frontier selection assumes ascending "
                 "orbital energies and may pick the wrong active space.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         config = self._fragmentation
@@ -1196,7 +1196,7 @@ ProgramEnsemble.workflow_state` holds it.
         """Warn the first time ``key`` comes up in this run."""
         if key not in self._warned:
             self._warned.add(key)
-            warn(message, UserWarning, stacklevel=_outside_divi_stacklevel())
+            warn(message, UserWarning, stacklevel=find_outside_divi_stacklevel())
 
     def is_complete(self, state: LASSQDState) -> bool:
         """Stop once the macro-cycle energy change is below ``energy_tol`` and
@@ -1220,7 +1220,7 @@ ProgramEnsemble.workflow_state` holds it.
                 "single determinant, the mean-field fixed point. "
                 f"{self._single_determinant_advice()}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return True
 

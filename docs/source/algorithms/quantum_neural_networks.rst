@@ -79,11 +79,8 @@ never appear in the parameter vector.
 The training history is in ``losses_history`` and ``min_losses_per_iteration``;
 see :ref:`reading results <reading-results>` in core concepts.
 
-Standalone optimisation progress is rendered for each run. Divi does not
-configure a logging handler on import; applications that want Rich-formatted
-non-interactive progress logs can call
-``from divi.reporting import enable_logging``. Call ``disable_logging()`` to
-remove only that Divi-owned handler again.
+Progress is rendered for each run in a terminal or Jupyter; see
+:ref:`logging in batch jobs <reporting-without-a-terminal>` otherwise.
 
 Inference
 ---------

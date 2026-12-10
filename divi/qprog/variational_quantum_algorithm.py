@@ -17,6 +17,7 @@ import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
 from scipy.optimize import OptimizeResult
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.circuits import MetaCircuit
 from divi.exceptions import ExecutionCancelledError
@@ -82,7 +83,7 @@ def _warn_non_finite_iterations(
         f"(losses_history indices {shown}); {fallback}. "
         "losses_history holds the raw values.",
         UserWarning,
-        stacklevel=3,
+        stacklevel=find_outside_divi_stacklevel(),
     )
 
 
@@ -339,7 +340,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "losses_history is empty. Optimisation has not been run yet. "
                 f"{_RUN_INSTRUCTION}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return self._losses_history.copy()
 
@@ -369,7 +370,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "Parameter history is unavailable because optimisation has not "
                 f"been run yet. {_RUN_INSTRUCTION}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return []
 
@@ -411,7 +412,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "min_losses_per_iteration is empty. Optimisation has not been run yet. "
                 f"{_RUN_INSTRUCTION}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         mins: list[float] = []
         non_finite: list[int] = []
@@ -437,7 +438,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 f"{name} is not available. Optimisation has not been run yet. "
                 f"{_RUN_INSTRUCTION}",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return params.copy()
 
@@ -486,14 +487,14 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "best_loss has not been computed yet. Optimisation has not been run. "
                 f"{_RUN_INSTRUCTION}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         elif not np.isfinite(self._best_loss):
             warn(
                 f"best_loss is {self._best_loss}: no finite loss was recorded. "
                 "losses_history holds the raw values.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return self._best_loss
 
@@ -1292,7 +1293,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 )
             if isinstance(self, SolutionSamplingMixin):
                 message += " To sample the trained parameters, call sample_solution()."
-            warn(message, UserWarning, stacklevel=3)
+            warn(message, UserWarning, stacklevel=find_outside_divi_stacklevel())
             return self
 
         self._optimize(initial_params, checkpoint_config)

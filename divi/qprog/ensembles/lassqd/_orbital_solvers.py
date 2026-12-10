@@ -20,6 +20,7 @@ from pyscf.scf import hf_symm
 from pyscf.soscf import ciah
 from scipy.optimize import minimize
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.reporting._events import discard_progress_event
 
 from ._integrals import (
@@ -32,7 +33,6 @@ from ._integrals import (
 from ._sqd import resolves_spin
 from ._state import ElectronicState, FragmentSpec
 from ._subspace import _SubspaceCI
-from ._warnings import _outside_divi_stacklevel
 
 # L-BFGS-B ftol is relative, so a tol=1e-6 shorthand halts around 1e-6 * |E|,
 # coarser than LASSQD's energy_tol. Tighter than this terminates ABNORMAL.
@@ -368,7 +368,7 @@ def _finished_solve(
             "so a small energy change from the last round may mean the "
             "optimiser stopped rather than that the macro-cycle converged.",
             UserWarning,
-            stacklevel=_outside_divi_stacklevel(),
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return OrbitalSolution(
         mo_coeff=mo_coeff,
@@ -847,7 +847,7 @@ def solve_state_averaged_orbitals(
             f"reaches can depend on rounding and the starting orbitals. {remedy} "
             "to keep it.",
             UserWarning,
-            stacklevel=_outside_divi_stacklevel(),
+            stacklevel=find_outside_divi_stacklevel(),
         )
 
     rdm1, rdm2 = casscf.fcisolver.make_rdm12(casscf.ci, n_active, nelec)
@@ -874,7 +874,7 @@ def solve_state_averaged_orbitals(
             "energy a flat direction. Request every component of the "
             "degenerate set.",
             UserWarning,
-            stacklevel=_outside_divi_stacklevel(),
+            stacklevel=find_outside_divi_stacklevel(),
         )
     spin_squares = casscf.fcisolver.states_spin_square(casscf.ci, n_active, nelec)[0]
     states: list[ElectronicState] = []

@@ -17,6 +17,7 @@ import numpy as np
 import scipy.sparse as sps
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians import bit_driver, bit_flip_mixer, x_mixer
 from divi.hamiltonians._ising import _convert_bitstrings_to_array
 from divi.qprog.initial_states import (
@@ -220,7 +221,7 @@ class GraphProblemBase(QAOAProblem):
                 f"{type(self).__name__}. Results may be sensitive to partition "
                 f"boundaries because {rationale}",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         subgraphs = _partition_graph_by_nodes(

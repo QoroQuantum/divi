@@ -8,6 +8,7 @@ from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner, QoroService
 from divi.backends.characterization import (
     CharacterizationOptions,
@@ -201,7 +202,7 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
                 "Try wider parameters or "
                 "get_top_solutions(..., strict=True).",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return None
 

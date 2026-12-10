@@ -5,12 +5,10 @@
 """Convert PennyLane QNodes and QuantumScripts into Divi circuits."""
 
 import inspect
-import os
-import sys
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from numbers import Integral
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 import pennylane as qp
@@ -56,16 +54,10 @@ from qiskit.converters import circuit_to_dag
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits._conversions import _sympy_to_qiskit
 from divi.circuits._core import DEFAULT_PRECISION, MetaCircuit
 from divi.hamiltonians import to_spo
-
-# Attribute warnings to the first caller outside divi; Python 3.11 lacks skip_file_prefixes.
-_OUTSIDE_DIVI: dict[str, Any] = (
-    {"skip_file_prefixes": (os.path.dirname(os.path.dirname(__file__)) + os.sep,)}
-    if sys.version_info >= (3, 12)
-    else {"stacklevel": 3}
-)
 
 _PROBE_SIZE = 100
 
@@ -352,7 +344,7 @@ def _mark_symbolic_params_trainable(
             "constant and will not be trained. Remove the default (pass the value "
             "as a required argument) to make it trainable.",
             UserWarning,
-            **_OUTSIDE_DIVI,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     qscript.trainable_params = symbolic
     return qscript

@@ -20,6 +20,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.exceptions import ExecutionCancelledError
 from divi.pipeline import EnsembleReports
@@ -380,7 +381,7 @@ def _resolve_worker_count(batch_config: BatchConfig, n_programs: int) -> int:
                 f"executor threads; if you meant to merge submissions, "
                 f"set max_batch_size on BatchConfig instead.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return n_workers
 
@@ -483,7 +484,7 @@ def _resolve_sampling_params(
             f"{list(fallbacks)!r}; falling back to each program's "
             f"_best_params. Pass suppress_strict_warning=True to silence.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
 
     return resolved
@@ -1731,7 +1732,7 @@ class ProgramEnsemble(ABC):
                 "check_all_done called with no dispatch in flight; start one "
                 "with run_one_round(blocking=False) first.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return all(future.done() for future in self.futures)
 

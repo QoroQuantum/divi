@@ -21,6 +21,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
@@ -341,7 +342,7 @@ class ProgressivePCE(PCE):
                 "finalises. To read out the result step's solution, call "
                 "sample_solution().",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return self
 
@@ -432,7 +433,7 @@ class ProgressivePCE(PCE):
                 "still below the threshold. The relaxation's optimum is likely "
                 "fractional; try another encoding, ansatz or initial_alpha.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         result = self._result_entry
         self._set_alpha(result["alpha"])

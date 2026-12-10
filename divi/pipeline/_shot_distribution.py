@@ -17,6 +17,8 @@ from typing import Literal
 
 import numpy as np
 
+from divi._warnings import find_outside_divi_stacklevel
+
 #: How to distribute a total shot budget across measurement groups:
 #: ``"uniform"`` splits it equally; ``"weighted"`` splits it in proportion to
 #: each group's coefficient L1 norm; ``"weighted_random"`` draws a multinomial
@@ -122,7 +124,7 @@ def _compute_shot_distribution(
                 f"does not equal total_shots={total_shots}. Return integer "
                 f"values that sum to total_shots to avoid budget drift.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         return int_result
 

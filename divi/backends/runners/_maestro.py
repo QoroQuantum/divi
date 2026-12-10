@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, SkipValidation, model_validator
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends._base import CircuitRunner, ExecutionResult
 from divi.backends._cancellation import raise_if_cancelled
 from divi.backends._config import describe_unknown, reject_unknown_reset
@@ -296,7 +297,7 @@ def _prepare_noisy_circuits(
         warnings.warn(
             "Readout errors do not affect expectation values; use "
             "force_sampling=True to include them.",
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     return [id_gates_as_noise_sites(q) for q in qasm_strings]
 

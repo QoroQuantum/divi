@@ -25,6 +25,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import ParameterVector
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit
 from divi.pipeline.stages import LossReductionFn, SampleLossFn
 from divi.qprog import VariationalQuantumAlgorithm
@@ -172,7 +173,11 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
             labels, loss_fn, self.feature_batch.shape[0]
         )
         if labels is None and loss_fn != "squared_error":
-            warn(self._LOSS_FN_IGNORED_MSG, UserWarning, stacklevel=2)
+            warn(
+                self._LOSS_FN_IGNORED_MSG,
+                UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
+            )
 
         if fit_bias:
             if self.labels is None:
@@ -200,7 +205,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
                     "Rescale your labels or pass an observable whose range matches "
                     "them.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=find_outside_divi_stacklevel(),
                 )
             elif not fit_bias and np.any(np.abs(self.labels) > 1.0):
                 warn(
@@ -209,7 +214,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
                     "Encode labels in [-1, 1] (e.g. -1/+1) or pass an observable "
                     "whose range matches your labels.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=find_outside_divi_stacklevel(),
                 )
 
         data_params = tuple(ParameterVector("x", self._n_data_params))

@@ -13,6 +13,8 @@ from warnings import warn
 
 import numpy as np
 
+from divi._warnings import find_outside_divi_stacklevel
+
 from ._config import StateAveragedOrbitalUpdate, rekey_weights_by_root
 from ._integrals import AOIntegrals
 from ._orbital_solvers import OrbitalSolution
@@ -44,7 +46,6 @@ from ._subspace import (
     solve_subspace_wavefunctions,
     track_states,
 )
-from ._warnings import _outside_divi_stacklevel
 
 #: ``<S^2>`` deviation from a state's target above which it is reported unresolved.
 _SPIN_SQUARE_TOL = 1e-3
@@ -385,7 +386,7 @@ class _ExcitedStates:
                     "and state averaging over part of the set can break its "
                     f"symmetry. Request {multiplicity}: {n_roots + 1} or more.",
                     UserWarning,
-                    stacklevel=_outside_divi_stacklevel(),
+                    stacklevel=find_outside_divi_stacklevel(),
                 )
 
     def state_wavefunctions(self) -> dict[tuple[int, int], StateWavefunction]:

@@ -13,6 +13,7 @@ import numpy.typing as npt
 from qiskit.quantum_info import SparsePauliOp
 from scipy.sparse import coo_matrix, csr_matrix
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.circuits import measurement_qasms_from_groups
 from divi.circuits._conversions import _sparse_pauli_op_to_ham_string
@@ -179,7 +180,7 @@ def _plan_group_shots(
             f"the fraction is negligible. Per-group allocations are "
             f"recorded on each circuit's ``group_shots``.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
     # Zero per observable in the group (an absent draw for weighted_random).
     missing_group_results: dict[int, dict[int, float]] = {
@@ -321,7 +322,7 @@ def _warn_analytic_backend_ignores(
         "QiskitSimulator(force_sampling=True), or QoroService with "
         "JobConfig(force_sampling=True).",
         UserWarning,
-        stacklevel=4,
+        stacklevel=find_outside_divi_stacklevel(),
     )
 
 

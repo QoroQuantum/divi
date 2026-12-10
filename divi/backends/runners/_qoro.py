@@ -25,6 +25,7 @@ from dotenv import dotenv_values, find_dotenv
 from requests.adapters import HTTPAdapter, Retry
 from rich.console import Console
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends._base import AsyncJobBackend, ExecutionResult
 from divi.backends._cancellation import (
     _cancel_job_on_abort,
@@ -452,7 +453,7 @@ class QoroService(AsyncJobBackend):
             warnings.warn(
                 "No simulator_cluster or qpu_system specified in JobConfig. "
                 f"Defaulting to simulator cluster '{_DEFAULT_SIMULATOR_CLUSTER.name}'.",
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return config.model_copy(
                 update={"simulator_cluster": _DEFAULT_SIMULATOR_CLUSTER}

@@ -42,6 +42,7 @@ from scipy.linalg import expm
 from scipy.optimize import least_squares
 
 from divi._optional import import_optional
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit
 from divi.hamiltonians._term_ops import _HALF_PI, _require_qiskit_num_qubits
 
@@ -373,7 +374,10 @@ class GenericLayerAnsatz(Ansatz):
 
         self.entangling_layout = entangling_layout
         if entangler is None and entangling_layout is not None:
-            warn("`entangling_layout` provided but `entangler` is None.")
+            warn(
+                "`entangling_layout` provided but `entangler` is None.",
+                stacklevel=find_outside_divi_stacklevel(),
+            )
         match entangling_layout:
             case None | "linear":
                 self.entangling_layout = "linear"
@@ -1666,7 +1670,7 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
                         "LUCJAnsatz could not realise a trailing rotation; "
                         "seeding the rest and leaving it at the identity.",
                         UserWarning,
-                        stacklevel=2,
+                        stacklevel=find_outside_divi_stacklevel(),
                     )
                     angles = np.zeros(
                         n_rotation_params(n_orb, orbital_phases=True, depth=depth)

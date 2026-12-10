@@ -4,7 +4,6 @@
 
 """Tests for Divi's PennyLane circuit adapter."""
 
-import sys
 from collections import Counter
 
 import numpy as np
@@ -81,7 +80,6 @@ def _rx_with_default_rz(theta, phi=0.5):
     return qp.expval(qp.Z(0))
 
 
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs skip_file_prefixes")
 @pytest.mark.parametrize(
     "convert",
     [

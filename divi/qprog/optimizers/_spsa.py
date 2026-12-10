@@ -10,6 +10,8 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import OptimizeResult
 
+from divi._warnings import find_outside_divi_stacklevel
+
 from ._base import Optimizer, build_unconverged_result
 from ._linalg import (
     _matrix_abs_psd,
@@ -298,7 +300,7 @@ class _SPSAConfigMixin:
                 f"{reference:.3e} -> {fun:.3e}); best_loss/best_params may reflect "
                 "an early iterate. Enable blocking, raise regularization, or lower "
                 "learning_rate.",
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return True
         return already_warned

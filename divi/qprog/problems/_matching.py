@@ -16,6 +16,7 @@ import networkx as nx
 import numpy as np
 import rustworkx as rx
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.qprog.mixins import SolutionEntry
 
 from ._base import QAOAProblem, _build_selection_bitstring, place_by_coupling
@@ -611,7 +612,7 @@ class MaxWeightMatchingProblem(QAOAProblem):
                 "Consider widening the aggregation strategy parameters, "
                 "or running with strict=False to inspect repaired output.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         return self._merge_entries(samples, self.decode_fn)

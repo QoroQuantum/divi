@@ -23,6 +23,7 @@ from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 from qiskit.transpiler.basepasses import TransformationPass
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits._types import ResultFormat
 from divi.circuits.qem import QEMContext, QEMProtocol
 
@@ -87,7 +88,7 @@ def _check_effective_scales(
         f"requested granularity. Results at a shared scale are averaged, so "
         f"extrapolation uses fewer points; consider fewer scale factors, integer "
         f"scales only, or a circuit with more foldable gates.",
-        stacklevel=3,
+        stacklevel=find_outside_divi_stacklevel(),
     )
 
 

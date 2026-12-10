@@ -56,6 +56,7 @@ from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits._types import ResultFormat
 from divi.circuits.qem import OBSERVABLE_OVERRIDE, QEMContext, QEMProtocol
 from divi.hamiltonians._term_ops import _split_identity_terms
@@ -908,7 +909,7 @@ def _sample_paths_montecarlo(
             f"paths to sample and mitigation is a no-op. Check whether the "
             f"observable was built as intended (a coefficient that optimises "
             f"to zero reaches this too).",
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
         return []
     term_probs = abs_coeffs / coeff_sum
@@ -973,7 +974,7 @@ def _sample_paths_montecarlo(
                 f"all-cos fallback path has zero diagonal contribution.  "
                 f"Returning an empty path list (zero estimate).  Consider "
                 f"increasing n_samples or using exhaustive enumeration.",
-                stacklevel=2,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             return []
         warnings.warn(
@@ -982,7 +983,7 @@ def _sample_paths_montecarlo(
             f"deterministic all-cos path of {len(fallback)} observable "
             f"term(s).  Consider increasing n_samples or using exhaustive "
             f"enumeration.",
-            stacklevel=2,
+            stacklevel=find_outside_divi_stacklevel(),
         )
         return fallback
     return samples
@@ -1010,7 +1011,7 @@ def _warn_on_term_starvation(
         f"it may draw none at all. Raise n_samples to at least "
         f"{int(np.ceil(min_expected / term_probs.min()))} or use "
         f"sampling='exhaustive'.",
-        stacklevel=3,
+        stacklevel=find_outside_divi_stacklevel(),
     )
 
 
@@ -1458,7 +1459,7 @@ class QuEPP(QEMProtocol):
                 "QuEPP: Monte Carlo sampling requires concrete angles. "
                 "Falling back to exhaustive enumeration for symbolic circuit.",
                 SymbolicAngleWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
         coeff_threshold = self._coeff_threshold
@@ -1467,7 +1468,7 @@ class QuEPP(QEMProtocol):
                 "QuEPP: coefficient_threshold pruning disabled for symbolic "
                 "circuit (angle magnitudes unknown).",
                 SymbolicAngleWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
             coeff_threshold = 0.0
 
@@ -1495,7 +1496,7 @@ class QuEPP(QEMProtocol):
                 f"({self._K_T / n_rotations:.0%}). Mitigation quality may "
                 f"degrade on shallow circuits — consider reducing "
                 f"truncation_order or using a deeper circuit.",
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
 
     def _warn_no_diagonal_paths(
@@ -1534,7 +1535,7 @@ class QuEPP(QEMProtocol):
             f"raw noisy expectation will be returned. Consider rebasing "
             f"the observable or restructuring the circuit's final "
             f"Clifford layer.",
-            stacklevel=3,
+            stacklevel=find_outside_divi_stacklevel(),
         )
 
     @staticmethod
@@ -1703,14 +1704,14 @@ class QuEPP(QEMProtocol):
                 "back-propagated Pauli diagonal. If you also saw the "
                 "zero-diagonal-paths warning, this is that same cause "
                 "surfacing at reduction time.",
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         if "below_floor" in rejections:
             warnings.warn(
                 "QuEPP: signal destroyed — η fell below the safety threshold "
                 "and mitigation fell back to the raw noisy value. "
                 "Consider increasing shots or reducing noise.",
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         if "negative" in rejections:
             warnings.warn(
@@ -1721,7 +1722,7 @@ class QuEPP(QEMProtocol):
                 "on a weak signal is often statistical. If it persists, the "
                 "noise is past this protocol's usable range — use ZNE "
                 "instead.",
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         if amplified:
             warnings.warn(
@@ -1730,5 +1731,5 @@ class QuEPP(QEMProtocol):
                 f"residual is where the shot noise lives, so the mitigated "
                 f"value is correspondingly noisier than the unmitigated one. "
                 f"Increase shots, or reduce noise so η moves closer to 1.",
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )

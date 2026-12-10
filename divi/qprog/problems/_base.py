@@ -18,6 +18,7 @@ import numpy.typing as npt
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.hamiltonians import x_mixer
 from divi.hamiltonians._term_ops import (
     _require_qiskit_num_qubits,
@@ -263,7 +264,7 @@ class QAOAProblem(ABC):
                 f"feasibility={feasibility!r} kept none of the {len(ordered)} "
                 "sampled solutions: none is feasible.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_outside_divi_stacklevel(),
             )
         scored = dict(
             zip(
