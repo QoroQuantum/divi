@@ -24,6 +24,7 @@ from ._sqd import (
     SQDResult,
     ci_string_to_int,
     compute_spatial_rdm1,
+    enumerate_spin_partners,
     project_onto_determinants,
     resolves_spin,
     spatial_to_spin_integrals,
@@ -333,16 +334,13 @@ def _spin_closed(
     """Every determinant of ``sector`` sharing a doubly and singly occupied
     orbital pattern with one of ``determinants``, in address order."""
     patterns = {(alpha & beta, alpha ^ beta) for alpha, beta in determinants}
-    out = set()
-    for doubly, singly in patterns:
-        open_shells = [p for p in range(n_orbitals) if (singly >> p) & 1]
-        n_up = sector[0] - bin(doubly).count("1")
-        if not 0 <= n_up <= len(open_shells):
-            continue
-        for up in itertools.combinations(open_shells, n_up):
-            alpha_open = sum(1 << p for p in up)
-            out.add((doubly | alpha_open, doubly | (singly ^ alpha_open)))
-    ordered = list(out)
+    ordered = list(
+        {
+            partner
+            for doubly, singly in patterns
+            for partner in enumerate_spin_partners(doubly | singly, doubly, sector[0])
+        }
+    )
     return [ordered[i] for i in np.argsort(_addresses(ordered, sector, n_orbitals))]
 
 

@@ -32,6 +32,8 @@ from divi.qprog.ensembles.lassqd._sqd import (
     compute_spatial_rdm1,
     compute_spatial_rdms,
     deinterleave_spin_bitstring,
+    enumerate_electron_changes,
+    enumerate_spin_partners,
     enumerate_string_hops,
     filter_symmetry,
     interleave_spin_bitstring,
@@ -436,6 +438,23 @@ def test_projected_matrices_are_independent_of_the_row_block(monkeypatch, block_
     np.testing.assert_allclose(s2_proj.toarray(), expected_s2, rtol=1e-10, atol=1e-11)
 
 
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_projected_matrices_match_pyscf_on_a_shuffled_partial_space(monkeypatch, seed):
+    """Determinants need not form an alpha x beta product, nor come in order."""
+    n_orb, nelec = 5, (3, 2)
+    space, _, h_spin, g_spin = _full_space_problem(n_orb, *nelec, seed=seed)
+    rng = np.random.default_rng(seed)
+    space = [space[i] for i in rng.permutation(len(space))[: len(space) // 2]]
+    dets_spin = [spatial_to_spin_occupations(a, b, n_orb) for a, b in space]
+    expected_h, expected_s2 = _pyscf_projected_matrices(space, n_orb, nelec, seed)
+
+    monkeypatch.setattr(sqd_module, "_PAIR_BLOCK_ROWS", 7)
+    h_proj, s2_proj = project_onto_determinants(space, dets_spin, h_spin, g_spin, n_orb)
+
+    np.testing.assert_allclose(h_proj.toarray(), expected_h, rtol=1e-10, atol=1e-11)
+    np.testing.assert_allclose(s2_proj.toarray(), expected_s2, rtol=1e-10, atol=1e-11)
+
+
 def _penalized_subspace(n_orb=4, n_alpha=2, n_beta=2, seed=17):
     """A projected Hamiltonian and its ``S^2`` deviation over a full space.
 
@@ -459,11 +478,7 @@ def _penalized_dense(h_proj, deviation, lambda_penalty):
 
 @pytest.mark.parametrize("n_roots", [1, 3])
 def test_lowest_roots_iterative_branch_matches_the_dense_solve(monkeypatch, n_roots):
-    """Above the threshold the penalty is applied as an operator instead of being
-    squared into a dense matrix, and the roots come from Lanczos rather than
-    LAPACK. Both must land on the same eigenpairs, so the threshold is forced
-    down onto a subspace small enough to diagonalize densely for the
-    comparison."""
+    """The iterative solve lands on the dense solve's eigenpairs."""
     h_proj, deviation = _penalized_subspace()
     lambda_penalty = 0.2
     expected_values, expected_vectors = np.linalg.eigh(
@@ -511,12 +526,14 @@ def test_lowest_roots_iterative_branch_lets_the_penalty_choose_the_root(
     )
 
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
-    dense = mocker.spy(sqd_module.scipy.linalg, "eigh")
+    davidson = mocker.spy(sqd_module, "_davidson_root")
 
     (triplet,), _ = sqd_module.solve_lowest_roots(h_proj, deviation, 0.0)
     (singlet,), vectors = sqd_module.solve_lowest_roots(h_proj, deviation, 20.0)
 
-    dense.assert_not_called()
+    assert [root[0][0] for root in davidson.spy_return_list] == pytest.approx(
+        [triplet, singlet], abs=1e-12
+    )
     assert triplet == pytest.approx(-0.3, abs=1e-8)
     assert singlet == pytest.approx(0.3, abs=1e-8)
     vector = vectors[:, 0]
@@ -532,13 +549,13 @@ def test_lowest_roots_iterative_branch_skips_a_root_of_another_spin(
     spin_squares = np.r_[2.0, np.tile([0.0, 2.0], 29), 0.0]
     h_proj, deviation = _rotated_spectrum(np.arange(-1.0, 59.0), spin_squares)
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
-    dense = mocker.spy(sqd_module.scipy.linalg, "eigh")
+    block = mocker.spy(sqd_module, "_block_roots")
 
     (singlet,), vectors = sqd_module.solve_lowest_roots(
         h_proj, deviation, 0.0, spin=0.0
     )
 
-    dense.assert_not_called()
+    assert singlet in block.spy_return[0]
     assert singlet == pytest.approx(0.0, abs=1e-8)
     vector = vectors[:, 0]
     assert float(vector @ (deviation @ vector)) == pytest.approx(0.0, abs=1e-8)
@@ -557,10 +574,14 @@ def test_lowest_roots_iterative_branch_fills_in_when_no_root_has_the_spin(
     np.testing.assert_allclose(values, [0.0, 1.0], atol=1e-8)
 
 
+#: ``lib.davidson1``'s result for a solve that ran out of cycles.
+_UNCONVERGED_DAVIDSON = ([False], [0.0], [np.zeros(1)])
+
+
 def test_lowest_roots_falls_back_when_the_iterative_root_is_not_the_lowest(
     mocker, monkeypatch
 ):
-    """Lanczos can converge on an interior root, which the dense solve cannot.
+    """Davidson can converge on an interior root, which the dense solve cannot.
 
     The smallest diagonal entry bounds the true lowest eigenvalue from above, so
     a root above it is provably not the ground state and must be discarded
@@ -575,12 +596,9 @@ def test_lowest_roots_falls_back_when_the_iterative_root_is_not_the_lowest(
 
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
     mocker.patch.object(
-        sqd_module.scipy.sparse.linalg,
-        "eigsh",
-        return_value=(
-            np.array([interior, interior + 1.0]),
-            np.eye(h_proj.shape[0], 2),
-        ),
+        sqd_module.lib,
+        "davidson1",
+        return_value=([True], [interior], [np.eye(h_proj.shape[0])[0]]),
     )
 
     (energy,), _ = sqd_module.solve_lowest_roots(h_proj, deviation, lambda_penalty)
@@ -589,7 +607,7 @@ def test_lowest_roots_falls_back_when_the_iterative_root_is_not_the_lowest(
 
 
 def test_lowest_roots_falls_back_when_the_iterative_solve_fails(mocker, monkeypatch):
-    """Lanczos can exhaust its budget on a subspace whose lowest roots are nearly
+    """Davidson can exhaust its budget on a subspace whose lowest roots are nearly
     degenerate, which must cost accuracy rather than the solve."""
     h_proj, deviation = _penalized_subspace()
     lambda_penalty = 0.2
@@ -599,9 +617,7 @@ def test_lowest_roots_falls_back_when_the_iterative_solve_fails(mocker, monkeypa
 
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
     failing = mocker.patch.object(
-        sqd_module.scipy.sparse.linalg,
-        "eigsh",
-        side_effect=sqd_module.scipy.sparse.linalg.ArpackError(-1),
+        sqd_module.lib, "davidson1", return_value=_UNCONVERGED_DAVIDSON
     )
 
     (energy,), vectors = sqd_module.solve_lowest_roots(
@@ -620,11 +636,7 @@ def test_lowest_roots_refuses_a_dense_fallback_past_the_memory_cap(mocker, monke
     dimension = h_proj.shape[0]
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
     monkeypatch.setattr(sqd_module, "_DENSE_MAX_DIM", dimension - 1)
-    mocker.patch.object(
-        sqd_module.scipy.sparse.linalg,
-        "eigsh",
-        side_effect=sqd_module.scipy.sparse.linalg.ArpackError(-1),
-    )
+    mocker.patch.object(sqd_module.lib, "davidson1", return_value=_UNCONVERGED_DAVIDSON)
 
     message = (
         f"The iterative eigensolver failed on a {dimension}-determinant subspace, "
@@ -654,7 +666,7 @@ def _rotated_spectrum(eigenvalues, spin_squares=None, seed=3):
 
 
 def test_the_block_solve_returns_every_copy_of_a_degenerate_root(monkeypatch):
-    """A single-vector Lanczos solve sees one vector per eigenspace, so it would
+    """A single-vector solve sees one vector per eigenspace, so it would
     skip the second copy of a degenerate root and return the next root instead."""
     h_proj, deviation = _rotated_spectrum(np.r_[0.0, 1.0, 1.0, np.arange(2.0, 49.0)])
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
@@ -714,9 +726,7 @@ def test_a_block_too_wide_for_the_subspace_is_solved_densely(mocker, monkeypatch
 
 
 def test_lowest_roots_iterative_branch_repeats_bitwise(mocker, monkeypatch):
-    """Lanczos starts from a fixed vector, so a repeated solve returns the same
-    eigenpair to the last bit; a random start would differ there and could move
-    the carryover ranking between runs."""
+    """A repeated iterative solve returns the same eigenpair to the last bit."""
     h_proj, deviation = _penalized_subspace()
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
     dense = mocker.spy(sqd_module.scipy.linalg, "eigh")
@@ -1728,6 +1738,90 @@ def test_symmetrize_spin_is_inactive_on_a_polarized_fragment():
     flag must be ignored rather than merge pools."""
     assert _solver(3, 2, 1, symmetrize_spin=True).symmetrize_spin is False
     assert _solver(3, 2, 2, symmetrize_spin=True).symmetrize_spin is True
+
+
+@pytest.mark.parametrize(
+    "alpha, beta, n_alpha, expected",
+    [
+        ("110", "110", 2, [("110", "110")]),
+        ("110", "011", 2, [("110", "011"), ("011", "110")]),
+        ("110", "001", 2, [("110", "001"), ("101", "010"), ("011", "100")]),
+        ("110", "001", 1, [("100", "011"), ("010", "101"), ("001", "110")]),
+        ("110", "001", 4, []),
+    ],
+)
+def test_spin_partners_share_the_spatial_occupation(alpha, beta, n_alpha, expected):
+    partners = enumerate_spin_partners(
+        ci_string_to_int(alpha), ci_string_to_int(beta), n_alpha
+    )
+
+    assert partners == [(ci_string_to_int(a), ci_string_to_int(b)) for a, b in expected]
+
+
+@pytest.mark.parametrize(
+    "remove, expected", [(True, ("010", "100")), (False, ("111",))]
+)
+def test_electron_changes_add_or_remove_one_electron(remove, expected):
+    assert enumerate_electron_changes({"110": 1.0}, remove=remove) == expected
+
+
+@pytest.mark.parametrize(
+    "max_open_shells, alpha, beta",
+    [
+        (3, ("110", "101", "011"), ("100", "010", "001")),
+        (2, ("110",), ("001",)),
+    ],
+)
+def test_spin_closure_adds_the_partners_of_significant_determinants(
+    monkeypatch, max_open_shells, alpha, beta
+):
+    """One sampled determinant with three open shells; closure adds its two
+    partners unless they exceed the open-shell cap."""
+    monkeypatch.setattr(sqd_module, "_MAX_OPEN_SHELLS", max_open_shells)
+    solver = _solver(
+        3,
+        2,
+        1,
+        n_batches=1,
+        batch_size=1,
+        n_recovery_iterations=1,
+        include_reference=False,
+        spin_closure=True,
+    )
+
+    result = solver.solve(
+        {"110001": 1.0}, np.diag([-1.0, -0.5, -0.25]), np.zeros((3,) * 4)
+    )
+
+    assert result.strings_alpha == tuple(sorted(alpha, key=ci_string_to_int))
+    assert result.strings_beta == tuple(sorted(beta, key=ci_string_to_int))
+
+
+def test_spin_closure_pools_the_sectors_under_symmetrize_spin():
+    """Four open shells give six partners, listed in opposite orders per sector,
+    so a binding ``max_dim`` keeps different strings unless they are pooled."""
+    n_orb = 4
+    solver = _solver(
+        n_orb,
+        2,
+        2,
+        max_dim=2,
+        include_reference=False,
+        symmetrize_spin=True,
+        spin_closure=True,
+    )
+    result = SQDResult(
+        states=(SQDState(1, 0, 0.0, 0.0, np.ones((1, 1))),),
+        strings_alpha=("1100",),
+        strings_beta=("0011",),
+    )
+    h_spin, g_spin = spatial_to_spin_integrals(
+        np.zeros((n_orb, n_orb)), np.zeros((n_orb,) * 4), n_orb
+    )
+
+    closed = solver._close_spin(result, h_spin, g_spin, 0.0)
+
+    assert closed.strings_alpha == closed.strings_beta == ("1100", "0011")
 
 
 def _count_settled_diagonalizations(mocker, **solver_kwargs):

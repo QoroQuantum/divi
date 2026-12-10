@@ -13,7 +13,7 @@ density-matrix reconstruction.
 import itertools
 import warnings
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from math import comb, isqrt
 from typing import Literal
@@ -24,6 +24,7 @@ import scipy.optimize
 import scipy.sparse.linalg
 from pydantic import Field, field_validator
 from pydantic.dataclasses import dataclass as config_dataclass
+from pyscf import lib
 from pyscf.fci import selected_ci
 
 from ._types import exact_ints
@@ -148,6 +149,54 @@ def spatial_to_spin_occupations(
     return tuple(sorted(list(alpha_occ) + [p + n_orb for p in beta_occ]))
 
 
+def _iterate_connected_pairs(
+    dets: Sequence[tuple[tuple[int, ...], tuple[int, ...]]], n_orb: int
+) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """``(rows, cols, rank)`` blocks of every determinant pair at most two
+    excitations apart, from the alpha and beta strings' own excitation ranks."""
+    alpha_ids: dict[tuple[int, ...], int] = {}
+    beta_ids: dict[tuple[int, ...], int] = {}
+    det_alpha = np.array(
+        [alpha_ids.setdefault(tuple(alpha), len(alpha_ids)) for alpha, _ in dets]
+    )
+    det_beta = np.array(
+        [beta_ids.setdefault(tuple(beta), len(beta_ids)) for _, beta in dets]
+    )
+
+    def rank_matrix(ids):
+        """Electrons of string ``i`` absent from string ``j``."""
+        bits = np.zeros((len(ids), n_orb), dtype=np.int64)
+        for occ, row in ids.items():
+            bits[row, list(occ)] = 1
+        return bits.sum(axis=1)[:, None] - bits @ bits.T
+
+    alpha_rank, beta_rank = rank_matrix(alpha_ids), rank_matrix(beta_ids)
+    # Determinant index of each (alpha, beta) string pair, -1 where absent.
+    lookup = np.full((len(alpha_ids), len(beta_ids)), -1, dtype=np.int64)
+    lookup[det_alpha, det_beta] = np.arange(len(dets))
+    beta_pairs = [np.nonzero(beta_rank <= limit) for limit in range(3)]
+
+    step = max(1, _PAIR_BLOCK_ROWS * len(alpha_ids) // max(len(dets), 1))
+    for start in range(0, len(alpha_ids), step):
+        alpha_rows, alpha_cols = np.nonzero(alpha_rank[start : start + step] <= 2)
+        alpha_rows += start
+        ranks = alpha_rank[alpha_rows, alpha_cols]
+        parts = []
+        for alpha_excitations in range(3):
+            chosen = ranks == alpha_excitations
+            beta_rows, beta_cols = beta_pairs[2 - alpha_excitations]
+            rows = lookup[alpha_rows[chosen, None], beta_rows].ravel()
+            cols = lookup[alpha_cols[chosen, None], beta_cols].ravel()
+            rank = np.broadcast_to(
+                alpha_excitations + beta_rank[beta_rows, beta_cols],
+                (int(chosen.sum()), len(beta_rows)),
+            ).ravel()
+            present = (rows >= 0) & (cols >= 0)
+            parts.append((rows[present], cols[present], rank[present]))
+        rows, cols, rank = (np.concatenate(part) for part in zip(*parts))
+        yield rows, cols, rank
+
+
 def project_onto_determinants(
     dets: Sequence[tuple[tuple[int, ...], tuple[int, ...]]],
     dets_spin: Sequence[tuple[int, ...]],
@@ -158,12 +207,14 @@ def project_onto_determinants(
     """Project the Hamiltonian and ``S^2`` onto the span of ``dets``.
 
     Gives the Slater-Condon and ``S^2 = S_z (S_z + 1) + S_- S_+`` matrix
-    elements, by array operations: excitation ranks from one matrix product,
-    then each rank's elements in one pass. Rows run in blocks to bound memory,
-    and both matrices are sparse, holding only connected pairs.
+    elements, by array operations: connected pairs from the alpha and beta
+    strings' excitation ranks, then each rank's elements in one pass. Rows run
+    in blocks to bound memory, and both matrices are sparse, holding only
+    connected pairs.
 
     Args:
-        dets: ``(alpha_occ, beta_occ)`` spatial occupations per determinant.
+        dets: ``(alpha_occ, beta_occ)`` spatial occupations per determinant,
+            without repeats.
         dets_spin: The same determinants as sorted spin-orbital tuples, all
             with the same electron count.
         h_spin: One-body integrals over spin-orbitals.
@@ -192,10 +243,6 @@ def project_onto_determinants(
         occupation[row, list(spin_occ)] = 1.0
 
     occupied = occupation.astype(bool)
-    # 0/1 overlap counts are exact in single precision.
-    occupation_f32 = occupation.astype(np.float32)
-
-    n_electrons = int(round(float(occupation[0].sum())))
     # Occupied orbitals strictly below an index: the parity that signs an
     # annihilation or creation there.
     below = np.cumsum(occupation, axis=1) - occupation
@@ -225,25 +272,18 @@ def project_onto_determinants(
         index[None, None, :],
     ]
 
-    for start in range(0, m, _PAIR_BLOCK_ROWS):
-        stop = min(start + _PAIR_BLOCK_ROWS, m)
-        # Every determinant holds n_electrons, so the count of orbitals in i
-        # absent from j is the excitation rank connecting them.
-        overlap = occupation_f32[start:stop] @ occupation_f32.T
-        connected_local, connected_cols = np.nonzero(overlap >= n_electrons - 2)
-        connected_rank = n_electrons - overlap[connected_local, connected_cols]
-
+    for connected_rows, connected_cols, connected_rank in _iterate_connected_pairs(
+        dets, n_orb
+    ):
         keep = connected_rank == 0
-        local, cols = connected_local[keep], connected_cols[keep]
-        rows = local + start
+        rows, cols = connected_rows[keep], connected_cols[keep]
         h_entries.append((rows, cols, diagonal[rows]))
         s2_entries.append((rows, cols, s2_diagonal[rows]))
 
         # --- Single excitations: q in j replaced by p in i ---
         keep = connected_rank == 1
-        local, cols = connected_local[keep], connected_cols[keep]
-        if local.size:
-            rows = local + start
+        rows, cols = connected_rows[keep], connected_cols[keep]
+        if rows.size:
             created = (occupied[rows] & ~occupied[cols]).argmax(axis=1)
             annihilated = (occupied[cols] & ~occupied[rows]).argmax(axis=1)
             # Annihilating q then creating p, the intermediate occupation losing
@@ -265,9 +305,8 @@ def project_onto_determinants(
 
         # --- Double excitations: q, s in j replaced by p, r in i ---
         keep = connected_rank == 2
-        local, cols = connected_local[keep], connected_cols[keep]
-        if local.size:
-            rows = local + start
+        rows, cols = connected_rows[keep], connected_cols[keep]
+        if rows.size:
             # np.nonzero walks row-major and each row holds exactly two entries,
             # so every pair contributes its differing orbitals in ascending order.
             _, created_pair = np.nonzero(occupied[rows] & ~occupied[cols])
@@ -343,8 +382,15 @@ _ITERATIVE_SUBSPACE_MIN = 512
 #: resolves.
 _ITERATIVE_TOLERANCE = 1e-10
 
-#: Residual norm a block solve's roots must reach to be accepted.
-_BLOCK_RESIDUAL_TOL = 1e-7
+#: Iteration cap for the single-root Davidson solve.
+_DAVIDSON_MAX_CYCLES = 500
+
+#: Fixed-seed noise on the Davidson start, so a determinant that is itself an
+#: eigenvector cannot trap the solve.
+_START_NOISE = 1e-3
+
+#: Residual norm an iterative solve's roots must reach.
+_RESIDUAL_TOL = 1e-7
 
 #: Block vectors beyond the requested roots, so degenerate roots fit the block.
 _BLOCK_MARGIN = 4
@@ -378,7 +424,7 @@ def solve_lowest_roots(
     iterative solve widens until they do. If the subspace holds too few, the
     lowest skipped roots fill in, off-spin.
 
-    The single-root solve is Lanczos from the lowest-diagonal determinant. A
+    The single-root solve is Davidson from the lowest-diagonal determinant. A
     block solve (LOBPCG from a fixed-seed random block wider than ``n_roots``)
     also reaches degenerate roots and spin sectors that determinant misses.
     Repeats agree up to floating-point noise from threaded BLAS.
@@ -436,8 +482,8 @@ def solve_lowest_roots(
             + lambda_penalty
             * np.asarray(deviation.multiply(deviation.T).sum(axis=1)).ravel()
         )
-        if not block and n_roots + 1 < dimension:
-            solved = _lanczos_root(penalized, diagonal)
+        if not block:
+            solved = _davidson_root(penalized, diagonal)
             if solved is not None and solved[0][0] <= diagonal.min():
                 values, vectors, enough = select(*solved)
                 if enough:
@@ -497,21 +543,25 @@ def _spin_of(spin_square):
     return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(spin_square, 0.0)) - 1.0)
 
 
-def _lanczos_root(
+def _davidson_root(
     penalized: scipy.sparse.linalg.LinearOperator, diagonal: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    """Lowest root by Lanczos from the lowest-diagonal determinant, or ``None``
-    if it does not converge."""
-    start = np.zeros(len(diagonal))
+    """Lowest root by Davidson from the lowest-diagonal determinant, or ``None``."""
+    start = _START_NOISE * np.random.default_rng(0).standard_normal(len(diagonal))
     start[int(np.argmin(diagonal))] = 1.0
-    try:
-        values, vectors = scipy.sparse.linalg.eigsh(
-            penalized, k=2, which="SA", v0=start, tol=_ITERATIVE_TOLERANCE
-        )
-    except scipy.sparse.linalg.ArpackError:
+    converged, values, vectors = lib.davidson1(
+        lambda columns: [penalized.matvec(column) for column in columns],
+        start,
+        diagonal,
+        tol=_ITERATIVE_TOLERANCE,
+        tol_residual=_RESIDUAL_TOL,
+        max_cycle=_DAVIDSON_MAX_CYCLES,
+        nroots=1,
+        verbose=0,
+    )
+    if values is None or not converged[0]:
         return None
-    lowest = np.argsort(values, kind="stable")[:1]
-    return values[lowest], np.asarray(vectors)[:, lowest]
+    return np.array([values[0]]), np.asarray(vectors[0])[:, np.newaxis]
 
 
 def _block_roots(
@@ -521,7 +571,7 @@ def _block_roots(
     block_size: int,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Lowest ``n_roots`` roots by LOBPCG from a fixed-seed random block, or
-    ``None`` unless every one reaches ``_BLOCK_RESIDUAL_TOL``."""
+    ``None`` unless every one reaches ``_RESIDUAL_TOL``."""
     start = np.random.default_rng(0).standard_normal((dimension, block_size))
     with warnings.catch_warnings():
         # Non-convergence is detected from the residuals below.
@@ -530,13 +580,13 @@ def _block_roots(
             penalized,
             start,
             largest=False,
-            tol=_BLOCK_RESIDUAL_TOL,
+            tol=_RESIDUAL_TOL,
             maxiter=_BLOCK_MAX_ITERATIONS,
         )
     order = np.argsort(values, kind="stable")[:n_roots]
     values, vectors = values[order], np.asarray(vectors)[:, order]
     residual = penalized.matmat(vectors) - vectors * values
-    if np.linalg.norm(residual, axis=0).max() > _BLOCK_RESIDUAL_TOL:
+    if np.linalg.norm(residual, axis=0).max() > _RESIDUAL_TOL:
         return None
     return values, vectors
 
@@ -595,6 +645,51 @@ def enumerate_string_hops(string: str, rank: int) -> list[str]:
                 bits[index] = "1"
             hops.append("".join(bits))
     return hops
+
+
+#: Open shells past which spin closure skips a determinant, whose partners grow
+#: combinatorially.
+_MAX_OPEN_SHELLS = 10
+
+
+def enumerate_spin_partners(
+    alpha: int, beta: int, n_alpha: int
+) -> list[tuple[int, int]]:
+    """Integer-string determinants with ``n_alpha`` alpha electrons and the
+    doubly and singly occupied orbitals of ``(alpha, beta)``."""
+    doubly, singly = alpha & beta, alpha ^ beta
+    open_shells = [p for p in range(singly.bit_length()) if (singly >> p) & 1]
+    n_up = n_alpha - doubly.bit_count()
+    if not 0 <= n_up <= len(open_shells):
+        return []
+    partners = []
+    for up in itertools.combinations(open_shells, n_up):
+        alpha_open = sum(1 << p for p in up)
+        partners.append((doubly | alpha_open, doubly | (singly ^ alpha_open)))
+    return partners
+
+
+def enumerate_electron_changes(
+    weights: Mapping[str, float], *, remove: bool
+) -> tuple[str, ...]:
+    """Strings with one electron removed from, or added to, a weighted string,
+    heaviest first, without repeats."""
+    changed: dict[str, None] = {}
+    old, new = ("1", "0") if remove else ("0", "1")
+    for parent in _heaviest_strings(weights, None):
+        for index, bit in enumerate(parent):
+            if bit == old:
+                changed[parent[:index] + new + parent[index + 1 :]] = None
+    return tuple(changed)
+
+
+def select_sector_strings(
+    priority: Iterable[str], target: int, max_dim: int | None
+) -> tuple[str, ...]:
+    """The first ``max_dim`` distinct strings of ``priority`` holding ``target``
+    electrons, ascending by :func:`ci_string_to_int`."""
+    kept = dict.fromkeys(half for half in priority if half.count("1") == target)
+    return tuple(sorted(list(kept)[:max_dim], key=ci_string_to_int))
 
 
 def ci_string_to_int(half: str) -> int:
@@ -680,6 +775,9 @@ class SQDConfig:
             invariant subspace. Inactive unless ``n_alpha == n_beta``. ``None``
             (the default) turns it on exactly when ``states`` is set, which
             ``False`` cannot be combined with.
+        spin_closure: After recovery, add every determinant sharing a
+            significant determinant's spatial occupation and ``Sz``, by
+            ``extension_cutoff``, then diagonalise again, before any extension.
         recovery_energy_tol: Ends a fragment's recovery once the winning energy
             moves less than this between iterations and the occupancies have
             also settled. ``0.0`` (the default) spends every iteration. Not
@@ -707,8 +805,9 @@ class SQDConfig:
             the whole space. ``None`` gives plain SQD.
         extension_cutoff: A string is significant when some determinant
             containing it has ``abs(coefficient)`` above this fraction of the
-            largest, in any requested state. ``None`` (the default) means
-            ``1e-3``.
+            largest, in any requested state. Used by ``extension``,
+            ``spin_closure`` and ``LASSQD.spin_flip_states``. ``None`` (the
+            default) means ``1e-3``.
         fragment_roots: With ``states`` over two fragments, how many of each
             fragment's lowest spin multiplets, per electron count, the state
             interaction mixes, each with all its spin projections. ``None``
@@ -727,8 +826,9 @@ class SQDConfig:
             outside ``(0, 1)``, an unknown ``carryover_mapping`` or
             ``extension``, or a ``max_dim`` that is not one positive integer or
             a pair of them. Also if ``carryover_mapping`` or ``max_carryover``
-            is set without ``carryover_cutoff``; ``extension_cutoff`` with
-            ``extension=None``; ``symmetrize_spin=False`` with ``states`` set;
+            is set without ``carryover_cutoff``; ``extension_cutoff`` without
+            ``extension``, ``spin_closure`` or ``states``;
+            ``symmetrize_spin=False`` with ``states`` set;
             or an empty ``states``.
     """
 
@@ -744,6 +844,7 @@ class SQDConfig:
     max_dim: int | tuple[int, int] | None = None
     include_reference: bool = True
     symmetrize_spin: bool | None = None
+    spin_closure: bool = False
     recovery_energy_tol: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     recovery_occupancies_tol: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     states: Mapping[int, int] | None = field(default=None, hash=False)
@@ -773,8 +874,15 @@ class SQDConfig:
             raise ValueError("carryover_mapping needs carryover_cutoff to be set.")
         if self.max_carryover is not None and self.carryover_cutoff is None:
             raise ValueError("max_carryover needs carryover_cutoff to be set.")
-        if self.extension_cutoff is not None and self.extension is None:
-            raise ValueError("extension_cutoff needs extension to be set.")
+        if (
+            self.extension_cutoff is not None
+            and self.extension is None
+            and not self.spin_closure
+            and self.states is None
+        ):
+            raise ValueError(
+                "extension_cutoff needs extension, spin_closure or states to be set."
+            )
         if self.states is None:
             return
         if self.symmetrize_spin is False:
@@ -910,6 +1018,21 @@ def _validate_states(
         )
 
 
+def find_significant_determinants(
+    amplitudes: np.ndarray, cutoff: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each determinant's significance under ``cutoff`` and its summed weight."""
+    coefficients = np.asarray(amplitudes, dtype=float)
+    if coefficients.ndim == 2:
+        coefficients = coefficients[np.newaxis]
+    weight = (coefficients**2).sum(axis=0)
+    if coefficients.size == 0:
+        return np.zeros(weight.shape, dtype=bool), weight
+    magnitude = np.abs(coefficients)
+    largest = magnitude.max(axis=(1, 2), keepdims=True)
+    return (magnitude > cutoff * largest).any(axis=0), weight
+
+
 def compute_carryover_weights(
     strings_alpha: Sequence[str],
     strings_beta: Sequence[str],
@@ -934,18 +1057,7 @@ def compute_carryover_weights(
     Returns:
         ``(alpha_weights, beta_weights)``, each mapping string to weight.
     """
-    coefficients = np.asarray(amplitudes, dtype=float)
-    if coefficients.ndim == 2:
-        coefficients = coefficients[np.newaxis]
-    if coefficients.size == 0:
-        return {}, {}
-    magnitude = np.abs(coefficients)
-    largest = magnitude.max(axis=(1, 2), keepdims=True)
-    if not largest.any():
-        return {}, {}
-
-    eligible = (magnitude > cutoff * largest).any(axis=0)
-    probability = (coefficients**2).sum(axis=0)
+    eligible, probability = find_significant_determinants(amplitudes, cutoff)
     alpha_marginal = probability.sum(axis=1)
     beta_marginal = probability.sum(axis=0)
 
@@ -1217,6 +1329,7 @@ class SQDSolver:
         self.symmetrize_spin = (
             config.symmetrize_spin or config.states is not None
         ) and n_alpha == n_beta
+        self.spin_closure = config.spin_closure
         self.energy_tol = config.recovery_energy_tol
         self.occupancies_tol = config.recovery_occupancies_tol
         validate_sqd_for_fragment(config, n_orb, n_alpha, n_beta)
@@ -1305,12 +1418,17 @@ class SQDSolver:
             carried_alpha, carried_beta = self.carried_strings(winner)
 
         best = min(winners, key=lambda result: result.objective)
-        # Carried from before the extension, which would seed every batch with
-        # the whole extended subspace.
+        # Carried from before closure and the extension, which would seed every
+        # batch with the whole grown subspace.
+        grown = (
+            self._close_spin(best, h_spin, g_spin, constant)
+            if self.spin_closure
+            else best
+        )
         extended = (
-            best
+            grown
             if self.extension is None
-            else self._extend(best, h_spin, g_spin, constant)
+            else self._extend(grown, h_spin, g_spin, constant)
         )
         return replace(extended, carried=self.carried_strings(best))
 
@@ -1492,6 +1610,70 @@ class SQDSolver:
             )
         return batches
 
+    def _close_spin(
+        self,
+        result: SQDResult,
+        h_spin: np.ndarray,
+        g_spin: np.ndarray,
+        constant: float,
+    ) -> SQDResult:
+        """``result``'s subspace with every spin partner of its significant
+        determinants added, heaviest parents first, and diagonalised again."""
+        significant, weight = find_significant_determinants(
+            np.stack([state.amplitudes for state in result.states]),
+            self.extension_cutoff,
+        )
+        parents = _heaviest_strings(
+            {
+                result.strings_alpha[row] + result.strings_beta[col]: weight[row, col]
+                for row, col in zip(*np.nonzero(significant))
+            },
+            None,
+        )
+        partners_alpha, partners_beta = [], []
+        for parent in parents:
+            alpha = ci_string_to_int(parent[: self.n_orb])
+            beta = ci_string_to_int(parent[self.n_orb :])
+            if (alpha ^ beta).bit_count() > _MAX_OPEN_SHELLS:
+                continue
+            for pair in enumerate_spin_partners(alpha, beta, self.n_alpha):
+                partner_alpha, partner_beta = (
+                    format(half, f"0{self.n_orb}b")[::-1] for half in pair
+                )
+                partners_alpha.append(partner_alpha)
+                partners_beta.append(partner_beta)
+        existing_alpha, existing_beta = result.strings_alpha, result.strings_beta
+        if self.symmetrize_spin:
+            partners_alpha = partners_beta = [
+                half for pair in zip(partners_alpha, partners_beta) for half in pair
+            ]
+            existing_alpha = existing_beta = tuple(
+                sorted({*existing_alpha, *existing_beta}, key=ci_string_to_int)
+            )
+        closed, _ = self._diagonalize(
+            (
+                self._sector_strings(
+                    {},
+                    [*partners_alpha, *existing_alpha],
+                    self._reference_alpha,
+                    self.n_alpha,
+                    self.max_dim_alpha,
+                ),
+                self._sector_strings(
+                    {},
+                    [*partners_beta, *existing_beta],
+                    self._reference_beta,
+                    self.n_beta,
+                    self.max_dim_beta,
+                ),
+            ),
+            h_spin,
+            g_spin,
+            constant,
+            self._recovery_states,
+        )
+        return closed
+
     def _sector_strings(
         self,
         counts: Mapping[str, int],
@@ -1508,14 +1690,7 @@ class SQDSolver:
         """
         sampled = sorted(counts, key=lambda half: (-counts[half], half))
         priority = ([reference] if self.include_reference else []) + list(carried)
-
-        kept = dict.fromkeys(
-            half
-            for half in itertools.chain(priority, sampled)
-            if half.count("1") == target
-        )
-        selected = list(kept)[:max_dim]
-        return tuple(sorted(selected, key=ci_string_to_int))
+        return select_sector_strings([*priority, *sampled], target, max_dim)
 
     def _diagonalize(
         self,

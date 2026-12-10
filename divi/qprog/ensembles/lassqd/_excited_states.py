@@ -19,8 +19,12 @@ from ._orbital_solvers import OrbitalSolution
 from ._sqd import (
     SQDConfig,
     SQDResult,
+    _validate_states,
+    compute_carryover_weights,
     default_states,
+    enumerate_electron_changes,
     full_space_size,
+    select_sector_strings,
     spin_square_of,
 )
 from ._state import (
@@ -35,6 +39,7 @@ from ._state import (
 from ._subspace import (
     compute_state_transitions,
     compute_subspace_nevpt2,
+    iterate_subspace_roots,
     solve_subspace_states_at,
     solve_subspace_wavefunctions,
     track_states,
@@ -431,6 +436,54 @@ class _ExcitedStates:
         return {
             (state.multiplicity, state.index): corrections[state]
             for state in _in_energy_order(list(corrections))
+        }
+
+    def spin_flip_states(
+        self, states: Mapping[int, int]
+    ) -> dict[tuple[int, int], ElectronicState]:
+        """``states`` in the sector one alpha electron lower, by flipped strings."""
+        subspace, n_core = self._final_subspace_and_core("spin_flip_states")
+        strings_alpha, strings_beta = subspace.strings
+        n_orb = len(strings_alpha[0])
+        n_alpha = strings_alpha[0].count("1") - 1
+        n_beta = strings_beta[0].count("1") + 1
+        if n_alpha < 0 or n_beta > n_orb:
+            raise ValueError(
+                "spin_flip_states needs an alpha electron to move to an empty "
+                "beta orbital."
+            )
+        _validate_states(states, n_orb, n_alpha, n_beta, self._sqd.lambda_penalty)
+        alpha_weights, beta_weights = compute_carryover_weights(
+            strings_alpha,
+            strings_beta,
+            np.stack(
+                [
+                    amplitudes
+                    for _, amplitudes in iterate_subspace_roots(
+                        self._ao_integrals(), subspace, n_core
+                    )
+                ]
+            ),
+            self._sqd.resolved_extension_cutoff,
+        )
+        flipped_alpha = enumerate_electron_changes(alpha_weights, remove=True)
+        flipped_beta = enumerate_electron_changes(beta_weights, remove=False)
+        if n_alpha == n_beta:
+            flipped_alpha = flipped_beta = (*flipped_alpha, *flipped_beta)
+        max_alpha, max_beta = self._sqd.resolved_max_dim
+        flipped = _SampledSubspace(
+            subspace.mo_coeff,
+            (
+                select_sector_strings(flipped_alpha, n_alpha, max_alpha),
+                select_sector_strings(flipped_beta, n_beta, max_beta),
+            ),
+            dict(states),
+            self._sqd.lambda_penalty,
+        )
+        solved = solve_subspace_states_at(self._ao_integrals(), flipped, n_core)
+        return {
+            (state.multiplicity, state.index): state
+            for state in _in_energy_order(solved)
         }
 
     def _final_subspace_and_core(self, name: str) -> tuple[_SampledSubspace, int]:

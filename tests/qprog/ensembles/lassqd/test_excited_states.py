@@ -52,6 +52,7 @@ from tests.qprog.ensembles.lassqd._helpers import (  # noqa: F401
     h8_frontier_lassqd,
     mo_integrals,
     nh2_radical,
+    o2_triplet,
 )
 
 
@@ -764,6 +765,50 @@ def test_nevpt2_corrects_the_doublets_of_an_open_shell_molecule(
             _pyscf_nevpt2(nh2_radical, mo_coeff, 3, (2, 1), reference[label][1]),
             abs=1e-8,
         )
+
+
+def _o2_triplet_lassqd(backend, mocker, mean_field):
+    """One fixed-orbital round of O2's triplet over its six valence orbitals."""
+    ensemble, _ = build_exact_sampler_lassqd(
+        backend,
+        mocker,
+        problem=MolecularProblem.from_molecule(mean_field),
+        active_spaces=[FragmentSpec(orbitals=(4, 5, 6, 7, 8, 9), n_alpha=5, n_beta=3)],
+        states={3: 1},
+        n_batches=1,
+        batch_size=20,
+        n_recovery_iterations=1,
+        orbital_update=FixedOrbitals(),
+    )
+    ensemble.run(max_rounds=1)
+    return ensemble
+
+
+def test_spin_flip_states_match_the_lower_sector_from_a_triplet(
+    o2_triplet, dummy_expval_backend, mocker
+):
+    ensemble = _o2_triplet_lassqd(dummy_expval_backend, mocker, o2_triplet)
+    reference = _dense_casci_states(
+        o2_triplet, ensemble.workflow_state.mo_coeff, 6, (4, 4)
+    )
+
+    states = ensemble.spin_flip_states({1: 2, 3: 1})
+
+    assert sorted(states) == [(1, 0), (1, 1), (3, 0)]
+    for label, state in states.items():
+        assert state.energy == pytest.approx(reference[label][0], abs=1e-8)
+    assert states[(3, 0)].energy == pytest.approx(
+        ensemble.electronic_states[(3, 0)].energy, abs=1e-8
+    )
+
+
+def test_spin_flip_states_reject_a_multiplicity_of_the_wrong_parity(
+    o2_triplet, dummy_expval_backend, mocker
+):
+    ensemble = _o2_triplet_lassqd(dummy_expval_backend, mocker, o2_triplet)
+
+    with pytest.raises(ValueError, match="opposite parity"):
+        ensemble.spin_flip_states({2: 1})
 
 
 def test_a_state_export_after_a_run_without_states_says_to_run_again(

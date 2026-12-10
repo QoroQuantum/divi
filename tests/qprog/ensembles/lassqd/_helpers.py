@@ -773,6 +773,14 @@ def nh2_radical():
     ).run(verbose=0)
 
 
+@pytest.fixture
+def o2_triplet():
+    """O2 in its triplet ground state, with its ROHF reference."""
+    return scf.ROHF(
+        gto.M(atom="O 0 0 0; O 0 0 1.21", basis="sto-3g", spin=2, verbose=0)
+    ).run(verbose=0)
+
+
 def _linearly_dependent_h2():
     """H2 whose basis repeats a function, so the mean field keeps 4 of 6."""
     shells = gto.basis.parse("H S\n 1.0 1.0\nH S\n 1.0 1.0\nH S\n 0.3 1.0")

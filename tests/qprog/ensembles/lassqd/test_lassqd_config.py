@@ -249,7 +249,7 @@ def test_fragmentation_config_rejects_invalid_settings(kwargs, message):
         ),
         (
             {"extension": None, "extension_cutoff": 1e-2},
-            "extension_cutoff needs extension to be set.",
+            "extension_cutoff needs extension, spin_closure or states to be set.",
         ),
         (
             {"states": {1: 2}, "symmetrize_spin": False},
@@ -290,6 +290,13 @@ def test_fragmentation_config_rejects_invalid_settings(kwargs, message):
 def test_sqd_config_rejects_invalid_settings(kwargs, message):
     with pytest.raises(ValidationError, match=re.escape(message)):
         SQDConfig(**kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [{"spin_closure": True}, {"states": {1: 1}}])
+def test_extension_cutoff_needs_no_extension_when_something_else_uses_it(kwargs):
+    config = SQDConfig(extension=None, extension_cutoff=1e-2, **kwargs)
+
+    assert config.resolved_extension_cutoff == 1e-2
 
 
 def test_fragment_spec_rejects_a_set_of_orbitals():

@@ -1325,6 +1325,25 @@ ProgramEnsemble.workflow_state` holds it.
         """
         return self._excited.nevpt2()
 
+    def spin_flip_states(
+        self, states: Mapping[int, int]
+    ) -> dict[tuple[int, int], ElectronicState]:
+        """``states`` in the spin sector one alpha electron lower, keyed
+        ``(multiplicity, index)`` in energy order, at the last round's orbitals.
+
+        The final subspace's significant strings, by
+        ``SQDConfig.extension_cutoff``, each move one electron from alpha to
+        beta and are diagonalised once, so a high-spin run also yields its
+        lower-spin states, e.g. ``{1: 1, 3: 1}`` from a triplet. ``max_dim``
+        caps each sector.
+
+        Raises:
+            RuntimeError: If no single-fragment round has completed with
+                ``SQDConfig.states`` set.
+            ValueError: If ``states`` does not fit the lower sector.
+        """
+        return self._excited.spin_flip_states(states)
+
     def nonequilibrium_corrections(
         self, optical_eps: float = 1.78
     ) -> dict[tuple[int, int], float]:

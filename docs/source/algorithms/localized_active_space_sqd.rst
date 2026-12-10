@@ -194,9 +194,24 @@ occupied orbital it holds, unless ``local_spins`` sets otherwise.
 ``n_active_orbitals`` takes as many occupied orbitals as virtual ones, so name a
 mostly singly occupied active space with ``active_orbitals``.
 
-A molecule's states all share its ``S_z``, so lower-spin states of a high-spin
-ground state (the singlets of triplet O2, say) need the molecule built with the
-lower ``spin``.
+A run samples the molecule's own ``S_z``. After a single-fragment run with
+``SQDConfig.states`` set,
+:meth:`~divi.qprog.ensembles.lassqd.LASSQD.spin_flip_states` reaches the states one alpha
+electron lower: it moves one electron from alpha to beta in the final
+subspace's significant strings and diagonalises once. The singlets of triplet
+O2 then come from the same subspace as its ``M_S = 0`` triplet component:
+
+.. skip: next
+
+.. code-block:: python
+
+   states = ensemble.spin_flip_states({1: 2, 3: 1})
+   gap = states[(1, 0)].energy - states[(3, 0)].energy
+
+``SQDConfig(spin_closure=True)`` adds, after recovery, every determinant that
+shares a significant determinant's spatial occupation and ``S_z``, so
+open-shell spin states are complete in the subspace. It can grow the subspace
+several times over; ``max_dim`` bounds it.
 
 .. code-block:: python
 
