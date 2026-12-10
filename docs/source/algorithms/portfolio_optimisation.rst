@@ -151,7 +151,8 @@ the problem's continuous relaxation. Covariance between clusters, and any extra
 constraints, count only when the clusters' solutions are combined;
 :meth:`~divi.qprog.ensembles.PartitioningProgramEnsemble.aggregate_results`
 repairs the combined portfolio, improves it by one-unit transfers between
-assets, and returns ``(decoded, objective)``.
+assets, and returns a :class:`~divi.qprog.mixins.SolutionEntry` whose
+``bitstring`` is the full problem's assignment.
 :class:`~divi.qprog.problems.PortfolioAllocationProblem` needs
 ``encoding="domain_wall"`` for partitioning. The config's variables are assets:
 ``max_n_variables_per_cluster`` counts assets, not qubits.
@@ -189,5 +190,5 @@ assets, and returns ``(decoded, objective)``.
        backend=MaestroSimulator(),
    )
    ensemble.run()
-   holdings, objective = ensemble.aggregate_results()
-   print(f"Holdings: {holdings}, objective: {objective:.5f}")
+   bitstring, prob, holdings, objective = ensemble.aggregate_results()
+   print(f"Holdings: {holdings}, objective: {objective:.5f}, probability: {prob:.3g}")

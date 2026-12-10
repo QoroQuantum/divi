@@ -110,10 +110,10 @@ def _run_qubo_partitioning(
 
     ensemble.run()
 
-    greedy_solution, greedy_energy = ensemble.aggregate_results(
+    _, _, greedy_solution, greedy_energy = ensemble.aggregate_results(
         strategy=BeamSearchStrategy(beam_width=1, n_partition_candidates=5)
     )
-    beam_solution, beam_energy = ensemble.aggregate_results(
+    _, _, beam_solution, beam_energy = ensemble.aggregate_results(
         strategy=BeamSearchStrategy(beam_width=3, n_partition_candidates=5)
     )
     top_solutions = ensemble.get_top_solutions(
@@ -151,9 +151,9 @@ def _print_maxcut_results(
     print(f"{'Hierarchical (group_size=2)':<32} {hierarchical_ratio:>14.6f}")
 
     print("\nTop-5 solutions:")
-    for i, (nodes, _value) in enumerate(top_solutions, 1):
+    for i, (_bitstring, prob, nodes, _energy) in enumerate(top_solutions, 1):
         ratio = _cut_ratio(nodes, classical_cut_size, graph)
-        print(f"  {i}. cut/classical={ratio:.6f}  nodes={nodes}")
+        print(f"  {i}. cut/classical={ratio:.6f}  prob={prob:.3g}  nodes={nodes}")
 
 
 def _print_qubo_comparison(
@@ -200,8 +200,8 @@ def _print_qubo_comparison(
 
     for engine_name, res in results_by_engine.items():
         print(f"\nTop-5 solutions ({engine_name.upper()}):")
-        for rank, (sol, energy) in enumerate(res["top_solutions"], 1):
-            print(f"  {rank}. energy={energy:>12.6f}  {sol}")
+        for rank, (_bitstring, prob, sol, energy) in enumerate(res["top_solutions"], 1):
+            print(f"  {rank}. energy={energy:>12.6f}  prob={prob:.3g}  {sol}")
 
 
 def _print_matching_summary(
@@ -248,15 +248,15 @@ if __name__ == "__main__":
 
     classical_cut_size, _ = nx.approximation.one_exchange(graph, seed=1)
 
-    greedy_sol, _ = maxcut_ensemble.aggregate_results(
+    _, _, greedy_sol, _ = maxcut_ensemble.aggregate_results(
         strategy=BeamSearchStrategy(beam_width=1, n_partition_candidates=5)
     )
-    beam_sol, _ = maxcut_ensemble.aggregate_results(
+    _, _, beam_sol, _ = maxcut_ensemble.aggregate_results(
         strategy=BeamSearchStrategy(beam_width=3, n_partition_candidates=5)
     )
     # Hierarchical aggregation: solve groups of partitions independently, then
     # merge pairwise — useful when a global left-to-right beam commits too early.
-    hierarchical_sol, _ = maxcut_ensemble.aggregate_results(
+    _, _, hierarchical_sol, _ = maxcut_ensemble.aggregate_results(
         strategy=HierarchicalStrategy(group_size=2, k_per_partition=5)
     )
     top_solutions = maxcut_ensemble.get_top_solutions(
@@ -351,9 +351,10 @@ if __name__ == "__main__":
     matching_ensemble.run()
     print(f"Solved {len(matching_ensemble.programs)} sub-programs")
 
-    matching, weight = matching_ensemble.aggregate_results(
+    bitstring, prob, matching, energy = matching_ensemble.aggregate_results(
         strategy=BeamSearchStrategy(beam_width=3)
     )
+    weight = -energy
     strict_top = matching_ensemble.get_top_solutions(
         n=5,
         strategy=BeamSearchStrategy(beam_width=None, n_partition_candidates=5),
@@ -367,3 +368,5 @@ if __name__ == "__main__":
         weight, classical_match_weight, matching, matching_ensemble.total_circuit_count
     )
     print(f"{'Strict valid candidates':<28} {len(strict_top):>10}")
+    print(f"{'Matching probability':<28} {prob:>10.3g}")
+    print(f"{'Edge assignment':<28} {bitstring}")

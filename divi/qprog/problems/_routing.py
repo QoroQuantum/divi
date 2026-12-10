@@ -28,6 +28,7 @@ from divi.qprog.initial_states import (
     WState,
     build_block_xy_mixer_edges,
 )
+from divi.qprog.mixins import SolutionEntry
 
 from ._base import QAOAProblem
 from ._binary import BinaryOptimizationProblem
@@ -2127,18 +2128,40 @@ class TSPProblem(BinaryOptimizationProblem):
     def evaluate_global_solution(self, solution: Sequence[int]) -> float:
         return compute_tour_cost(self._build_tour(solution), self._cost_matrix)
 
-    def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[Any, float]]:
-        """Distinct ``(tour, cost)`` pairs, cheapest first; ``strict`` has no effect."""
-        tours = {tuple(self._build_tour(solution)) for _, solution in candidates}
-        return sorted(
-            (
-                (list(tour), compute_tour_cost(tour, self._cost_matrix))
-                for tour in tours
-            ),
-            key=lambda result: result[1],
+    def _encode_tour(self, tour: Sequence[int]) -> str:
+        """Assignment bitstring that encodes ``tour``, a round trip from the start city."""
+        cities = [c for c in range(self._n_cities) if c != self._start_city]
+        index = {city: i for i, city in enumerate(cities)}
+        order = [index[city] for city in tour[1:-1]]
+        if self._encoding == "binary" and self._binary_config is not None:
+            width = self._binary_config.bits_per_slot
+            return "".join(
+                "".join(str(((slot + 1) >> bit) & 1) for bit in range(width))
+                for slot in order
+            )
+        m = self._n_cities - 1
+        return "".join(
+            "1" if slot == city else "0" for city in range(m) for slot in order
         )
+
+    def postprocess_candidates(
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
+        """Distinct tours, cheapest first; ``strict`` has no effect."""
+        samples = []
+        for _, solution, prob in candidates:
+            tour = self._build_tour(solution)
+            samples.append(
+                (
+                    self._encode_tour(tour),
+                    prob,
+                    compute_tour_cost(tour, self._cost_matrix),
+                )
+            )
+        return self._merge_entries(samples, self.decode_fn)
 
 
 class _PartitionTSPProblem(TSPProblem):

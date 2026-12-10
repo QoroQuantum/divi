@@ -60,6 +60,19 @@ def place_by_coupling(
     return [prog_ids[i] for i in order]
 
 
+def _build_rank_key(
+    energy: float | None, prob: float, bitstring: str
+) -> tuple[float, float, str]:
+    """Sort key ranking by energy (unknown last), then probability, then bitstring."""
+    return (energy if energy is not None else float("inf"), -prob, bitstring)
+
+
+def _build_selection_bitstring(selected: Iterable[int], n_bits: int) -> str:
+    """Bitstring of ``n_bits`` with a ``1`` at each position in ``selected``."""
+    chosen = set(selected)
+    return "".join("1" if i in chosen else "0" for i in range(n_bits))
+
+
 class QAOAProblem(ABC):
     """Base class for all QAOA-compatible problems.
 
@@ -266,11 +279,7 @@ class QAOAProblem(ABC):
         ranked = nsmallest(
             len(candidates) if n is None else n,
             candidates,
-            key=lambda c: (
-                c[0] if c[0] is not None else float("inf"),
-                -total[c[1]],
-                c[2],
-            ),
+            key=lambda c: _build_rank_key(c[0], total[c[1]], c[2]),
         )
         entries = []
         for energy, key, bitstring in ranked:
@@ -363,22 +372,56 @@ class QAOAProblem(ABC):
         )
 
     def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[Any, float]]:
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
         """Post-process raw partition-aggregation candidates.
 
         Args:
-            candidates: Beam-search ``(score, solution)`` pairs, where
-                ``score`` is the value returned by
-                :meth:`evaluate_global_solution` and lower is better.
+            candidates: ``(score, solution, prob)`` triples from aggregation;
+                ``score`` is :meth:`evaluate_global_solution`, lower is better.
             strict: If supported by a constrained problem, reject invalid raw
                 solutions instead of repairing them. The default implementation
                 ignores this flag.
 
         Returns:
-            Problem-specific ``(result, objective_value)`` tuples ready to
-            return from partitioned aggregation APIs. The objective value uses
-            the problem's public convention, which may differ from the
-            beam-search score. Default: ``(solution, score)``.
+            One :class:`~divi.qprog.mixins.SolutionEntry` per distinct
+            solution, as :meth:`_merge_entries` builds them. Default: the
+            vector as bitstring and decoded value, the score as energy.
         """
-        return [(solution, score) for score, solution in candidates]
+        return self._merge_entries(
+            (
+                ("".join(map(str, solution)), prob, score)
+                for score, solution, prob in candidates
+            ),
+            decode=lambda bitstring: list(map(int, bitstring)),
+        )
+
+    def _merge_entries(
+        self,
+        samples: Iterable[tuple[str, float, float | None]],
+        decode: Callable[[str], Any],
+    ) -> list[SolutionEntry]:
+        """Entries from ``(bitstring, prob, energy)`` samples, merged by
+        :meth:`_solution_key` with summed probabilities, ranked by energy then
+        probability."""
+        probs: defaultdict[str, float] = defaultdict(float)
+        energies: dict[str, float | None] = {}
+        for bitstring, prob, energy in samples:
+            probs[bitstring] += prob
+            energies.setdefault(bitstring, energy)
+        first: dict[Hashable, str] = {}
+        total: defaultdict[Hashable, float] = defaultdict(float)
+        for bitstring in sorted(probs, key=lambda b: (-probs[b], b)):
+            key = self._solution_key(bitstring)
+            first.setdefault(key, bitstring)
+            total[key] += probs[bitstring]
+        entries = [
+            SolutionEntry(bitstring, total[key], decode(bitstring), energies[bitstring])
+            for key, bitstring in first.items()
+        ]
+        return sorted(
+            entries, key=lambda e: _build_rank_key(e.energy, e.prob, e.bitstring)
+        )

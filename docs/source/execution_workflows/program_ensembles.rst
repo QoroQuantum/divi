@@ -555,7 +555,7 @@ cross-partition terms early. It takes two parameters:
 - ``beam_width`` — how many partial solutions are kept after each partition step
   (defaults to 256).
 - ``n_partition_candidates`` — how many candidates to extract from each partition
-  (defaults to 6 and rises to the requested number of top solutions when needed).
+  (defaults to 6).
 
 .. skip: next
 
@@ -564,26 +564,26 @@ cross-partition terms early. It takes two parameters:
    from divi.qprog.ensembles import BeamSearchStrategy
 
    # Balanced default: beam width 256, with 6 candidates per partition
-   solution, energy = qaoa_partition.aggregate_results()
+   bitstring, prob, solution, energy = qaoa_partition.aggregate_results()
 
    # Greedy: single best candidate per partition
-   solution, energy = qaoa_partition.aggregate_results(
+   bitstring, prob, solution, energy = qaoa_partition.aggregate_results(
        strategy=BeamSearchStrategy(beam_width=1, n_partition_candidates=1)
    )
 
    # Custom beam search: keep the top 5 partial solutions after each partition step
-   solution, energy = qaoa_partition.aggregate_results(
+   bitstring, prob, solution, energy = qaoa_partition.aggregate_results(
        strategy=BeamSearchStrategy(beam_width=5)
    )
 
    # Wider candidate pool with narrow beam: consider 10 candidates per partition
    # but only keep the best 3 partial solutions after each step
-   solution, energy = qaoa_partition.aggregate_results(
+   bitstring, prob, solution, energy = qaoa_partition.aggregate_results(
        strategy=BeamSearchStrategy(beam_width=3, n_partition_candidates=10)
    )
 
    # No beam pruning; request up to 2**20 candidates from every partition
-   solution, energy = qaoa_partition.aggregate_results(
+   bitstring, prob, solution, energy = qaoa_partition.aggregate_results(
        strategy=BeamSearchStrategy(
            beam_width=None, n_partition_candidates=None
        )
@@ -612,10 +612,7 @@ Its parameters are:
 - ``max_per_group`` — solutions kept per group and per merge level.
 - ``merge_width`` — limits how many solutions from each group are paired during a merge step, capping each merge's cost to ``merge_width`` squared. The default (``None``) uses all ``max_per_group`` entries.
 
-Unlike beam search, ``top_n`` does **not** widen the search for the hierarchical
-strategy — it only sets how many of the final solutions are returned. Calling
-:meth:`~divi.qprog.ensembles.PartitioningProgramEnsemble.get_top_solutions` with a
-larger ``n`` never inflates the search cost.
+``max_per_group`` also bounds how many solutions the strategy returns.
 
 .. skip: next
 
@@ -623,7 +620,7 @@ larger ``n`` never inflates the search cost.
 
    from divi.qprog.ensembles import HierarchicalStrategy
 
-   solution, energy = qaoa_partition.aggregate_results(
+   bitstring, prob, solution, energy = qaoa_partition.aggregate_results(
        strategy=HierarchicalStrategy(
            group_size=4, k_per_partition=20, max_per_group=200, merge_width=50
        )
@@ -635,8 +632,11 @@ Top-N Solutions
 ---------------
 
 :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble` exposes a
-``get_top_solutions`` method that returns multiple ranked global solutions. It
-accepts the same ``strategy`` argument.
+``get_top_solutions`` method that returns ranked
+:class:`~divi.qprog.mixins.SolutionEntry` results, as a single program does;
+``aggregate_results`` returns the first. ``bitstring`` assigns every decision
+variable of the full problem, and ``prob`` multiplies the chosen partition
+candidates' probabilities.
 
 .. skip: next
 
@@ -648,22 +648,15 @@ accepts the same ``strategy`` argument.
        n=5, strategy=BeamSearchStrategy(beam_width=5, n_partition_candidates=10)
    )
 
-   # Return type is problem-dependent:
-   #   Graph  → list[(node_indices, energy)]
-   #   QUBO   → list[(solution_array, energy)]
-   for rank, (solution, energy) in enumerate(top_solutions, 1):
-       print(f"{rank}. Energy: {energy:.6f}, Solution: {solution}")
+   for rank, (bitstring, prob, solution, energy) in enumerate(top_solutions, 1):
+       print(f"{rank}. Energy: {energy:.6f}, Probability: {prob:.3g}, Solution: {solution}")
 
-Beam search widens its beam to at
-least ``n`` when needed; hierarchical returns the ``n`` best from its final
-merged pool (without widening the search, as noted above).
+The strategy's ``beam_width`` or ``max_per_group`` bounds how many solutions
+exist; raise it for more.
 
-For constrained problems such as maximum-weight matching, partition boundaries
-can produce globally invalid raw candidates even when each partition candidate
-is locally valid. ``aggregate_results`` keeps the default forgiving behaviour and
-repairs matching conflicts. To inspect only raw candidates that are already
-valid globally, use ``get_top_solutions(..., strict=True)``. The returned list
-may contain fewer than ``n`` entries.
+For constrained problems such as maximum-weight matching, partition candidates
+that are each valid can combine into an invalid solution. These are repaired,
+or dropped with ``get_top_solutions(..., strict=True)``.
 
 .. _ensemble-sample-solution:
 
@@ -696,7 +689,7 @@ Two usage paths:
    # Re-sample a previously trained partitioning ensemble and aggregate
    # the global solution — without re-paying for the optimizer.
    ensemble.sample_solution(blocking=True)
-   solution, energy = ensemble.aggregate_results(
+   bitstring, prob, solution, energy = ensemble.aggregate_results(
        strategy=BeamSearchStrategy(beam_width=3)
    )
 

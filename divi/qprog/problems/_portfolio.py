@@ -32,6 +32,7 @@ from divi.qprog.initial_states import (
     SuperpositionState,
     build_block_xy_mixer_edges,
 )
+from divi.qprog.mixins import SolutionEntry
 
 from ._base import QAOAProblem, place_by_coupling
 from ._binary import BinaryOptimizationProblem
@@ -497,15 +498,18 @@ class _PortfolioBase(BinaryOptimizationProblem):
         return float(x @ q @ x + offset)
 
     def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[Any, float]]:
-        """Distinct feasible ``(decoded, objective)`` pairs, best first.
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
+        """Distinct feasible solutions, best first.
 
         Infeasible candidates are repaired, or dropped when ``strict`` is set or
         the repair fails, then improved by feasible one-unit transfers.
         """
-        results: dict[str, tuple[Any, float]] = {}
-        for _, solution in candidates:
+        samples = []
+        for _, solution, prob in candidates:
             bitstring = self._global_bitstring(solution)
             if not self.is_feasible(bitstring):
                 if strict:
@@ -515,11 +519,8 @@ class _PortfolioBase(BinaryOptimizationProblem):
                     continue
             units = self._improve_by_transfers(self._units(bitstring))
             bitstring = self._encode_assignment(units)
-            results[bitstring] = (
-                self.decode_fn(bitstring),
-                self.compute_energy(bitstring),
-            )
-        return sorted(results.values(), key=lambda entry: entry[1])
+            samples.append((bitstring, prob, self.compute_energy(bitstring)))
+        return self._merge_entries(samples, self.decode_fn)
 
 
 class PortfolioSelectionProblem(_PortfolioBase):

@@ -16,7 +16,9 @@ import networkx as nx
 import numpy as np
 import rustworkx as rx
 
-from ._base import QAOAProblem, place_by_coupling
+from divi.qprog.mixins import SolutionEntry
+
+from ._base import QAOAProblem, _build_selection_bitstring, place_by_coupling
 from ._binary import BinaryOptimizationProblem
 from ._graph_hamiltonians import _read_edge_weight
 from ._graph_partitioning_utils import _canonical_edges, _partition_graph_by_nodes
@@ -309,7 +311,7 @@ class _MatchingPartition(BinaryOptimizationProblem):
         kept = set(
             _repair_matching(self._selected(bitstring), self._edges, self._weights)
         )
-        repaired = "".join("1" if i in kept else "0" for i in range(len(bitstring)))
+        repaired = _build_selection_bitstring(kept, len(bitstring))
         return repaired, self.decode_fn(repaired), self.compute_energy(repaired)
 
 
@@ -456,15 +458,6 @@ class MaxWeightMatchingProblem(QAOAProblem):
     def _is_matching(self, selected: Sequence[int]) -> bool:
         return is_valid_matching([self._edges[i] for i in selected])
 
-    def _matching_and_weight(
-        self, selected: Sequence[int]
-    ) -> tuple[list[tuple], float]:
-        """The labelled edges at ascending ``selected`` indices and their total weight."""
-        return (
-            [self._labelled_edges[i] for i in selected],
-            math.fsum(self._weights[i] for i in selected),
-        )
-
     def is_feasible(self, bitstring: str) -> bool:
         """Check that the decoded matching has no node appearing in more than one edge."""
         return self._is_matching([i for i, bit in enumerate(bitstring) if bit == "1"])
@@ -477,7 +470,7 @@ class MaxWeightMatchingProblem(QAOAProblem):
         selected = [i for i, bit in enumerate(bitstring) if bit == "1"]
         if not self._is_matching(selected):
             return None
-        return -math.fsum(self._weights[i] for i in selected)
+        return 0.0 - math.fsum(self._weights[i] for i in selected)
 
     # ------------------------------------------------------------------
     # Decomposition hooks
@@ -577,8 +570,8 @@ class MaxWeightMatchingProblem(QAOAProblem):
     def _tie_step(self) -> float:
         return 1e-9 * (max(map(abs, self._weights), default=0.0) or 1.0)
 
-    def _postprocess_solution(self, solution: list[int]) -> tuple[list[tuple], float]:
-        """Complete and repair ``solution``, then apply the classical cleanup."""
+    def _postprocess_solution(self, solution: list[int]) -> list[int]:
+        """Edges of ``solution`` after completion, repair and cleanup."""
         selected = self._complete([i for i, bit in enumerate(solution) if bit])
         if self._use_classical_cleanup:
             bits = [0] * len(self._edges)
@@ -586,34 +579,33 @@ class MaxWeightMatchingProblem(QAOAProblem):
                 bits[i] = 1
             bits = _fill_unmatched_nodes(bits, self._edges, self._matching_weights)
             selected = [i for i, bit in enumerate(bits) if bit]
-        return self._matching_and_weight(selected)
+        return selected
 
     def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[list[tuple], float]]:
-        """Post-process matching candidates, optionally hard-filtering invalid ones.
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
+        """Post-process matching candidates.
 
-        Every candidate gains the positive-weight edges no partition solves,
-        keeping the heaviest edge at each shared node. With ``strict=False``,
-        invalid raw candidates are repaired and may be improved by classical
-        cleanup. With ``strict=True``, invalid raw candidates are discarded
-        before repair or cleanup.
+        Candidates gain the positive-weight edges no partition solves. An
+        invalid matching is repaired, or dropped when ``strict`` is set. The
+        energy is the negated weight.
         """
-        formatted = []
-        invalid_seen = False
-        for _score, solution in candidates:
-            selected = [i for i, bit in enumerate(solution) if bit]
-            valid = self._is_matching(selected)
+        samples = []
+        for _score, solution, prob in candidates:
             if strict:
-                if valid:
-                    formatted.append(
-                        self._matching_and_weight(self._complete(selected))
-                    )
+                selected = [i for i, bit in enumerate(solution) if bit]
+                if not self._is_matching(selected):
+                    continue
+                kept = self._complete(selected)
             else:
-                invalid_seen = invalid_seen or not valid
-                formatted.append(self._postprocess_solution(solution))
+                kept = self._postprocess_solution(solution)
+            bitstring = _build_selection_bitstring(kept, len(self._edges))
+            samples.append((bitstring, prob, self.compute_energy(bitstring)))
 
-        if strict and not formatted:
+        if strict and not samples:
             warnings.warn(
                 "No valid matching candidates found under strict=True. "
                 "Consider widening the aggregation strategy parameters, "
@@ -621,22 +613,5 @@ class MaxWeightMatchingProblem(QAOAProblem):
                 UserWarning,
                 stacklevel=2,
             )
-        if invalid_seen:
-            warnings.warn(
-                "At least one partition aggregate was not a valid matching "
-                "and was repaired. Use get_top_solutions(..., strict=True) "
-                "to discard invalid raw candidates instead.",
-                UserWarning,
-                stacklevel=2,
-            )
 
-        # Sort by weight descending, then deduplicate
-        formatted.sort(key=lambda x: x[1], reverse=True)
-        seen: set[tuple] = set()
-        deduped = []
-        for edges, w in formatted:
-            key = tuple(edges)
-            if key not in seen:
-                seen.add(key)
-                deduped.append((edges, w))
-        return deduped
+        return self._merge_entries(samples, self.decode_fn)

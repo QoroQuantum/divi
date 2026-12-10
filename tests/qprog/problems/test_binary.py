@@ -32,6 +32,7 @@ from divi.qprog.ensembles import (
     HierarchicalStrategy,
     PartitioningProgramEnsemble,
 )
+from divi.qprog.mixins import SolutionEntry
 from divi.qprog.optimizers import (
     MonteCarloOptimizer,
     PymooMethod,
@@ -510,7 +511,10 @@ class TestDecomposeQUBO:
         sub_problems = problem.decompose()
 
         assert sub_problems == {}
-        ((bits, energy),) = problem.postprocess_candidates([(0.0, [1, 0, 1, 1])])
+        ((bitstring, _, bits, energy),) = problem.postprocess_candidates(
+            [(0.0, [1, 0, 1, 1], 1.0)]
+        )
+        assert bitstring == "1111"
         np.testing.assert_array_equal(bits, [1, 1, 1, 1])
         assert energy == pytest.approx(-4.0)
 
@@ -576,6 +580,16 @@ class TestExtendSolutionQUBO:
         assert original == [0, 0, 0]
 
 
+def make_free_partition_problem():
+    """Four variables whose second partition has no interactions."""
+    return BinaryOptimizationProblem(
+        np.array(
+            [[-1, 2, 0, 0], [0, -1, 0, 0], [0, 0, -5, 0], [0, 0, 0, -3]], dtype=float
+        ),
+        decomposer=hybrid.EnergyImpactDecomposer(size=2),
+    )
+
+
 class TestComposeSolutionQUBO:
     """Tests for BinaryOptimizationProblem._compose_solution."""
 
@@ -615,19 +629,27 @@ class TestComposeSolutionQUBO:
             assert id(v) == state_ids_before[k]
 
     def test_keeps_candidate_bits_of_interaction_free_partitions(self):
-        problem = BinaryOptimizationProblem(
-            np.array(
-                [[-1, 2, 0, 0], [0, -1, 0, 0], [0, 0, -5, 0], [0, 0, 0, -3]],
-                dtype=float,
-            ),
-            decomposer=hybrid.EnergyImpactDecomposer(size=2),
-        )
+        problem = make_free_partition_problem()
         assert list(problem.decompose()) == [("P0", 2)]
 
         solution_array, energy = problem._compose_solution([1, 0, 1, 1])
 
         np.testing.assert_array_equal(solution_array, [1, 0, 1, 1])
         assert energy == pytest.approx(-9.0)
+
+    def test_batched_composition_matches_composing_each_solution(self):
+        problem = make_free_partition_problem()
+        problem.decompose()
+        solutions = [[0, 0, 0, 0], [1, 0, 1, 1], [1, 1, 0, 1], [0, 1, 1, 0]]
+        expected = [problem._compose_solution(solution) for solution in solutions]
+
+        batched = problem._compose_solutions(solutions)
+
+        for (bits, energy), (expected_bits, expected_energy) in zip(
+            batched, expected, strict=True
+        ):
+            np.testing.assert_array_equal(bits, expected_bits)
+            assert energy == pytest.approx(expected_energy)
 
 
 # Variable 4 has an all-zero row; sparse entries first touch 0, 3, 1, 2.
@@ -645,24 +667,72 @@ class TestPostprocessCandidatesQUBO:
         problem = make_decomposed_problem(sample_qubo_matrix)
         problem.decompose()
 
-        result = problem.postprocess_candidates([(-1.0, [1, 1, 0, 0])])[0]
+        result = problem.postprocess_candidates([(-1.0, [1, 1, 0, 0], 0.4)])[0]
 
-        assert isinstance(result, tuple)
-        assert len(result) == 2
-        assert isinstance(result[0], np.ndarray)
-        assert isinstance(result[1], float)
+        assert isinstance(result, SolutionEntry)
+        assert isinstance(result.decoded, np.ndarray)
+        assert isinstance(result.energy, float)
+        assert result.prob == 0.4
 
     def test_formats_and_sorts_by_energy(self, sample_qubo_matrix):
         problem = make_decomposed_problem(sample_qubo_matrix)
         problem.decompose()
 
-        results = [(-1.0, [1, 1, 0, 0]), (-0.5, [0, 0, 1, 1])]
+        results = [(-1.0, [1, 1, 0, 0], 0.3), (-0.5, [0, 0, 1, 1], 0.7)]
         formatted = problem.postprocess_candidates(results)
 
         assert len(formatted) == 2
-        # Should be sorted by energy (second element of each tuple)
-        energies = [entry[1] for entry in formatted]
+        energies = [entry.energy for entry in formatted]
         assert energies == sorted(energies)
+
+    @pytest.mark.parametrize("local_search", [False, True], ids=["composer", "polish"])
+    def test_bitstring_decodes_to_the_solution_and_merges_equal_ones(
+        self, sample_qubo_matrix, local_search
+    ):
+        problem = BinaryOptimizationProblem(
+            sample_qubo_matrix,
+            decomposer=hybrid.EnergyImpactDecomposer(size=2),
+            local_search=local_search,
+        )
+        problem.decompose()
+
+        entries = problem.postprocess_candidates(
+            [
+                (-1.0, [1, 1, 0, 0], 0.25),
+                (-1.0, [1, 1, 0, 0], 0.5),
+                (0.0, [1, 1, 1, 1], 0.125),
+            ]
+        )
+
+        assert sum(entry.prob for entry in entries) == pytest.approx(0.875)
+        assert max(entry.prob for entry in entries) >= 0.75
+        assert len(entries) == len({entry.bitstring for entry in entries})
+        for entry in entries:
+            assert len(entry.bitstring) == problem.initial_solution_size()
+            np.testing.assert_array_equal(
+                problem.decode_fn(entry.bitstring), entry.decoded
+            )
+            assert entry.energy == pytest.approx(
+                problem.evaluate_global_solution(list(entry.decoded))
+            )
+
+    def test_named_variables_decode_to_a_dict(self):
+        bqm = dimod.BinaryQuadraticModel(
+            {"z": -1.0, "a": 0.5, "m": -2.0, "b": 1.0},
+            {("z", "a"): 1.5, ("m", "b"): -0.5, ("a", "m"): 0.25},
+            0.0,
+            dimod.Vartype.BINARY,
+        )
+        problem = BinaryOptimizationProblem(
+            bqm, decomposer=hybrid.EnergyImpactDecomposer(size=2)
+        )
+        problem.decompose()
+
+        (entry,) = problem.postprocess_candidates([(0.0, [1, 0, 1, 0], 1.0)])
+
+        assert entry.decoded == problem.decode_fn(entry.bitstring)
+        assert set(entry.decoded) == {"z", "a", "m", "b"}
+        assert entry.energy == pytest.approx(bqm.energy(entry.decoded))
 
     @pytest.mark.parametrize("local_search", [False, True], ids=["composer", "polish"])
     @pytest.mark.parametrize(
@@ -684,9 +754,12 @@ class TestPostprocessCandidatesQUBO:
         )
         problem.decompose()
 
-        ((bits, got),) = problem.postprocess_candidates([(0.0, optimum)])
+        ((bitstring, _, bits, got),) = problem.postprocess_candidates(
+            [(0.0, optimum, 1.0)]
+        )
 
         assert problem.initial_solution_size() == len(optimum)
+        assert bitstring == "".join(map(str, optimum))
         np.testing.assert_array_equal(bits, optimum)
         assert got == pytest.approx(energy)
 
@@ -1176,8 +1249,8 @@ class TestQUBOPartitioningEnsemble:
 
         assert len(results) == 4
 
-        solutions = [tuple(sol.tolist()) for sol, _ in results]
-        energies = [energy for _, energy in results]
+        solutions = [tuple(entry.decoded.tolist()) for entry in results]
+        energies = [entry.energy for entry in results]
 
         assert solutions[0] == (1, 1, 0, 0)
         assert energies[0] == pytest.approx(-1.5)
@@ -1216,17 +1289,22 @@ class TestQUBOPartitioningEnsemble:
             ),
         )
 
-        assert [tuple(sol.tolist()) for sol, _ in hier] == [
-            tuple(sol.tolist()) for sol, _ in beam
+        assert [entry.bitstring for entry in hier] == [
+            entry.bitstring for entry in beam
         ]
-        assert [e for _, e in hier] == pytest.approx([e for _, e in beam])
+        assert [entry.energy for entry in hier] == pytest.approx(
+            [entry.energy for entry in beam]
+        )
+        assert [entry.prob for entry in hier] == pytest.approx(
+            [entry.prob for entry in beam]
+        )
 
     def test_get_top_solutions_best_matches_aggregate(self, qubo_ensemble_qaoa):
         """The best solution from get_top_solutions matches aggregate_results."""
         qubo_ensemble_qaoa.create_programs()
         seed_zero_one_best_probs(qubo_ensemble_qaoa, 0.6, 0.4)
 
-        agg_solution, agg_energy = qubo_ensemble_qaoa.aggregate_results()
+        agg = qubo_ensemble_qaoa.aggregate_results()
 
         qubo_ensemble_qaoa.reset()
         qubo_ensemble_qaoa.create_programs()
@@ -1236,10 +1314,12 @@ class TestQUBOPartitioningEnsemble:
             n=1, strategy=BeamSearchStrategy(beam_width=1)
         )
         assert len(results) == 1
-        top_solution, top_energy = results[0]
+        top = results[0]
 
-        np.testing.assert_array_equal(top_solution, agg_solution)
-        assert top_energy == pytest.approx(agg_energy)
+        assert top.bitstring == agg.bitstring
+        np.testing.assert_array_equal(top.decoded, agg.decoded)
+        assert top.energy == pytest.approx(agg.energy)
+        assert top.prob == pytest.approx(agg.prob)
 
     def test_get_top_solutions_does_not_mutate_state(self, qubo_ensemble_qaoa):
         """get_top_solutions does not mutate _bqm_subproblem_states."""
@@ -1272,13 +1352,13 @@ class TestQUBOPartitioningEnsemble:
         )
 
         ensemble.run()
-        solution, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
         expected_solution = np.array([1, 1, 0, 0])
-        np.testing.assert_array_equal(solution, expected_solution)
+        np.testing.assert_array_equal(best.decoded, expected_solution)
 
-        assert isinstance(energy, float)
-        assert energy == pytest.approx(-1.5)
+        assert isinstance(best.energy, float)
+        assert best.energy == pytest.approx(-1.5)
 
     @pytest.mark.e2e
     def test_qubo_partitioning_pce_e2e(self, default_test_simulator, basic_ansatz):
@@ -1297,13 +1377,13 @@ class TestQUBOPartitioningEnsemble:
         )
 
         ensemble.run()
-        solution, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
         expected_solution = np.array([1, 1, 0, 0])
-        np.testing.assert_array_equal(solution, expected_solution)
+        np.testing.assert_array_equal(best.decoded, expected_solution)
 
-        assert isinstance(energy, float)
-        assert energy == pytest.approx(-1.5)
+        assert isinstance(best.energy, float)
+        assert best.energy == pytest.approx(-1.5)
 
     @pytest.mark.e2e
     def test_qubo_partitioning_multi_basis_pce_aggregates_sign_decoded_partitions(
@@ -1325,13 +1405,13 @@ class TestQUBOPartitioningEnsemble:
         )
 
         ensemble.run()
-        solution, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
         assert all(
             len(program.best_probs[0]) == 1 for program in ensemble.programs.values()
         )
-        np.testing.assert_array_equal(solution, np.array([1, 1, 0, 0]))
-        assert energy == pytest.approx(-1.5)
+        np.testing.assert_array_equal(best.decoded, np.array([1, 1, 0, 0]))
+        assert best.energy == pytest.approx(-1.5)
 
     @pytest.mark.e2e
     def test_qubo_partitioning_progressive_pce_e2e(
@@ -1351,14 +1431,14 @@ class TestQUBOPartitioningEnsemble:
         )
 
         ensemble.run()
-        solution, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
         assert all(
             isinstance(program, ProgressivePCE) and program.step_history
             for program in ensemble.programs.values()
         )
-        np.testing.assert_array_equal(solution, np.array([1, 1, 0, 0]))
-        assert energy == pytest.approx(-1.5)
+        np.testing.assert_array_equal(best.decoded, np.array([1, 1, 0, 0]))
+        assert best.energy == pytest.approx(-1.5)
 
 
 def _community_decomposer(**config):
@@ -1423,7 +1503,9 @@ class TestCommunityDecomposer:
         problem.decompose()
 
         raw = problem.evaluate_global_solution([1, 1, 1, 1])
-        ((bits, energy),) = problem.postprocess_candidates([(0.0, [1, 1, 1, 1])])
+        ((_, _, bits, energy),) = problem.postprocess_candidates(
+            [(0.0, [1, 1, 1, 1], 1.0)]
+        )
         assert energy < raw
         assert energy == pytest.approx(-1.5 * scale)
         np.testing.assert_array_equal(bits, [1, 1, 0, 0])
@@ -1437,7 +1519,9 @@ class TestCommunityDecomposer:
         candidate = [1, 0, 0, 0, 1]
 
         assert problem.evaluate_global_solution(candidate) == pytest.approx(-7.0)
-        ((bits, energy),) = problem.postprocess_candidates([(0.0, candidate)])
+        ((_, _, bits, energy),) = problem.postprocess_candidates(
+            [(0.0, candidate, 1.0)]
+        )
 
         assert bits[2] == 1
         assert energy == pytest.approx(-7.0)
@@ -1461,7 +1545,9 @@ class TestCommunityDecomposer:
         for _ in range(6):
             candidate = rng.integers(0, 2, 8).tolist()
 
-            ((bits, energy),) = problem.postprocess_candidates([(0.0, candidate)])
+            ((_, _, bits, energy),) = problem.postprocess_candidates(
+                [(0.0, candidate, 1.0)]
+            )
 
             assert energy <= problem.evaluate_global_solution(candidate)
             assert energy == pytest.approx(
@@ -1608,7 +1694,7 @@ class TestCommunityDecomposer:
             sub_problems = problem.decompose()
 
         assert sub_problems == {}
-        ((bits, energy),) = problem.postprocess_candidates([(0.0, [1])])
+        ((_, _, bits, energy),) = problem.postprocess_candidates([(0.0, [1], 1.0)])
         np.testing.assert_array_equal(bits, [1])
         assert energy == pytest.approx(-1.0)
 
@@ -1655,7 +1741,7 @@ class TestCommunityDecomposer:
         )
 
         ensemble.run()
-        solution, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
-        np.testing.assert_array_equal(solution, np.array([1, 1, 0, 0]))
-        assert energy == pytest.approx(-1.5)
+        np.testing.assert_array_equal(best.decoded, np.array([1, 1, 0, 0]))
+        assert best.energy == pytest.approx(-1.5)

@@ -46,12 +46,17 @@ Configure a graph problem for partitioning with
    ensemble.run()
 
    # Aggregate results from all partitions
-   quantum_solution, energy = ensemble.aggregate_results()
+   bitstring, prob, quantum_solution, energy = ensemble.aggregate_results()
 
    print(f"Cut weight: {-energy}")
+   print(f"Probability: {prob}")
    print(f"Total circuits executed: {ensemble.total_circuit_count}")
 
-``aggregate_results`` and ``get_top_solutions`` name nodes the same way a
+``aggregate_results`` returns the best :class:`~divi.qprog.mixins.SolutionEntry`,
+``get_top_solutions`` a ranked list. ``bitstring`` has one bit per node of the
+full graph; ``prob`` multiplies the chosen partition candidates' probabilities.
+
+``decoded`` names nodes the same way a
 problem built without ``config`` does: ``networkx`` node labels, or
 ``rustworkx`` node indices. A ``rustworkx`` graph and the ``networkx`` graph labelled by its node
 indices are partitioned identically by every algorithm, and both read edge
@@ -81,12 +86,14 @@ candidate solutions through a ``strategy``, for every partitioned problem:
   ``group_size`` partitions independently, then merges the groups pairwise. It
   suits problems where a single left-to-right beam commits too early.
 
+Raise ``beam_width`` or ``max_per_group`` for more solutions.
+
 .. code-block:: python
 
    from divi.qprog.ensembles import BeamSearchStrategy, HierarchicalStrategy
 
-   greedy, _ = ensemble.aggregate_results(strategy=BeamSearchStrategy(beam_width=1))
-   merged, _ = ensemble.aggregate_results(
+   greedy = ensemble.aggregate_results(strategy=BeamSearchStrategy(beam_width=1))
+   merged = ensemble.aggregate_results(
        strategy=HierarchicalStrategy(group_size=2, k_per_partition=5)
    )
 
@@ -156,7 +163,7 @@ ensemble arguments change:
        max_iterations=10,
        backend=backend,
    )
-   sol_qaoa, energy_qaoa = run_partitioned(ensemble)
+   best_qaoa = run_partitioned(ensemble)
 
    # --- PCE partitions ---
    problem = BinaryOptimizationProblem(large_bqm, decomposer=decomposer)
@@ -171,7 +178,7 @@ ensemble arguments change:
        max_iterations=10,
        backend=backend,
    )
-   sol_pce, energy_pce = run_partitioned(ensemble)
+   best_pce = run_partitioned(ensemble)
 
    # --- Iterative QAOA partitions ---
    problem = BinaryOptimizationProblem(large_bqm, decomposer=decomposer)
@@ -184,7 +191,7 @@ ensemble arguments change:
        optimizer=optimizer,
        backend=backend,
    )
-   sol_iter, energy_iter = run_partitioned(ensemble)
+   best_iter = run_partitioned(ensemble)
 
 The hybrid ``decomposer`` and optional ``composer`` are configured on
 :class:`~divi.qprog.problems.BinaryOptimizationProblem` (how the large BQM is split
@@ -278,4 +285,4 @@ solution.
        max_iterations=10,
        backend=backend,
    )
-   sol_community, energy_community = run_partitioned(ensemble)
+   best_community = run_partitioned(ensemble)

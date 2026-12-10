@@ -41,6 +41,7 @@ from divi.hamiltonians._polynomial import (
     _sum_poly_rows_jit,
 )
 from divi.hamiltonians._term_ops import _require_qiskit_num_qubits
+from divi.qprog.mixins import SolutionEntry
 
 from ._base import QAOAProblem, place_by_coupling
 from ._constraints import (
@@ -350,7 +351,11 @@ class BinaryOptimizationProblem(QAOAProblem):
             )
         self._decomposer = decomposer
         self._local_search = bool(local_search)
+        self._composes_rowwise = False
         if hybrid is not None:
+            self._composes_rowwise = composer is None or type(composer) is (
+                hybrid.SplatComposer
+            )
             # Built now so a problem that cannot be decomposed fails at construction.
             self._bqm
             self._partitioning = hybrid.Unwind(decomposer)
@@ -856,9 +861,12 @@ class BinaryOptimizationProblem(QAOAProblem):
             x[i] = float(h[i] + j.data[s:e] @ x[j.indices[s:e]] < 0)
 
     def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[np.ndarray, float]]:
-        """Compose global candidate solutions into ``(solution, energy)`` pairs.
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
+        """Compose global candidate solutions into ``SolutionEntry`` results.
 
         With ``local_search=True`` each candidate is refined to a local minimum by
         greedy single-bit-flip descent against the full QUBO; otherwise the
@@ -866,16 +874,53 @@ class BinaryOptimizationProblem(QAOAProblem):
         take their best value given the rest of the candidate.
 
         Returns:
-            Tuples ``(solution, energy)`` where ``solution`` is an ``int32`` ndarray
-            of bits, sorted ascending by ``energy``.
+            Entries with QUBO energies.
         """
+        solutions = [solution for _score, solution, _prob in candidates]
         if self._local_search:
-            results = [self._greedy_bit_flip(sol) for _score, sol in candidates]
+            refined = [self._greedy_bit_flip(solution) for solution in solutions]
         else:
-            results = [self._compose_solution(sol) for _score, sol in candidates]
+            refined = self._compose_solutions(solutions)
+        return self._merge_entries(
+            (
+                ("".join(map(str, bits)), prob, energy)
+                for (bits, energy), (*_, prob) in zip(refined, candidates, strict=True)
+            ),
+            self.decode_fn,
+        )
 
-        results.sort(key=lambda entry: entry[1])
-        return results
+    def _compose_solutions(
+        self, solutions: Sequence[Sequence[int]]
+    ) -> list[tuple[np.ndarray, float]]:
+        """:meth:`_compose_solution` of each solution, in one pipeline run when
+        the composer works row by row."""
+        if not self._composes_rowwise or not solutions:
+            return [self._compose_solution(solution) for solution in solutions]
+        rows = np.array(solutions)
+        for row in rows:
+            self._fill_free_variables(row)
+        states = []
+        for prog_id, state in self._bqm_subproblem_states.items():
+            partition = (
+                rows[:, self._variable_maps[prog_id]],
+                list(state.subproblem.variables),
+            )
+            subsamples = dimod.SampleSet.from_samples(partition, "BINARY", 0)
+            states.append(state.updated(subsamples=subsamples))
+        base = states[0].samples
+        tiled = (
+            np.repeat(base.record.sample, len(rows), axis=0),
+            list(base.variables),
+        )
+        states[0] = states[0].updated(
+            samples=dimod.SampleSet.from_samples(tiled, base.vartype, 0)
+        )
+        final = self._aggregating.run(_hybrid().States(*states)).result()
+        record = final.samples.record
+        return [
+            (np.array(sample, dtype=np.int32), float(energy))
+            for sample, energy in zip(record.sample, record.energy)
+        ]
 
     def _compose_solution(self, solution):
         """Run a single solution through the hybrid composer pipeline."""

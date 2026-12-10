@@ -54,13 +54,7 @@ def _fetch_candidates(
 
 
 class AggregationStrategy(ABC):
-    """Combines per-partition candidates into scored global solutions.
-
-    Subclasses implement the abstract aggregation step, which receives the
-    executed programs plus the problem-specific hooks needed to build and
-    score global solutions, and returns ``(score, solution)`` pairs best
-    first; ``top_n`` is validated before it is called.
-    """
+    """Combines per-partition candidates into scored global solutions."""
 
     def aggregate(
         self,
@@ -68,10 +62,9 @@ class AggregationStrategy(ABC):
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int | None = 1,
         **candidate_kwargs: Any,
-    ) -> list[tuple[float, list[int]]]:
-        """Aggregate per-partition candidates into the top-N global solutions.
+    ) -> list[tuple[float, list[int], float]]:
+        """Aggregate per-partition candidates into scored global solutions.
 
         Args:
             programs: Mapping of program IDs to executed solution-sampling
@@ -80,21 +73,14 @@ class AggregationStrategy(ABC):
             extend_fn: ``(current_solution, prog_id, candidate) -> extended_solution``;
                 splices a partition's candidate into the global vector.
             evaluate_fn: ``(solution) -> float``. Lower is better.
-            top_n: Maximum number of solutions to return. ``None`` returns every
-                solution the strategy retains; ``0`` returns an empty list.
             **candidate_kwargs: Passed to every program's ``get_top_solutions``.
 
         Returns:
-            List of ``(score, solution)`` tuples sorted ascending by score
-            (best first), with at most ``top_n`` entries.
-
-        Raises:
-            ValueError: If ``top_n`` is negative.
+            Retained ``(score, solution, prob)`` triples, best first; ``prob``
+            multiplies the chosen candidates' probabilities.
         """
-        if top_n is not None and top_n < 0:
-            raise ValueError(f"top_n must be non-negative, got {top_n}")
         return self._aggregate(
-            programs, initial_solution, extend_fn, evaluate_fn, top_n, candidate_kwargs
+            programs, initial_solution, extend_fn, evaluate_fn, candidate_kwargs
         )
 
     @abstractmethod
@@ -104,10 +90,9 @@ class AggregationStrategy(ABC):
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int | None,
         candidate_kwargs: Mapping[str, Any],
-    ) -> list[tuple[float, list[int]]]:
-        """Aggregate as :meth:`aggregate` describes, for a validated ``top_n``."""
+    ) -> list[tuple[float, list[int], float]]:
+        """Aggregate as :meth:`aggregate` describes."""
 
 
 @dataclass(frozen=True)
@@ -121,12 +106,10 @@ class BeamSearchStrategy(AggregationStrategy):
     :math:`2^{20}` candidates from each partition.
 
     Args:
-        beam_width: Maximum candidates to retain per partition step. ``None`` keeps
-            all extensions formed from the fetched partition candidates. Defaults to
-            256 and is internally bumped to at least ``top_n`` so the beam can return
-            enough solutions.
-        n_partition_candidates: Candidates to fetch from each partition. Defaults to
-            6 and is internally bumped to at least ``top_n``. ``None`` fetches
+        beam_width: Partial solutions kept per step, which bounds the solutions
+            returned. ``None`` keeps all. Defaults to 256.
+        n_partition_candidates: Candidates to fetch from each partition. Defaults
+            to 6. ``None`` fetches
             ``beam_width`` candidates when the beam is bounded; when both settings
             are ``None``, it requests up to :math:`2^{20}` measured candidates.
             When set explicitly, this value is independent of ``beam_width``: the
@@ -154,26 +137,14 @@ class BeamSearchStrategy(AggregationStrategy):
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int | None,
         candidate_kwargs: Mapping[str, Any],
-    ) -> list[tuple[float, list[int]]]:
-        # Ensure the beam retains enough candidates for top_n.
-        wanted = top_n or 0
+    ) -> list[tuple[float, list[int], float]]:
         beam_width = self.beam_width
-        if beam_width is not None:
-            beam_width = max(beam_width, wanted)
-
-        n_partition_candidates = self.n_partition_candidates
-        if n_partition_candidates is not None:
-            n_fetch = max(n_partition_candidates, wanted)
-        elif beam_width is not None:
-            n_fetch = beam_width
-        else:
-            n_fetch = 2**20  # exhaustive
+        n_fetch = self.n_partition_candidates or beam_width or 2**20
 
         initial_list = list(initial_solution)
-        beam: list[tuple[float, list[int]]] = [
-            (evaluate_fn(initial_list), initial_list)
+        beam: list[tuple[float, list[int], float]] = [
+            (evaluate_fn(initial_list), initial_list, 1.0)
         ]
 
         for prog_id, program in programs.items():
@@ -182,23 +153,27 @@ class BeamSearchStrategy(AggregationStrategy):
                 continue
 
             def extensions():
-                for _, partial_solution in beam:
+                for _, partial_solution, partial_prob in beam:
                     for candidate in candidates:
                         extended = extend_fn(partial_solution, prog_id, candidate)
-                        yield evaluate_fn(extended), extended
+                        yield (
+                            evaluate_fn(extended),
+                            extended,
+                            partial_prob * candidate.prob,
+                        )
 
             if beam_width is None:
                 beam = sorted(extensions(), key=_score)
             else:
                 beam = nsmallest(beam_width, extensions(), key=_score)
 
-        return beam[:top_n]
+        return beam
 
 
-# (score, solution, selections) — selections records the (prog_id, candidate)
+# (score, solution, prob, selections) — selections records the (prog_id, candidate)
 # choices that built the solution, so a merge can rebuild it through extend_fn
 # rather than assuming anything about how candidates map onto the solution vector.
-_PoolEntry = tuple[float, list[int], list[tuple[Any, SolutionEntry]]]
+_PoolEntry = tuple[float, list[int], float, list[tuple[Any, SolutionEntry]]]
 
 
 @dataclass(frozen=True)
@@ -218,10 +193,8 @@ class HierarchicalStrategy(AggregationStrategy):
     each group retain prefixes that a global beam would prune early.
 
     Cost: a merge scores every pair of participating pool entries, so its work
-    grows with the *square* of the per-merge fan-in. ``max_per_group`` is held
-    fixed across all stages and is **not** inflated by ``top_n`` — ``top_n`` only
-    widens the final slice, which adds no extra scoring. Use ``merge_width`` to cap
-    the per-merge fan-in below ``max_per_group``.
+    grows with the *square* of the per-merge fan-in. Use ``merge_width`` to cap
+    it below ``max_per_group``.
 
     Limitations:
 
@@ -233,19 +206,18 @@ class HierarchicalStrategy(AggregationStrategy):
       partitions in different groups) are invisible during per-group pruning and
       only surface at merge time.
 
-    The output format matches :class:`BeamSearchStrategy`: ``(score, solution)``
-    pairs sorted ascending (lower is better).
+    The output format matches :class:`BeamSearchStrategy`:
+    ``(score, solution, prob)`` triples sorted ascending by score (lower is
+    better).
 
     Args:
         group_size: Maximum partitions per group.
         k_per_partition: Candidates to fetch from each partition.
-        max_per_group: Maximum solutions retained per group and per merge level;
-            the main quality/cost dial. Drives the per-merge cost; not inflated by
-            ``top_n``.
+        max_per_group: Solutions kept per group and merge level, which bounds
+            the solutions returned; the main quality/cost dial.
         merge_width: Maximum entries from each pool that participate in a merge's
             Cartesian product, bounding per-merge cost to ``merge_width`` squared.
-            ``None`` (default) uses all ``max_per_group`` entries. Setting it below
-            ``top_n`` can limit how many distinct solutions are returnable.
+            ``None`` (default) uses all ``max_per_group`` entries.
     """
 
     group_size: int = 4
@@ -273,19 +245,15 @@ class HierarchicalStrategy(AggregationStrategy):
         initial_solution: Sequence[int],
         extend_fn: ExtendFn,
         evaluate_fn: EvaluateFn,
-        top_n: int | None,
         candidate_kwargs: Mapping[str, Any],
-    ) -> list[tuple[float, list[int]]]:
-        # Search width is fixed; top_n only widens the *final* pool (a sort+slice
-        # that adds no scoring), so it never inflates the per-stage cost.
-        search_cap = self.max_per_group
-        result_cap = max(self.max_per_group, top_n or 0)
+    ) -> list[tuple[float, list[int], float]]:
+        cap = self.max_per_group
         merge_width = self.merge_width
         initial_list = list(initial_solution)
 
         prog_ids = list(programs.keys())
         if not prog_ids:
-            return [(evaluate_fn(initial_list), initial_list)][:top_n]
+            return [(evaluate_fn(initial_list), initial_list, 1.0)]
 
         candidates_by_prog: dict[Any, list[SolutionEntry]] = {
             pid: _fetch_candidates(
@@ -308,27 +276,25 @@ class HierarchicalStrategy(AggregationStrategy):
                 return base_pool
 
             def extensions():
-                for _, solution, selections in base_pool:
+                for _, solution, prob, selections in base_pool:
                     for candidate in cands:
                         new_sol = extend_fn(solution, pid, candidate)
                         yield (
                             evaluate_fn(new_sol),
                             new_sol,
+                            prob * candidate.prob,
                             selections + [(pid, candidate)],
                         )
 
             return nsmallest(cap, extensions(), key=_score)
 
-        # Solve each group independently with a beam of width `search_cap`. When a
-        # single group produces the final result (no merges), its last step keeps
-        # `result_cap` so the call can still serve `top_n`.
-        single_group = len(groups) == 1
         group_pools: list[list[_PoolEntry]] = []
         for group in groups:
-            pool: list[_PoolEntry] = [(evaluate_fn(initial_list), initial_list, [])]
-            for step, pid in enumerate(group):
-                last_step = single_group and step == len(group) - 1
-                pool = _extend_pool(pool, pid, result_cap if last_step else search_cap)
+            pool: list[_PoolEntry] = [
+                (evaluate_fn(initial_list), initial_list, 1.0, [])
+            ]
+            for pid in group:
+                pool = _extend_pool(pool, pid, cap)
             group_pools.append(pool)
 
         # Pairwise merge tree. A merge rebuilds each combined solution by replaying
@@ -336,11 +302,8 @@ class HierarchicalStrategy(AggregationStrategy):
         # so the combination obeys whatever encoding `extend_fn` uses rather than a
         # hardcoded bit overlay. (Overlapping indices, if a problem ever produces
         # them, resolve to last-writer-wins in merge order.) Only the top
-        # `merge_width` entries from each pool enter the Cartesian product; the
-        # final level retains `result_cap` so the call can serve `top_n`.
+        # `merge_width` entries from each pool enter the Cartesian product.
         while len(group_pools) > 1:
-            final_level = len(group_pools) <= 2
-            out_cap = result_cap if final_level else search_cap
             next_level: list[list[_PoolEntry]] = []
             for i in range(0, len(group_pools), 2):
                 if i + 1 >= len(group_pools):
@@ -350,15 +313,20 @@ class HierarchicalStrategy(AggregationStrategy):
                 pool_a, pool_b = group_pools[i], group_pools[i + 1]
 
                 def merged_entries():
-                    for _, sol_a, sel_a in pool_a[:merge_width]:
-                        for _, _, sel_b in pool_b[:merge_width]:
+                    for _, sol_a, prob_a, sel_a in pool_a[:merge_width]:
+                        for _, _, prob_b, sel_b in pool_b[:merge_width]:
                             combined = list(sol_a)
                             for pid, candidate in sel_b:
                                 combined = extend_fn(combined, pid, candidate)
-                            yield evaluate_fn(combined), combined, sel_a + sel_b
+                            yield (
+                                evaluate_fn(combined),
+                                combined,
+                                prob_a * prob_b,
+                                sel_a + sel_b,
+                            )
 
-                next_level.append(nsmallest(out_cap, merged_entries(), key=_score))
+                next_level.append(nsmallest(cap, merged_entries(), key=_score))
 
             group_pools = next_level
 
-        return [(score, solution) for score, solution, _ in group_pools[0][:top_n]]
+        return [(score, solution, prob) for score, solution, prob, _ in group_pools[0]]

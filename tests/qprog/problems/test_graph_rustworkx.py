@@ -408,7 +408,7 @@ def test_partitioned_rx_problem_extends_and_scores_like_nx_twin(
     assert problem.evaluate_global_solution(solution) == pytest.approx(
         nx_problem.evaluate_global_solution(candidate)
     )
-    selected, _ = problem.postprocess_candidates([(0.0, solution)])[0]
+    selected = problem.postprocess_candidates([(0.0, solution, 1.0)])[0].decoded
     chosen = [node for node, bit in zip(graph.node_indexes(), candidate) if bit]
     if problem_cls is MaxCutProblem:
         assert selected == chosen
@@ -435,10 +435,10 @@ def test_partitioned_rx_ensemble_returns_node_indices(
     )
 
     ensemble.run()
-    solution, energy = ensemble.aggregate_results()
+    best = ensemble.aggregate_results()
 
-    assert set(solution) <= set(graph.node_indexes())
-    assert 3 not in solution
-    cut_vector = [int(node in solution) for node in graph.node_indexes()]
-    assert energy == pytest.approx(problem.evaluate_global_solution(cut_vector))
-    assert energy < 0
+    assert set(best.decoded) <= set(graph.node_indexes())
+    assert 3 not in best.decoded
+    cut_vector = [int(node in best.decoded) for node in graph.node_indexes()]
+    assert best.energy == pytest.approx(problem.evaluate_global_solution(cut_vector))
+    assert best.energy < 0

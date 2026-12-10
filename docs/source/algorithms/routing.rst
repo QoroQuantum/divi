@@ -111,7 +111,8 @@ groups of at most that many (at least 3). Each group of three or more becomes
 its own :class:`~divi.qprog.problems.TSPProblem`; smaller groups need no
 qubits. A :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble` runs the
 groups and patches their closed tours into one tour, repeatedly merging the
-pair whose edge exchange adds the least cost.
+pair whose edge exchange adds the least cost. A tour and its reverse count as
+one solution.
 
 - One-hot: a sampled sub-solution that is not a valid tour is repaired
   (Hungarian), for QAOA and PCE alike.
@@ -140,7 +141,8 @@ pair whose edge exchange adds the least cost.
        backend=backend,
    )
    ensemble.run()
-   tour, tour_cost = ensemble.aggregate_results()
+   bitstring, prob, tour, tour_cost = ensemble.aggregate_results()
+   print(f"Tour: {tour}, cost: {tour_cost}, probability: {prob}")
 
 Capacitated Vehicle Routing (CVRP)
 ----------------------------------

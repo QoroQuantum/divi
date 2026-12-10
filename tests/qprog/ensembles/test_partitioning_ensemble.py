@@ -22,10 +22,11 @@ from divi.qprog.problems import (
     BinaryOptimizationProblem,
     MaxWeightMatchingProblem,
     QUBOPartitioningConfig,
-    is_valid_matching,
 )
+from tests._helpers import exact_match
 from tests.qprog._program_contracts import verify_basic_program_ensemble_behaviour
 from tests.qprog.algorithms._helpers import TWO_LAYER_REPORT, make_characterization
+from tests.qprog.problems._helpers import matchings_and_weights
 
 _DEFAULT_OPTIMIZER = ScipyOptimizer(method=ScipyMethod.NELDER_MEAD)
 
@@ -42,7 +43,8 @@ def _make_stub_problem(mocker, solution_size=4):
     ]
     problem.evaluate_global_solution.side_effect = lambda sol: -sum(sol)
     problem.postprocess_candidates.side_effect = lambda candidates, *, strict=False: [
-        (list(sol), strict if strict else score) for score, sol in candidates
+        SolutionEntry("".join(map(str, sol)), prob, list(sol), score)
+        for score, sol, prob in candidates
     ]
     return problem
 
@@ -172,7 +174,7 @@ def test_aggregation_extends_from_an_all_zero_global_solution(mocker, dummy_simu
     ensemble.create_programs()
     _attach_program_with_candidates(ensemble, mocker, [[1, 1]])
 
-    assert ensemble.aggregate_results() == ([1, 1, 0], -2)
+    assert ensemble.aggregate_results() == SolutionEntry("110", 1.0, [1, 1, 0], -2)
 
 
 def test_get_top_solutions_defaults_to_ten(mocker, dummy_simulator):
@@ -324,7 +326,7 @@ class TestPartitioningProgramEnsemble:
         )
         ensemble.create_programs()
 
-        assert ensemble.aggregate_results() == ([1, 1], -2)
+        assert ensemble.aggregate_results() == SolutionEntry("11", 1.0, [1, 1], -2)
         for program in ensemble.programs.values():
             program.get_top_solutions.assert_called_once_with(n=6, include_decoded=True)
 
@@ -370,9 +372,7 @@ class TestPartitioningProgramEnsemble:
 
         results = ensemble.get_top_solutions(n=1)
 
-        assert len(results) == 1
-        assert results[0][0] == [1, 1]
-        assert results[0][1] == -2.0
+        assert results == [SolutionEntry("11", 1.0, [1, 1], -2.0)]
 
     def test_aggregate_raises_if_no_best_probs(self, mocker, dummy_simulator):
         problem = _make_stub_problem(mocker)
@@ -401,6 +401,14 @@ class TestPartitioningProgramEnsemble:
 
         with pytest.raises(RuntimeError, match="Some/All programs have no results"):
             ensemble.get_top_solutions(n=1)
+
+    def test_get_top_solutions_rejects_a_negative_n(self, mocker, dummy_simulator):
+        ensemble = _make_ensemble(_make_stub_problem(mocker), dummy_simulator)
+
+        with pytest.raises(
+            ValueError, match=exact_match("n must be non-negative, got -1")
+        ):
+            ensemble.get_top_solutions(n=-1)
 
     def test_characterize_characterises_every_partition(self, mocker, dummy_simulator):
         characterize = mocker.patch.object(
@@ -461,10 +469,10 @@ class TestStrictAggregation:
             strategy=BeamSearchStrategy(beam_width=None, n_partition_candidates=None)
         )
 
-        assert result == ([1, 1], -2)
+        assert result == SolutionEntry("11", 1.0, [1, 1], -2)
         problem.evaluate_global_solution.assert_called()
         problem.postprocess_candidates.assert_called_once_with(
-            [(-2, [1, 1])], strict=False
+            [(-2, [1, 1], 1.0), (-1, [1, 0], 0.5)], strict=False
         )
 
     def test_aggregate_results_warns_when_postprocessing_rejects_everything(
@@ -508,7 +516,7 @@ class TestStrictAggregation:
         problem.postprocess_candidates.assert_called_once()
         assert problem.postprocess_candidates.call_args.kwargs == {"strict": True}
 
-    def test_get_top_solutions_requests_exact_top_n_without_overfetch(
+    def test_get_top_solutions_postprocesses_every_retained_solution(
         self, mocker, dummy_simulator
     ):
         problem = _make_stub_problem(mocker, solution_size=3)
@@ -516,7 +524,7 @@ class TestStrictAggregation:
         ensemble.create_programs()
         prog = _attach_program_with_candidates(ensemble, mocker, [[1, 1, 1], [1, 1, 0]])
 
-        ensemble.get_top_solutions(
+        results = ensemble.get_top_solutions(
             n=1,
             strategy=BeamSearchStrategy(beam_width=None, n_partition_candidates=None),
             strict=True,
@@ -524,8 +532,8 @@ class TestStrictAggregation:
 
         prog.get_top_solutions.assert_called_once_with(n=2**20, include_decoded=True)
         candidates = problem.postprocess_candidates.call_args.args[0]
-        assert len(candidates) == 1
-        assert candidates[0][1] == [1, 1, 1]
+        assert [solution for _, solution, _ in candidates] == [[1, 1, 1], [1, 1, 0]]
+        assert [entry.decoded for entry in results] == [[1, 1, 1]]
 
     def test_problem_feasibility_is_passed_to_every_program(
         self, mocker, dummy_simulator
@@ -579,34 +587,67 @@ class TestStrictAggregation:
             strategy=BeamSearchStrategy(beam_width=None, n_partition_candidates=None),
             strict=True,
         )
-        assert best == [([(0, 1)], 10.0)]
+        assert matchings_and_weights(best) == [([(1, 2)], 10.0)]
 
         results = ensemble.get_top_solutions(
             n=3,
             strategy=BeamSearchStrategy(beam_width=None, n_partition_candidates=None),
             strict=True,
         )
-        assert results == [([(0, 1)], 10.0), ([(1, 2)], 10.0)]
+        assert matchings_and_weights(results) == [
+            ([(1, 2)], 10.0),
+            ([(0, 1)], 10.0),
+            ([], 0.0),
+        ]
+        assert [entry.bitstring for entry in results] == ["01", "10", "00"]
+        assert [entry.prob for entry in results] == [
+            pytest.approx(0.09),
+            pytest.approx(0.09),
+            pytest.approx(0.01),
+        ]
 
-    def test_matching_aggregate_warns_when_raw_candidate_is_repaired(
+    @pytest.mark.parametrize(
+        "strategy",
+        [BeamSearchStrategy(), HierarchicalStrategy(max_per_group=6)],
+        ids=["beam", "hierarchical"],
+    )
+    def test_results_do_not_depend_on_n(self, mocker, dummy_simulator, strategy):
+        """Ten candidates exist; the strategy retains six whatever ``n`` is."""
+        problem = _make_stub_problem(mocker, solution_size=4)
+        ensemble = _make_ensemble(problem, dummy_simulator)
+        ensemble.create_programs()
+        prog = _attach_program_with_candidates(
+            ensemble,
+            mocker,
+            [[(index >> bit) & 1 for bit in range(4)] for index in range(10)],
+        )
+        candidates = prog.get_top_solutions.return_value
+        prog.get_top_solutions.side_effect = lambda n, **_: candidates[:n]
+
+        every = ensemble.get_top_solutions(n=None, strategy=strategy)
+
+        assert len(every) == 6
+        for n in (1, 6, 7, 10):
+            assert ensemble.get_top_solutions(n=n, strategy=strategy) == every[:n]
+
+    def test_combinations_repaired_to_one_solution_sum_their_probabilities(
         self, mocker, dummy_simulator
     ):
         ensemble = _make_matching_conflict_ensemble(
             mocker,
             dummy_simulator,
-            best_probs={"1": 1.0},
-            top_solutions=[SolutionEntry(bitstring="1", prob=1.0, decoded=[1])],
+            best_probs={"1": 0.9, "0": 0.1},
+            top_solutions=_CONFLICT_CANDIDATES,
         )
 
-        with pytest.warns(UserWarning, match="was not a valid matching"):
-            matching, weight = ensemble.aggregate_results(
-                strategy=BeamSearchStrategy(
-                    beam_width=None, n_partition_candidates=None
-                )
-            )
+        results = ensemble.get_top_solutions(
+            n=None,
+            strategy=BeamSearchStrategy(beam_width=None, n_partition_candidates=None),
+        )
 
-        assert is_valid_matching(matching)
-        assert weight == pytest.approx(10.0)
+        assert sorted(entry.bitstring for entry in results) == ["01", "10"]
+        assert sum(entry.prob for entry in results) == pytest.approx(1.0)
+        assert all(entry.prob > 0.09 for entry in results)
 
 
 class TestHierarchicalStrategy:
@@ -621,7 +662,7 @@ class TestHierarchicalStrategy:
 
         result = ensemble.aggregate_results(strategy=HierarchicalStrategy())
 
-        assert result == ([1, 1], -2)
+        assert result == SolutionEntry("11", 1.0, [1, 1], -2)
         problem.evaluate_global_solution.assert_called()
         problem.postprocess_candidates.assert_called_once()
 
@@ -634,9 +675,7 @@ class TestHierarchicalStrategy:
 
         results = ensemble.get_top_solutions(n=1, strategy=HierarchicalStrategy())
 
-        assert len(results) == 1
-        assert results[0][0] == [1, 1]
-        assert results[0][1] == -2.0
+        assert results == [SolutionEntry("11", 1.0, [1, 1], -2.0)]
 
     def test_get_top_solutions_hierarchical_passes_strict(
         self, mocker, dummy_simulator
@@ -687,4 +726,8 @@ class TestHierarchicalStrategy:
         results = ensemble.get_top_solutions(
             n=3, strategy=HierarchicalStrategy(), strict=True
         )
-        assert results == [([(0, 1)], 10.0), ([(1, 2)], 10.0)]
+        assert matchings_and_weights(results) == [
+            ([(1, 2)], 10.0),
+            ([(0, 1)], 10.0),
+            ([], 0.0),
+        ]

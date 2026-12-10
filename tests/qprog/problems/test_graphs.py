@@ -4,6 +4,7 @@
 
 import itertools
 import warnings
+from collections import Counter
 
 import networkx as nx
 import numpy as np
@@ -22,6 +23,7 @@ from divi.qprog.ensembles import (
     PartitioningProgramEnsemble,
 )
 from divi.qprog.initial_states import SuperpositionState, ZerosState
+from divi.qprog.mixins import SolutionEntry
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import (
     GraphPartitioningConfig,
@@ -734,33 +736,110 @@ def test_returns_number_of_nodes():
     assert problem.initial_solution_size() == graph.number_of_nodes()
 
 
+def _clique_conflict_qubits(edges, selected):
+    adjacent = {(min(u, v), max(u, v)) for u, v in edges}
+    return (
+        qubit
+        for pair in itertools.combinations(sorted(selected), 2)
+        if pair not in adjacent
+        for qubit in pair
+    )
+
+
+def _independent_set_conflict_qubits(edges, selected):
+    return (
+        qubit
+        for edge in edges
+        if all(end in selected for end in edge)
+        for qubit in edge
+    )
+
+
+def _vertex_cover_conflict_qubits(edges, selected):
+    return (
+        qubit
+        for edge in edges
+        if not any(end in selected for end in edge)
+        for qubit in set(edge)
+    )
+
+
+def _repair_by_recounting(conflict_qubits, adds_qubits, graph, selected):
+    """Reference greedy repair: recount every conflict each round, pick the
+    qubit with the largest count (lowest position on ties)."""
+    edges = list(graph.edges())
+    selected = set(selected)
+    while True:
+        counts = Counter(conflict_qubits(edges, selected))
+        if not counts:
+            return selected
+        pick = max(counts, key=lambda qubit: (counts[qubit], -qubit))
+        if adds_qubits:
+            selected.add(pick)
+        else:
+            selected.discard(pick)
+
+
 class TestPostprocessCandidatesGraph:
+    @pytest.mark.parametrize(
+        "problem_cls, conflict_qubits, adds_qubits",
+        [
+            (MaxIndependentSetProblem, _independent_set_conflict_qubits, False),
+            (MinVertexCoverProblem, _vertex_cover_conflict_qubits, True),
+            (MaxCliqueProblem, _clique_conflict_qubits, False),
+        ],
+        ids=["mis", "mvc", "clique"],
+    )
+    def test_repair_matches_recounting_every_round(
+        self, problem_cls, conflict_qubits, adds_qubits
+    ):
+        graph = nx.gnp_random_graph(16, 0.3, seed=3)
+        graph.add_edge(5, 5)
+        problem = problem_cls(graph)
+        rng = np.random.default_rng(0)
+
+        for _ in range(25):
+            selected = set(np.flatnonzero(rng.random(16) < 0.6).tolist())
+            assert problem._repair_selection(selected) == _repair_by_recounting(
+                conflict_qubits, adds_qubits, graph, selected
+            )
+
     def test_returns_node_indices_and_energy(self):
         graph = nx.path_graph(4)
         problem = MaxCutProblem(graph)
 
-        nodes, energy = problem.postprocess_candidates([(-5.0, [1, 0, 1, 0])])[0]
+        entry = problem.postprocess_candidates([(-5.0, [1, 0, 1, 0], 0.5)])[0]
 
-        assert nodes == [0, 2]
-        assert energy == -5.0
+        assert entry == SolutionEntry("1010", 0.5, [0, 2], -5.0)
 
     def test_all_zeros_returns_empty(self):
         graph = nx.path_graph(3)
         problem = MaxCutProblem(graph)
 
-        nodes, energy = problem.postprocess_candidates([(0.0, [0, 0, 0])])[0]
+        entry = problem.postprocess_candidates([(0.0, [0, 0, 0], 1.0)])[0]
 
-        assert nodes == []
-        assert energy == 0.0
+        assert entry == SolutionEntry("000", 1.0, [], 0.0)
 
     def test_formats_multiple_results(self):
         graph = nx.path_graph(4)
         problem = MaxCutProblem(graph)
 
-        results = [(-5.0, [1, 0, 1, 0]), (-3.0, [0, 1, 0, 1])]
+        results = [(-5.0, [1, 0, 1, 0], 0.25), (-3.0, [0, 1, 0, 1], 0.75)]
         formatted = problem.postprocess_candidates(results)
 
-        assert formatted == [([0, 2], -5.0), ([1, 3], -3.0)]
+        assert formatted == [
+            SolutionEntry("1010", 0.25, [0, 2], -5.0),
+            SolutionEntry("0101", 0.75, [1, 3], -3.0),
+        ]
+
+    def test_candidates_of_one_solution_sum_their_probabilities(self):
+        problem = MaxCutProblem(nx.path_graph(4))
+
+        formatted = problem.postprocess_candidates(
+            [(-5.0, [1, 0, 1, 0], 0.25), (-5.0, [1, 0, 1, 0], 0.5)]
+        )
+
+        assert formatted == [SolutionEntry("1010", 0.75, [0, 2], -5.0)]
 
     @pytest.mark.parametrize(
         "problem_cls, candidate, objective",
@@ -775,13 +854,12 @@ class TestPostprocessCandidatesGraph:
     ):
         problem = problem_cls(nx.path_graph(4))
 
-        (nodes, score), *rest = problem.postprocess_candidates([(0.0, candidate)])
+        (entry, *rest) = problem.postprocess_candidates([(0.0, candidate, 1.0)])
 
         assert not rest
-        assert problem.is_feasible(
-            "".join("1" if i in nodes else "0" for i in range(4))
-        )
-        assert score == objective
+        assert problem.is_feasible(entry.bitstring)
+        assert problem.decode_fn(entry.bitstring) == entry.decoded
+        assert entry.energy == objective
 
     @pytest.mark.parametrize(
         "problem_cls, candidate",
@@ -794,17 +872,40 @@ class TestPostprocessCandidatesGraph:
     def test_strict_drops_infeasible_candidates(self, problem_cls, candidate):
         problem = problem_cls(nx.path_graph(4))
 
-        assert problem.postprocess_candidates([(0.0, candidate)], strict=True) == []
+        assert (
+            problem.postprocess_candidates([(0.0, candidate, 1.0)], strict=True) == []
+        )
 
-    def test_feasible_candidates_are_ranked_by_objective_without_duplicates(self):
+    def test_feasible_candidates_are_ranked_by_objective_and_merged(self):
         problem = MaxIndependentSetProblem(nx.path_graph(4))
 
         results = problem.postprocess_candidates(
-            [(0.0, [1, 0, 0, 0]), (0.0, [1, 0, 1, 0]), (0.0, [1, 0, 1, 0])],
+            [
+                (0.0, [1, 0, 0, 0], 0.5),
+                (0.0, [1, 0, 1, 0], 0.125),
+                (0.0, [1, 0, 1, 0], 0.25),
+            ],
             strict=True,
         )
 
-        assert results == [([0, 2], -2.0), ([0], -1.0)]
+        assert results == [
+            SolutionEntry("1010", 0.375, [0, 2], -2.0),
+            SolutionEntry("1000", 0.5, [0], -1.0),
+        ]
+
+    def test_repaired_candidates_merge_with_the_feasible_solution_they_become(self):
+        problem = MaxIndependentSetProblem(nx.path_graph(4))
+        repaired = problem.postprocess_candidates([(0.0, [1, 1, 1, 0], 1.0)])[0]
+
+        results = problem.postprocess_candidates(
+            [
+                (0.0, [1, 1, 1, 0], 0.25),
+                (0.0, [int(bit) for bit in repaired.bitstring], 0.5),
+            ]
+        )
+
+        assert [entry.bitstring for entry in results] == [repaired.bitstring]
+        assert results[0].prob == 0.75
 
 
 class TestGraphInput:
@@ -1219,14 +1320,15 @@ def test_partitioned_solution_names_nodes_like_unpartitioned(
     ensemble.create_programs()
     expected_nodes = _seed_second_partition_all_ones(ensemble)
 
-    solution, _energy = ensemble.aggregate_results()
+    best = ensemble.aggregate_results()
 
     unpartitioned = MaxCutProblem(graph)
     bitstring = "".join(
         "1" if node in expected_nodes else "0" for node in unpartitioned.wire_labels
     )
-    assert solution == unpartitioned.decode_fn(bitstring)
-    assert set(solution) == expected_nodes
+    assert best.bitstring == bitstring
+    assert best.decoded == unpartitioned.decode_fn(bitstring)
+    assert set(best.decoded) == expected_nodes
 
 
 class TestGraphPartitioningEnsemble:
@@ -1239,10 +1341,12 @@ class TestGraphPartitioningEnsemble:
         graph_ensemble.create_programs()
         expected_nodes = _seed_second_partition_all_ones(graph_ensemble)
 
-        solution, energy = graph_ensemble.aggregate_results()
+        best = graph_ensemble.aggregate_results()
 
-        assert set(solution) == expected_nodes
-        assert isinstance(energy, float)
+        assert set(best.decoded) == expected_nodes
+        assert isinstance(best.energy, float)
+        assert best.prob == pytest.approx(1.0)
+        assert len(best.bitstring) == _GRAPH.number_of_nodes()
 
     def test_get_top_solutions_numerical_correctness(self, graph_ensemble):
         """Verify that get_top_solutions returns correctly ranked, distinct solutions."""
@@ -1259,19 +1363,23 @@ class TestGraphPartitioningEnsemble:
         )
 
         assert len(results) == n_expected
-        assert all(isinstance(r, tuple) and len(r) == 2 for r in results)
+        assert all(isinstance(r, SolutionEntry) for r in results)
 
+        problem = graph_ensemble._problem
         graph_nodes = set(_GRAPH.nodes())
-        for nodes, energy in results:
-            assert isinstance(nodes, list)
-            assert isinstance(energy, float)
-            assert set(nodes).issubset(graph_nodes)
+        for entry in results:
+            assert isinstance(entry.decoded, list)
+            assert isinstance(entry.energy, float)
+            assert set(entry.decoded).issubset(graph_nodes)
+            assert len(entry.bitstring) == _GRAPH.number_of_nodes()
+            assert problem.decode_fn(entry.bitstring) == entry.decoded
 
-        energies = [energy for _nodes, energy in results]
+        energies = [entry.energy for entry in results]
         assert energies == sorted(energies)
 
-        solution_tuples = [tuple(sorted(nodes)) for nodes, _energy in results]
+        solution_tuples = [tuple(sorted(entry.decoded)) for entry in results]
         assert len(set(solution_tuples)) == len(results)
+        assert sum(entry.prob for entry in results) == pytest.approx(1.0)
 
     def test_get_top_solutions_matches_aggregate_results(self, graph_ensemble):
         """The best solution from get_top_solutions matches aggregate_results."""
@@ -1282,9 +1390,8 @@ class TestGraphPartitioningEnsemble:
             n=1, strategy=BeamSearchStrategy(beam_width=1)
         )
         assert len(results) == 1
-        solution, energy = results[0]
-        assert set(solution) == expected_nodes
-        assert isinstance(energy, float)
+        assert set(results[0].decoded) == expected_nodes
+        assert isinstance(results[0].energy, float)
 
     def test_get_top_solutions_hierarchical_matches_beam(self, graph_ensemble):
         """HierarchicalStrategy runs through the graph post-processing path and, on
@@ -1308,10 +1415,15 @@ class TestGraphPartitioningEnsemble:
             ),
         )
 
-        assert [sorted(nodes) for nodes, _ in hier] == [
-            sorted(nodes) for nodes, _ in beam
+        assert [entry.bitstring for entry in hier] == [
+            entry.bitstring for entry in beam
         ]
-        assert [e for _, e in hier] == pytest.approx([e for _, e in beam])
+        assert [entry.energy for entry in hier] == pytest.approx(
+            [entry.energy for entry in beam]
+        )
+        assert [entry.prob for entry in hier] == pytest.approx(
+            [entry.prob for entry in beam]
+        )
 
 
 def _seed_partitions_selecting(ensemble, selected_nodes):
@@ -1357,12 +1469,11 @@ class TestPartitionedFeasibility:
         ensemble.create_programs()
         _seed_partitions_selecting(ensemble, selected)
 
-        nodes, score = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
-        assert is_valid(graph, nodes)
-        assert score == ensemble._problem.compute_energy(
-            "".join("1" if node in nodes else "0" for node in graph)
-        )
+        assert is_valid(graph, best.decoded)
+        assert best.energy == ensemble._problem.compute_energy(best.bitstring)
+        assert ensemble._problem.decode_fn(best.bitstring) == best.decoded
         assert ensemble.get_top_solutions(n=1, strict=True) == []
 
     @skip_without_pymetis
@@ -1380,9 +1491,9 @@ class TestPartitionedFeasibility:
         ensemble.create_programs()
         _seed_partitions_selecting(ensemble, set(graph.nodes))
 
-        nodes, _score = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
-        assert _is_independent(graph, nodes)
+        assert _is_independent(graph, best.decoded)
 
 
 @pytest.mark.filterwarnings("ignore:Heuristic-risk graph partitioning objective")
@@ -1411,8 +1522,8 @@ class TestIsolatedNodes:
     ):
         problem, _ = self._decompose_path_and_lone_node(problem_cls, self_loop=True)
 
-        ((nodes, _score),) = problem.postprocess_candidates(
-            [(0.0, candidate)], strict=True
+        ((_, _, nodes, _),) = problem.postprocess_candidates(
+            [(0.0, candidate, 1.0)], strict=True
         )
 
         assert nodes == expected
@@ -1456,7 +1567,7 @@ class TestIsolatedNodes:
             MaxCliqueProblem: [0, 0, 0, 0, 0],
         }[problem_cls]
 
-        ((nodes, _score),) = problem.postprocess_candidates([(0.0, candidate)])
+        ((_, _, nodes, _),) = problem.postprocess_candidates([(0.0, candidate, 1.0)])
 
         assert nodes == expected
 

@@ -322,12 +322,12 @@ def solve_partitioned_tsp(
     ensemble.run()
     print(f"  Solved {len(ensemble.programs)} sub-programs")
 
-    aggregated = ensemble.aggregate_results(
+    best = ensemble.aggregate_results(
         BeamSearchStrategy(beam_width=3, n_partition_candidates=5)
     )
-    if aggregated is None:
+    if best is None:
         raise RuntimeError("Aggregation produced no valid solution.")
-    return aggregated
+    return best.decoded, best.energy
 
 
 def solve_with_pce(

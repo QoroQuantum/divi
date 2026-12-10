@@ -1022,15 +1022,15 @@ class TestPortfolioPartitioning:
             problem.evaluate_global_solution(clean)
         )
         assert problem.postprocess_candidates(
-            [(0.0, junk)]
-        ) == problem.postprocess_candidates([(0.0, clean)])
+            [(0.0, junk, 1.0)]
+        ) == problem.postprocess_candidates([(0.0, clean, 1.0)])
 
     def test_postprocess_never_worsens_a_candidate(self, pin_shares):
         problem = _partitioned_selection([4, 3], n_holdings=3)
         pin_shares(problem, {4: 2, 3: 1}).decompose()
         for held, objective in _selection_objectives(problem).items():
             x = np.isin(np.arange(7), held).astype(int).tolist()
-            ((_, energy),) = problem.postprocess_candidates([(0.0, x)])
+            ((_, _, _, energy),) = problem.postprocess_candidates([(0.0, x, 1.0)])
             assert energy <= objective + 1e-12
 
     def test_postprocess_merges_candidates_that_improve_to_the_same_portfolio(
@@ -1040,14 +1040,19 @@ class TestPortfolioPartitioning:
         pin_shares(problem, {4: 2, 3: 1}).decompose()
         optimum = min(_selection_objectives(problem).values())
         candidates = [
-            (0.0, [1, 1, 0, 0, 1, 0, 0]),
-            (0.0, [0, 0, 1, 1, 0, 0, 1]),
+            (0.0, [1, 1, 0, 0, 1, 0, 0], 0.25),
+            (0.0, [0, 0, 1, 1, 0, 0, 1], 0.5),
         ]
-        ((_, energy),) = problem.postprocess_candidates(candidates)
+        ((bitstring, prob, decoded, energy),) = problem.postprocess_candidates(
+            candidates
+        )
         assert energy == pytest.approx(optimum)
+        assert prob == 0.75
+        assert problem.decode_fn(bitstring) == decoded
+        assert len(bitstring) == len(problem._decision_vars)
 
     ESG = np.array([90.0, 90.0, 40.0, 40.0, 90.0, 40.0, 40.0])
-    INFEASIBLE_CANDIDATE = (0.0, [0, 0, 1, 1, 0, 1, 0])
+    INFEASIBLE_CANDIDATE = (0.0, [0, 0, 1, 1, 0, 1, 0], 1.0)
 
     def _esg_constrained_problem(self, pin_shares):
         problem = _partitioned_selection(
@@ -1058,7 +1063,7 @@ class TestPortfolioPartitioning:
 
     def test_postprocess_repairs_and_improves_within_the_constraints(self, pin_shares):
         problem = self._esg_constrained_problem(pin_shares)
-        ((decoded, energy),) = problem.postprocess_candidates(
+        ((_, _, decoded, energy),) = problem.postprocess_candidates(
             [self.INFEASIBLE_CANDIDATE]
         )
         objective = _selection_objectives(problem)
@@ -1101,15 +1106,16 @@ class TestPortfolioPartitioning:
         ensemble = _partitioned_ensemble(problem, default_test_simulator)
         ensemble.run()
 
-        holdings, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
+        assert problem.decode_fn(best.bitstring) == best.decoded
         best_for_budgets = min(
             objective
             for held, objective in _selection_objectives(problem).items()
             if all(np.isin(a, held).sum() == s for a, s in problem._clusters.values())
         )
-        assert len(holdings) == 4
-        assert energy <= best_for_budgets + 1e-12
+        assert len(best.decoded) == 4
+        assert best.energy <= best_for_budgets + 1e-12
 
     def test_partitioned_allocation_returns_a_fully_invested_portfolio(
         self, default_test_simulator
@@ -1119,12 +1125,14 @@ class TestPortfolioPartitioning:
         ensemble = _partitioned_ensemble(problem, default_test_simulator)
         ensemble.run()
 
-        weights, energy = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
-        units = weights * 3
+        np.testing.assert_array_equal(problem.decode_fn(best.bitstring), best.decoded)
+        assert len(best.bitstring) == len(problem._decision_vars)
+        units = best.decoded * 3
         np.testing.assert_allclose(units, np.rint(units))
         assert units.sum() == pytest.approx(3)
-        assert energy == pytest.approx(float(problem._objective(np.rint(units))))
+        assert best.energy == pytest.approx(float(problem._objective(np.rint(units))))
 
     def test_partitioned_run_checkpoints_its_rounds(
         self, dummy_simulator, tmp_path, pin_shares

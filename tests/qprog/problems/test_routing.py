@@ -240,6 +240,17 @@ def _tsp_assignment_bits(order):
     return mat.flatten()
 
 
+def _tsp_tour_bits(tour):
+    """One-hot bitstring of ``tour``, a round trip from city 0."""
+    return "".join(map(str, _tsp_assignment_bits([city - 1 for city in tour[1:-1]])))
+
+
+def _tsp_binary_tour_bits(tour, width):
+    """Binary bitstring of ``tour``, a round trip from city 0: each slot holds its
+    city index, least significant bit first."""
+    return "".join(f"{city:0{width}b}"[::-1] for city in tour[1:-1])
+
+
 def build_seeded_tsp_qaoa(cost, probs, simulator, optimizer):
     """A TSP QAOA program holding ``probs`` as its sampled distribution."""
     qaoa = QAOA(TSPProblem(cost), n_layers=1, backend=simulator, optimizer=optimizer)
@@ -837,21 +848,13 @@ def test_decode_binary_tsp_solution():
     assert decode_binary_tsp_solution("0", cfg, 4) is None
 
 
-def build_tour_bits(tour):
-    """One-hot bitstring of a closed tour over local cities ``0..m`` that starts at 0."""
-    return "".join(map(str, _tsp_assignment_bits([city - 1 for city in tour[1:-1]])))
-
-
-def build_binary_tour_bits(tour):
-    """Binary-encoded slot bits (2 bits per slot, little-endian) of a 4-city tour from 0."""
-    return "".join(f"{city & 1}{city >> 1}" for city in tour[1:-1])
-
-
 def drop_first_one(bitstring):
     return bitstring.replace("1", "0", 1)
 
 
 _BOWTIE_BEST_TOUR = compute_best_local_tour(_TWO_BOWTIES[:4, :4])
+_BOWTIE_BEST_BITS = _tsp_tour_bits(_BOWTIE_BEST_TOUR)
+_BOWTIE_BEST_BINARY_BITS = _tsp_binary_tour_bits(_BOWTIE_BEST_TOUR, 2)
 
 
 class TestTSPProblem:
@@ -904,6 +907,23 @@ class TestTSPProblem:
         assert tour is not None
         assert tour[0] == 0 and tour[-1] == 0
         assert problem.decode_fn("1100") is None
+
+    @pytest.mark.parametrize(
+        "tour", [[0, 1, 2, 3, 0], [0, 3, 1, 2, 0], [0, 2, 3, 1, 0]]
+    )
+    @pytest.mark.parametrize(
+        "encoding, expected_bits",
+        [
+            ("one_hot", _tsp_tour_bits),
+            ("binary", lambda tour: _tsp_binary_tour_bits(tour, 2)),
+        ],
+    )
+    def test_encode_tour_matches_independent_encoding(
+        self, four_city_cost, tour, encoding, expected_bits
+    ):
+        problem = TSPProblem(four_city_cost, encoding=encoding)
+        assert problem._encode_tour(tour) == expected_bits(tour)
+        assert problem.decode_fn(problem._encode_tour(tour)) == tour
 
     @pytest.mark.parametrize(
         "make_optimizer",
@@ -1107,7 +1127,7 @@ class TestTSPProblem:
 class TestTSPFeasibilityRanking:
     @pytest.fixture
     def qaoa(self, four_city_cost, dummy_simulator, default_optimizer):
-        valid = build_tour_bits([0, 1, 3, 2, 0])
+        valid = _tsp_tour_bits([0, 1, 3, 2, 0])
         return build_seeded_tsp_qaoa(
             four_city_cost,
             {valid: 0.4, drop_first_one(valid): 0.3, "0" * 9: 0.2, "1" * 9: 0.1},
@@ -1139,8 +1159,8 @@ class TestTSPFeasibilityRanking:
         qaoa = build_seeded_tsp_qaoa(
             cost,
             {
-                build_tour_bits([0, 1, 3, 2, 0]): 0.3,
-                build_tour_bits([0, 2, 3, 1, 0]): 0.2,
+                _tsp_tour_bits([0, 1, 3, 2, 0]): 0.3,
+                _tsp_tour_bits([0, 2, 3, 1, 0]): 0.2,
             },
             dummy_simulator,
             default_optimizer,
@@ -1407,19 +1427,48 @@ class TestTSPPartitioning:
     ):
         fallback = extend_with_tours(two_bowties_problem, lambda _: None)
         assert fallback == [1, 2, 3, 4] * 2
-        ((tour, tour_cost),) = two_bowties_problem.postprocess_candidates(
-            [(0.0, fallback)]
+        ((bitstring, _, tour, tour_cost),) = two_bowties_problem.postprocess_candidates(
+            [(0.0, fallback, 1.0)]
         )
         assert tour_cost == compute_tour_cost(tour, _TWO_BOWTIES)
+        assert two_bowties_problem.decode_fn(bitstring) == tour
 
-    def test_aggregated_tour_is_valid_and_costed(self):
-        problem = TSPProblem(_TWO_BOWTIES, start_city=5, max_cities_per_partition=4)
+    @pytest.mark.parametrize("encoding", ["one_hot", "binary"])
+    @pytest.mark.parametrize("start_city", [0, 5], ids=["start-0", "start-5"])
+    def test_aggregated_tour_is_valid_and_costed(self, encoding, start_city):
+        problem = TSPProblem(
+            _TWO_BOWTIES,
+            start_city=start_city,
+            encoding=encoding,
+            max_cities_per_partition=4,
+        )
         solution = extend_with_tours(problem, compute_best_local_tour)
-        ((tour, tour_cost),) = problem.postprocess_candidates([(0.0, solution)])
-        assert tour[0] == tour[-1] == 5
+        (entry,) = problem.postprocess_candidates([(0.0, solution, 1.0)])
+        tour = entry.decoded
+        assert tour[0] == tour[-1] == start_city
         assert sorted(tour[:-1]) == list(range(8))
-        assert tour_cost == compute_tour_cost(tour, _TWO_BOWTIES)
-        assert problem.evaluate_global_solution(solution) == tour_cost
+        assert entry.energy == compute_tour_cost(tour, _TWO_BOWTIES)
+        assert problem.evaluate_global_solution(solution) == entry.energy
+        assert len(entry.bitstring) == len(problem._decision_vars)
+        assert problem.decode_fn(entry.bitstring) == tour
+        assert problem.is_feasible(entry.bitstring)
+        assert problem.compute_energy(entry.bitstring) == entry.energy
+
+    def test_a_tour_and_its_reverse_merge_into_one_solution(self, four_city_cost):
+        problem = TSPProblem(four_city_cost)
+        forward, backward = [0, 1, 2, 3, 0], [0, 3, 2, 1, 0]
+
+        (entry,) = problem._merge_entries(
+            [
+                (_tsp_tour_bits(forward), 0.25, 80.0),
+                (_tsp_tour_bits(backward), 0.5, 80.0),
+            ],
+            problem.decode_fn,
+        )
+
+        assert entry.prob == 0.75
+        assert entry.bitstring == _tsp_tour_bits(backward)
+        assert problem.decode_fn(entry.bitstring) == entry.decoded
 
     def test_optimal_sub_tours_beat_index_order_fallback(self, two_bowties_problem):
         optimal = extend_with_tours(two_bowties_problem, compute_best_local_tour)
@@ -1434,30 +1483,31 @@ class TestTSPPartitioning:
         optimal = extend_with_tours(two_bowties_problem, compute_best_local_tour)
         fallback = extend_with_tours(two_bowties_problem, lambda _: None)
         results = two_bowties_problem.postprocess_candidates(
-            [(0.0, fallback), (0.0, optimal), (0.0, optimal)]
+            [(0.0, fallback, 0.5), (0.0, optimal, 0.125), (0.0, optimal, 0.25)]
         )
         assert len(results) == 2
-        assert results[0][1] < results[1][1]
+        assert results[0].energy < results[1].energy
+        assert [entry.prob for entry in results] == [0.375, 0.5]
 
     def test_sub_problem_decodes_an_infeasible_bitstring_to_its_repair(
         self, two_bowties_problem
     ):
         sub = two_bowties_problem.decompose()[("P0", 4)]
-        infeasible = drop_first_one(build_tour_bits(_BOWTIE_BEST_TOUR))
+        infeasible = drop_first_one(_BOWTIE_BEST_BITS)
         assert sub.is_feasible(infeasible) is False
         assert sub.decode_fn(infeasible) == _BOWTIE_BEST_TOUR
         with pytest.raises(ValueError, match="does not encode a valid tour"):
             sub.compute_energy(infeasible)
 
     def test_standalone_problem_still_decodes_an_infeasible_bitstring_to_none(self):
-        infeasible = drop_first_one(build_tour_bits(_BOWTIE_BEST_TOUR))
+        infeasible = drop_first_one(_BOWTIE_BEST_BITS)
         assert TSPProblem(_TWO_BOWTIES[:4, :4]).decode_fn(infeasible) is None
 
     def test_repaired_candidate_extends_the_global_solution_with_its_tour(
         self, two_bowties_problem
     ):
         sub = two_bowties_problem.decompose()[("P0", 4)]
-        repaired = sub.decode_fn(drop_first_one(build_tour_bits(_BOWTIE_BEST_TOUR)))
+        repaired = sub.decode_fn(drop_first_one(_BOWTIE_BEST_BITS))
         solution = two_bowties_problem.extend_solution([0] * 8, ("P0", 4), repaired)
         assert solution == two_bowties_problem.extend_solution(
             [0] * 8, ("P0", 4), _BOWTIE_BEST_TOUR
@@ -1476,16 +1526,16 @@ class TestTSPPartitioning:
             backend=dummy_simulator,
         )
         ensemble.create_programs()
-        seed_best_bitstrings(ensemble, [damage(build_tour_bits(_BOWTIE_BEST_TOUR))] * 2)
+        seed_best_bitstrings(ensemble, [damage(_BOWTIE_BEST_BITS)] * 2)
 
-        tour, tour_cost = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
         sampled = extend_with_tours(two_bowties_problem, lambda _: _BOWTIE_BEST_TOUR)
         index_order = extend_with_tours(two_bowties_problem, lambda _: None)
-        assert (tour, tour_cost) == two_bowties_problem.postprocess_candidates(
-            [(0.0, sampled)]
-        )[0]
-        assert tour_cost < two_bowties_problem.evaluate_global_solution(index_order)
+        assert (
+            best == two_bowties_problem.postprocess_candidates([(0.0, sampled, 1.0)])[0]
+        )
+        assert best.energy < two_bowties_problem.evaluate_global_solution(index_order)
 
     def test_binary_sub_problem_keeps_none_for_an_invalid_tour(self):
         problem = TSPProblem(
@@ -1493,9 +1543,7 @@ class TestTSPPartitioning:
         )
         sub = problem.decompose()[("P0", 4)]
         assert sub.decode_fn("0" * 6) is None
-        assert sub.decode_fn(build_binary_tour_bits(_BOWTIE_BEST_TOUR)) == (
-            _BOWTIE_BEST_TOUR
-        )
+        assert sub.decode_fn(_BOWTIE_BEST_BINARY_BITS) == _BOWTIE_BEST_TOUR
 
     def test_binary_partitioning_aggregates_to_a_valid_tour(self, dummy_simulator):
         problem = TSPProblem(
@@ -1509,21 +1557,20 @@ class TestTSPPartitioning:
             backend=dummy_simulator,
         )
         ensemble.create_programs()
-        seed_best_bitstrings(
-            ensemble, [build_binary_tour_bits(_BOWTIE_BEST_TOUR), "0" * 6]
-        )
+        seed_best_bitstrings(ensemble, [_BOWTIE_BEST_BINARY_BITS, "0" * 6])
 
-        tour, tour_cost = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
 
         expected = problem.extend_solution(
             problem.extend_solution([0] * 8, ("P0", 4), _BOWTIE_BEST_TOUR),
             ("P1", 4),
             None,
         )
-        assert (tour, tour_cost) == problem.postprocess_candidates([(0.0, expected)])[0]
-        assert tour[0] == tour[-1] == 0
-        assert sorted(tour[:-1]) == list(range(8))
-        assert tour_cost == compute_tour_cost(tour, _TWO_BOWTIES)
+        assert best == problem.postprocess_candidates([(0.0, expected, 1.0)])[0]
+        assert best.decoded[0] == best.decoded[-1] == 0
+        assert sorted(best.decoded[:-1]) == list(range(8))
+        assert best.energy == compute_tour_cost(best.decoded, _TWO_BOWTIES)
+        assert problem.decode_fn(best.bitstring) == best.decoded
 
     @pytest.mark.parametrize("factory", [PCE, ProgressivePCE])
     def test_partitions_build_pce_programs(
@@ -1571,10 +1618,12 @@ class TestTSPPartitioningE2E:
             seed=1997,
         )
         ensemble.run()
-        tour, tour_cost = ensemble.aggregate_results()
+        best = ensemble.aggregate_results()
+        tour = best.decoded
         assert tour[0] == tour[-1] == 0
         assert sorted(tour[:-1]) == list(range(8))
-        assert tour_cost == compute_tour_cost(tour, _TWO_BOWTIES)
+        assert best.energy == compute_tour_cost(tour, _TWO_BOWTIES)
+        assert two_bowties_problem.decode_fn(best.bitstring) == tour
 
 
 class TestTSPProblemPCE:

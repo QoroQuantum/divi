@@ -6,7 +6,6 @@ import pytest
 
 from divi.qprog.ensembles import BeamSearchStrategy, HierarchicalStrategy
 from divi.qprog.mixins import SolutionEntry
-from tests._helpers import exact_match
 
 # ──────────────────────────────────────────────────────────────────────
 #  Helpers: lightweight mock VQA programs for testing
@@ -97,35 +96,31 @@ def _single_var_programs(n):
 # ──────────────────────────────────────────────────────────────────────
 
 
-def beam_search_top_n(
+def run_beam_search(
     programs,
     initial_solution,
     extend_fn,
     evaluate_fn,
     beam_width=None,
     n_partition_candidates=None,
-    top_n=1,
 ):
     """Test-local shorthand wrapping BeamSearchStrategy.aggregate."""
     strategy = BeamSearchStrategy(
         beam_width=beam_width, n_partition_candidates=n_partition_candidates
     )
-    return strategy.aggregate(
-        programs, initial_solution, extend_fn, evaluate_fn, top_n=top_n
-    )
+    return strategy.aggregate(programs, initial_solution, extend_fn, evaluate_fn)
 
 
 def beam_search_aggregate(*args, **kwargs):
-    """``beam_search_top_n`` reduced to the single best solution vector."""
-    return beam_search_top_n(*args, **kwargs)[0][1]
+    """``run_beam_search`` reduced to the single best solution vector."""
+    return run_beam_search(*args, **kwargs)[0][1]
 
 
-def hierarchical_top_n(
+def run_hierarchical(
     programs,
     initial_solution,
     extend_fn,
     evaluate_fn,
-    top_n=1,
     group_size=4,
     k_per_partition=20,
     max_per_group=200,
@@ -138,14 +133,12 @@ def hierarchical_top_n(
         max_per_group=max_per_group,
         merge_width=merge_width,
     )
-    return strategy.aggregate(
-        programs, initial_solution, extend_fn, evaluate_fn, top_n=top_n
-    )
+    return strategy.aggregate(programs, initial_solution, extend_fn, evaluate_fn)
 
 
 def hierarchical_aggregate(*args, **kwargs):
-    """``hierarchical_top_n`` reduced to the single best solution vector."""
-    return hierarchical_top_n(*args, **kwargs)[0][1]
+    """``run_hierarchical`` reduced to the single best solution vector."""
+    return run_hierarchical(*args, **kwargs)[0][1]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -207,7 +200,7 @@ def test_beam_width_above_n_partition_candidates_is_allowed():
     """A beam wider than the per-partition candidate pool is a valid search."""
     programs, var_maps = _single_var_programs(3)
 
-    results = beam_search_top_n(
+    results = run_beam_search(
         programs=programs,
         initial_solution=[0, 0, 0],
         extend_fn=_write_extend(var_maps),
@@ -268,14 +261,13 @@ def test_beam_wider_than_reachable_returns_only_reachable_solutions():
     """Unreachable beam slots stay empty rather than being padded."""
     programs, var_maps = _single_var_programs(1)
 
-    results = beam_search_top_n(
+    results = run_beam_search(
         programs=programs,
         initial_solution=[0],
         extend_fn=_write_extend(var_maps),
         evaluate_fn=_sum_evaluate,
         beam_width=100,
         n_partition_candidates=2,
-        top_n=100,
     )
 
     assert len(results) == 2
@@ -303,7 +295,10 @@ def test_default_strategy_uses_balanced_search(mocker):
     )
 
     get_top_solutions.assert_called_once_with(n=6, include_decoded=True)
-    assert result == [(pytest.approx(-1.0), [1, 0])]
+    assert result == [
+        (pytest.approx(-1.0), [1, 0], pytest.approx(0.6)),
+        (pytest.approx(-1.0), [0, 1], pytest.approx(0.4)),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -678,7 +673,7 @@ class TestBeamSearchAggregatePruning:
         assert weighted_evaluate(wider_result) <= weighted_evaluate(greedy_result)
 
 
-class TestBeamSearchAggregateTopN:
+class TestBeamSearchAggregateRanked:
     """Test BeamSearchStrategy returning multiple ranked solutions."""
 
     def _make_two_partition_setup(self):
@@ -696,92 +691,40 @@ class TestBeamSearchAggregateTopN:
         var_maps = {"A": [0, 1], "B": [2, 3]}
         return programs, var_maps
 
-    def test_top_n_returns_n_results(self):
+    def _run(self, beam_width, **kwargs):
         programs, var_maps = self._make_two_partition_setup()
-        results = beam_search_top_n(
+        return run_beam_search(
             programs=programs,
             initial_solution=[0, 0, 0, 0],
             extend_fn=_write_extend(var_maps),
             evaluate_fn=_sum_evaluate,
-            beam_width=3,
-            top_n=3,
+            beam_width=beam_width,
+            **kwargs,
         )
-        assert len(results) == 3
-        assert all(isinstance(r, tuple) and len(r) == 2 for r in results)
 
-    def test_top_n_sorted_ascending(self):
-        programs, var_maps = self._make_two_partition_setup()
-        results = beam_search_top_n(
-            programs=programs,
-            initial_solution=[0, 0, 0, 0],
-            extend_fn=_write_extend(var_maps),
-            evaluate_fn=_sum_evaluate,
-            beam_width=3,
-            top_n=3,
-        )
-        scores = [score for score, _sol in results]
+    def test_returns_beam_width_results_sorted_ascending(self):
+        results = self._run(beam_width=3)
+        assert len(results) == 3
+        assert all(isinstance(r, tuple) and len(r) == 3 for r in results)
+        scores = [score for score, *_ in results]
         assert scores == sorted(scores)
 
-    def test_top_n_1_matches_original(self):
-        programs, var_maps = self._make_two_partition_setup()
-        kwargs = dict(
-            programs=programs,
-            initial_solution=[0, 0, 0, 0],
-            extend_fn=_write_extend(var_maps),
-            evaluate_fn=_sum_evaluate,
-            beam_width=2,
-        )
-        original = beam_search_aggregate(**kwargs)
-        top_1 = beam_search_top_n(**kwargs, top_n=1)
-        assert top_1[0][1] == original
+    def test_beam_width_bounds_the_results(self):
+        assert len(self._run(beam_width=1)) == 1
 
-    def test_beam_width_bumped_to_n(self):
-        """top_n=3 with beam_width=1 still returns 3 results."""
-        programs, var_maps = self._make_two_partition_setup()
-        results = beam_search_top_n(
-            programs=programs,
-            initial_solution=[0, 0, 0, 0],
-            extend_fn=_write_extend(var_maps),
-            evaluate_fn=_sum_evaluate,
-            beam_width=1,
-            top_n=3,
-        )
-        assert len(results) == 3
-
-    def test_top_n_greater_than_beam_capped(self):
-        """When fewer solutions exist than top_n, returns all available."""
+    def test_fewer_reachable_solutions_than_beam_width_returns_all_available(self):
         candidates = [SolutionEntry(bitstring="1", prob=0.9, decoded=[1])]
         programs = _mock_programs({"A": candidates})
-        var_maps = {"A": [0]}
-        results = beam_search_top_n(
+        results = run_beam_search(
             programs=programs,
             initial_solution=[0],
-            extend_fn=_write_extend(var_maps),
+            extend_fn=_write_extend({"A": [0]}),
             evaluate_fn=_sum_evaluate,
-            beam_width=1,
-            top_n=10,
+            beam_width=10,
         )
-        # 1 candidate × 1 partition = exactly 1 reachable solution, even though
-        # beam_width is bumped to top_n=10.
         assert len(results) == 1
 
-    def test_top_n_bump_with_explicit_n_partition_candidates(self):
-        """An explicit n_partition_candidates does not interfere with the top_n
-        bump: the call still returns top_n solutions."""
-        programs, var_maps = self._make_two_partition_setup()
-        results = beam_search_top_n(
-            programs=programs,
-            initial_solution=[0, 0, 0, 0],
-            extend_fn=_write_extend(var_maps),
-            evaluate_fn=_sum_evaluate,
-            beam_width=2,
-            n_partition_candidates=5,  # >= bumped beam_width (top_n=5)
-            top_n=5,
-        )
-        assert len(results) == 5
-
-    def test_default_fetch_is_bumped_to_top_n(self, mocker):
-        """The default candidate cap does not under-fill a top-N request."""
+    def test_default_fetch_follows_n_partition_candidates(self, mocker):
         candidates = [
             SolutionEntry(
                 bitstring=f"{value:04b}",
@@ -798,11 +741,10 @@ class TestBeamSearchAggregateTopN:
             initial_solution=[0, 0, 0, 0],
             extend_fn=_write_extend({"A": [0, 1, 2, 3]}),
             evaluate_fn=_sum_evaluate,
-            top_n=10,
         )
 
-        get_top_solutions.assert_called_once_with(n=10, include_decoded=True)
-        assert len(results) == 10
+        get_top_solutions.assert_called_once_with(n=6, include_decoded=True)
+        assert len(results) == 6
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -820,7 +762,7 @@ class TestBeamSearchAggregateTopN:
 )
 def test_hierarchical_invalid_params_raise(kwargs, match):
     with pytest.raises(ValueError, match=match):
-        hierarchical_top_n(
+        run_hierarchical(
             programs={},
             initial_solution=[0],
             extend_fn=lambda c, p, s: c,
@@ -1010,47 +952,8 @@ class TestHierarchicalAggregateFindsOptimal:
         assert coupled_evaluate(hierarchical_result) < coupled_evaluate(greedy_result)
 
 
-class TestHierarchicalAggregateTopN:
-    """Test HierarchicalStrategy returning multiple ranked solutions."""
-
-    def test_returns_multiple_solutions(self):
-        """Should return up to top_n solutions."""
-        candidates = _binary_candidates(0.6, 0.4)
-        programs = _mock_programs({"A": candidates})
-        var_maps = {"A": [0]}
-
-        results = hierarchical_top_n(
-            programs=programs,
-            initial_solution=[0],
-            extend_fn=_write_extend(var_maps),
-            evaluate_fn=_sum_evaluate,
-            top_n=3,
-        )
-
-        assert len(results) >= 1
-        assert len(results) <= 3
-        # Results sorted ascending (best first)
-        for i in range(len(results) - 1):
-            assert results[i][0] <= results[i + 1][0]
-
-    def test_top_n_caps_output(self):
-        """Even with many combinations, only top_n are returned."""
-        candidates_a = _binary_candidates(0.6, 0.4)
-        candidates_b = _binary_candidates(0.7, 0.3)
-        programs = _mock_programs({"A": candidates_a, "B": candidates_b})
-        var_maps = {"A": [0], "B": [1]}
-
-        results = hierarchical_top_n(
-            programs=programs,
-            initial_solution=[0, 0],
-            extend_fn=_write_extend(var_maps),
-            evaluate_fn=_sum_evaluate,
-            top_n=2,
-        )
-
-        assert len(results) == 2
-        # Best (lowest sum) first
-        assert results[0][0] <= results[1][0]
+class TestHierarchicalAggregateInitialSolution:
+    """Test HierarchicalStrategy starting from a non-zero solution."""
 
     def test_non_zero_initial_solution_preserved(self):
         """Positions not touched by any partition keep initial values."""
@@ -1099,56 +1002,27 @@ def test_hierarchical_merge_overlapping_maps_later_group_wins():
 
 
 class TestHierarchicalAggregateCost:
-    """Search cost is driven by max_per_group / merge_width, not by top_n."""
+    """Search cost and result size are driven by max_per_group / merge_width."""
 
     def test_merge_width_zero_raises(self):
         with pytest.raises(ValueError, match="merge_width must be >= 1"):
             HierarchicalStrategy(merge_width=0)
 
-    def test_top_n_does_not_inflate_search_cost(self):
-        """A larger top_n must not increase the number of evaluate_fn calls.
-
-        ``top_n`` only widens the final slice (a sort+slice), so the scoring work
-        is identical whether the caller asks for 1 solution or 50. With
-        ``group_size=3`` the third step of each group extends the pool that
-        ``max_per_group=2`` pruned, so letting ``top_n`` widen any intermediate
-        pool would change the count.
-        """
-        programs, var_maps = _single_var_programs(6)
-
-        def calls_for(top_n):
-            ev = _CountingEval(_sum_evaluate)
-            HierarchicalStrategy(
-                group_size=3, k_per_partition=2, max_per_group=2
-            ).aggregate(programs, [0] * 6, _write_extend(var_maps), ev, top_n)
-            return ev.calls
-
-        assert calls_for(1) == calls_for(50)
-
-    def test_top_n_exceeds_max_per_group_returns_more(self):
-        """``top_n`` larger than ``max_per_group`` still returns ``top_n`` results.
-
-        The final stage retains ``max(max_per_group, top_n)``, so asking for more
-        solutions than the search width widens the *returned* set even though it
-        does not widen the search.
-        """
+    @pytest.mark.parametrize("group_size", [1, 2], ids=["merged", "single_group"])
+    def test_max_per_group_bounds_the_returned_solutions(self, group_size):
+        """Four combinations exist; the final pool keeps ``max_per_group`` of them."""
         programs, var_maps = _single_var_programs(2)
 
-        results = hierarchical_top_n(
+        results = run_hierarchical(
             programs,
             [0, 0],
             _write_extend(var_maps),
             _sum_evaluate,
-            top_n=3,
-            group_size=2,
+            group_size=group_size,
             max_per_group=2,
         )
 
-        # 4 combinations exist; max_per_group=2 would cap at 2 without the
-        # top_n-driven final widening.
-        assert len(results) == 3
-        scores = [score for score, _ in results]
-        assert scores == sorted(scores)
+        assert [score for score, *_ in results] == [0, 1]
 
     def test_merge_width_reduces_evaluate_calls(self):
         """Capping the per-merge fan-in lowers the evaluate_fn call count."""
@@ -1161,7 +1035,7 @@ class TestHierarchicalAggregateCost:
                 k_per_partition=2,
                 max_per_group=5,
                 merge_width=merge_width,
-            ).aggregate(programs, [0, 0, 0, 0], _write_extend(var_maps), ev, top_n=1)
+            ).aggregate(programs, [0, 0, 0, 0], _write_extend(var_maps), ev)
             return ev.calls
 
         assert calls_for(1) < calls_for(None)
@@ -1195,22 +1069,6 @@ class TestHierarchicalAggregateCost:
         assert full == [0, 1]  # global optimum, cost -10
         assert narrow == [1, 1]  # local-best prefixes only, cost 4
 
-    def test_top_n_exceeds_max_per_group_across_a_merge(self):
-        """The final merge level, not only a lone group, widens to ``top_n``."""
-        programs, var_maps = _single_var_programs(2)
-
-        results = hierarchical_top_n(
-            programs,
-            [0, 0],
-            _write_extend(var_maps),
-            _sum_evaluate,
-            top_n=3,
-            group_size=1,
-            max_per_group=2,
-        )
-
-        assert len(results) == 3
-
 
 _single_candidate_strategies = pytest.mark.parametrize(
     "strategy",
@@ -1230,25 +1088,7 @@ def test_minimum_widths_are_accepted(strategy):
         programs, [0, 0], _write_extend(var_maps), _neg_sum_evaluate
     )
 
-    assert results == [(-2, [1, 1])]
-
-
-def test_beam_width_below_top_n_prunes_at_top_n():
-    """A beam bumped to ``top_n`` still prunes, so it misses an optimum a wider
-    beam would find."""
-    cost_table = _three_var_cost_table()
-    programs, var_maps = _single_var_programs(3)
-
-    results = beam_search_top_n(
-        programs=programs,
-        initial_solution=[0, 0, 0],
-        extend_fn=_write_extend(var_maps),
-        evaluate_fn=lambda solution: cost_table[tuple(solution)],
-        beam_width=1,
-        top_n=2,
-    )
-
-    assert results == [(-6.0, [1, 0, 1]), (-5.0, [1, 0, 0])]
+    assert results == [(-2, [1, 1], pytest.approx(0.36))]
 
 
 def test_beam_continues_past_a_partition_without_candidates():
@@ -1265,16 +1105,6 @@ def test_beam_continues_past_a_partition_without_candidates():
         )
 
     assert result == [0, 1]
-
-
-def test_hierarchical_default_top_n_returns_one_solution():
-    programs, var_maps = _single_var_programs(2)
-
-    results = HierarchicalStrategy().aggregate(
-        programs, [0, 0], _write_extend(var_maps), _sum_evaluate
-    )
-
-    assert results == [(0, [0, 0])]
 
 
 def test_hierarchical_fetches_k_per_partition_candidates(mocker):
@@ -1313,25 +1143,58 @@ _default_strategies = pytest.mark.parametrize(
 )
 
 
-def _aggregate_two_partitions(strategy, top_n):
+@_default_strategies
+def test_every_retained_solution_is_returned(strategy):
     programs, var_maps = _single_var_programs(2)
-    return strategy.aggregate(
-        programs, [0, 0], _write_extend(var_maps), _sum_evaluate, top_n=top_n
+
+    results = strategy.aggregate(
+        programs, [0, 0], _write_extend(var_maps), _sum_evaluate
     )
 
+    assert [score for score, *_ in results] == [0, 1, 1, 2]
+
+
+_PROB_OF_ONE = {"A": 0.7, "B": 0.6, "C": 0.9}
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        BeamSearchStrategy(beam_width=None, n_partition_candidates=None),
+        HierarchicalStrategy(group_size=1),
+        HierarchicalStrategy(group_size=2),
+        HierarchicalStrategy(group_size=3),
+    ],
+    ids=["beam", "hierarchical-1", "hierarchical-2", "hierarchical-3"],
+)
+def test_aggregated_prob_is_the_product_of_the_chosen_candidate_probs(strategy):
+    programs = _mock_programs(
+        {pid: _binary_candidates(p, 1 - p) for pid, p in _PROB_OF_ONE.items()}
+    )
+    var_maps = {"A": [0], "B": [1], "C": [2]}
+
+    results = strategy.aggregate(
+        programs, [0, 0, 0], _write_extend(var_maps), _sum_evaluate
+    )
+
+    assert len(results) == 8
+    for _score, solution, prob in results:
+        expected = 1.0
+        for bit, p in zip(solution, _PROB_OF_ONE.values()):
+            expected *= p if bit else 1 - p
+        assert prob == pytest.approx(expected)
+
 
 @_default_strategies
-@pytest.mark.parametrize("top_n, n_expected", [(None, 4), (0, 0)], ids=["all", "none"])
-def test_top_n_bounds_the_returned_solutions(strategy, top_n, n_expected):
-    scores = [score for score, _ in _aggregate_two_partitions(strategy, top_n)]
+def test_a_partition_without_candidates_leaves_the_prob_unchanged(strategy):
+    programs = _mock_programs({"A": [], "B": _binary_candidates(0.7, 0.3)})
 
-    assert len(scores) == n_expected
-    assert scores == sorted(scores)
+    with pytest.warns(UserWarning, match=_NO_CANDIDATES_WARNING):
+        results = strategy.aggregate(
+            programs, [0, 0], _write_extend({"B": [1]}), _sum_evaluate
+        )
 
-
-@_default_strategies
-def test_a_negative_top_n_is_rejected(strategy):
-    with pytest.raises(
-        ValueError, match=exact_match("top_n must be non-negative, got -1")
-    ):
-        _aggregate_two_partitions(strategy, -1)
+    assert results == [
+        (0, [0, 0], pytest.approx(0.3)),
+        (1, [0, 1], pytest.approx(0.7)),
+    ]

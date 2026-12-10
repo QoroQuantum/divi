@@ -503,8 +503,9 @@ Edge-based partitioning is enabled with ``max_edges_per_partition``:
    )
 
    ensemble.run()
-   matching, weight = ensemble.aggregate_results()
-   print(f"Matching: {matching}, weight: {weight}")
+   bitstring, prob, matching, energy = ensemble.aggregate_results()
+   print(f"Matching: {matching}, weight: {-energy}, probability: {prob}")
+   print(f"Edge assignment: {bitstring}")
 
 ``penalty_weight`` is the cost of two selected edges sharing a node, as a
 multiple of the largest edge weight magnitude, and must exceed 1.
@@ -517,9 +518,10 @@ matchings, keeping the heaviest edge at each shared node, and ranked by weight.
 Beam search combines the partitions and scores each combination by its weight
 after the same repair. Edges that share no node with another positive-weight
 edge, or with another edge of their partition, need no qubits and are added to
-every combination; non-positive-weight edges are never selected. Classical
-:func:`~rustworkx.max_weight_matching` optionally fills nodes the result leaves
-unmatched.
+every combination; non-positive-weight edges are never selected. An invalid
+combination is repaired, or dropped with ``get_top_solutions(strict=True)``.
+Classical :func:`~rustworkx.max_weight_matching` optionally fills nodes the
+result leaves unmatched. ``energy`` is the negated matching weight.
 
 Iterative QAOA
 --------------

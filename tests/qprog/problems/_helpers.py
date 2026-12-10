@@ -34,6 +34,11 @@ def nx_twin(graph: rx.PyGraph | rx.PyDiGraph) -> nx.Graph:
     return twin
 
 
+def matchings_and_weights(entries) -> list[tuple[list, float]]:
+    """``(decoded matching, weight)`` of each entry; the energy is the negated weight."""
+    return [(entry.decoded, -entry.energy) for entry in entries]
+
+
 def make_one_of_two_problem(penalty=None) -> BinaryOptimizationProblem:
     """Objective ``-x0 - 2·x1`` with a penalty allowing one variable set,
     ``(x0 + x1 - 1)²`` unless ``penalty`` overrides it."""

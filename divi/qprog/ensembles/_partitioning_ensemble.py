@@ -13,7 +13,7 @@ from divi.backends.characterization import (
     CharacterizationOptions,
     CharacterizationResult,
 )
-from divi.qprog.mixins import SolutionSamplingMixin
+from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.optimizers import Optimizer
 from divi.qprog.problems import QAOAProblem
 
@@ -150,7 +150,9 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
             )
         return super()._child_recovery_states()
 
-    def _aggregate(self, strategy, top_n):
+    def _aggregate(self, strategy):
+        """Strategy solutions with identical vectors merged; best first."""
+
         def _extend_fn(current, prog_id, candidate):
             return self._problem.extend_solution(current, prog_id, candidate.decoded)
 
@@ -159,16 +161,26 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
             {} if feasibility == "ignore" else {"feasibility": feasibility}
         )
         order = self._problem.order_partitions(list(self._programs))
-        return strategy.aggregate(
+        pool = strategy.aggregate(
             programs={prog_id: self._programs[prog_id] for prog_id in order},
             initial_solution=[0] * self._problem.initial_solution_size(),
             extend_fn=_extend_fn,
             evaluate_fn=self._problem.evaluate_global_solution,
-            top_n=top_n,
             **candidate_kwargs,
         )
+        merged: dict[tuple[int, ...], tuple[float, list[int], float]] = {}
+        for score, solution, prob in pool:
+            key = tuple(solution)
+            if key in merged:
+                first_score, first_solution, total = merged[key]
+                merged[key] = (first_score, first_solution, total + prob)
+            else:
+                merged[key] = (score, solution, prob)
+        return list(merged.values())
 
-    def aggregate_results(self, strategy: AggregationStrategy = BeamSearchStrategy()):
+    def aggregate_results(
+        self, strategy: AggregationStrategy = BeamSearchStrategy()
+    ) -> SolutionEntry | None:
         """Aggregate partition results into a global solution.
 
         Args:
@@ -177,9 +189,9 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
                 :class:`~divi.qprog.ensembles.BeamSearchStrategy`.
 
         Returns:
-            Problem-specific post-processed result (see
-            ``QAOAProblem.postprocess_candidates``), or ``None`` if
-            post-processing rejects all candidates.
+            The best :class:`~divi.qprog.mixins.SolutionEntry` (see
+            :meth:`get_top_solutions`), or ``None`` if post-processing
+            rejects all candidates.
         """
         results = self.get_top_solutions(1, strategy=strategy)
         if not results:
@@ -201,13 +213,12 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
         *,
         strategy: AggregationStrategy = BeamSearchStrategy(),
         strict: bool = False,
-    ):
+    ) -> list[SolutionEntry]:
         """Get the top-N global solutions from partition aggregation.
 
         Args:
-            n: Maximum number of solutions to return. ``None`` returns every
-                solution the strategy retains; ``0`` returns an empty list.
-                Must be non-negative.
+            n: Maximum number of solutions; ``None`` returns all. Must be
+                non-negative.
             strategy: An :class:`~divi.qprog.ensembles.AggregationStrategy` controlling how
                 per-partition candidates are combined. Defaults to
                 :class:`~divi.qprog.ensembles.BeamSearchStrategy`.
@@ -217,17 +228,22 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
                 problems.
 
         Returns:
-            Problem-specific post-processed results (see
-            ``QAOAProblem.postprocess_candidates``).
+            :class:`~divi.qprog.mixins.SolutionEntry` results ranked by energy,
+            then probability. ``bitstring`` assigns every decision variable of
+            the full problem; ``prob`` sums, over the partition combinations
+            that yield the solution, the product of their candidates'
+            probabilities.
 
         Raises:
             RuntimeError: If the ensemble has not run or its final
                 probabilities are missing.
             ValueError: If ``n`` is negative.
         """
+        if n is not None and n < 0:
+            raise ValueError(f"n must be non-negative, got {n}")
         self._check_ready_for_aggregation()
         self._check_best_probs_available()
 
-        top_results = self._aggregate(strategy, top_n=n)
+        candidates = self._aggregate(strategy)
 
-        return self._problem.postprocess_candidates(top_results, strict=strict)
+        return self._problem.postprocess_candidates(candidates, strict=strict)[:n]

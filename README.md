@@ -89,10 +89,11 @@ ensemble = PartitioningProgramEnsemble(
 )
 
 ensemble.run()
-cut, _ = ensemble.aggregate_results(
+bitstring, prob, cut, energy = ensemble.aggregate_results(
     strategy=BeamSearchStrategy(beam_width=3, n_partition_candidates=5)
 )
 print(f"Cut edges: {nx.cut_size(graph, cut)}")
+print(f"Assignment: {bitstring}, probability: {prob:.3g}")
 print(f"Circuits executed: {ensemble.total_circuit_count}")
 ```
 

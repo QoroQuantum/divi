@@ -13,6 +13,7 @@ import rustworkx as rx
 
 from divi.qprog.algorithms import QAOA
 from divi.qprog.ensembles import PartitioningProgramEnsemble
+from divi.qprog.mixins import SolutionEntry
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import (
     BinaryOptimizationProblem,
@@ -32,7 +33,11 @@ from divi.qprog.problems._matching import (
     _repair_matching,
 )
 from tests._helpers import exact_match
-from tests.qprog.problems._helpers import nx_twin, skip_without_pymetis
+from tests.qprog.problems._helpers import (
+    matchings_and_weights,
+    nx_twin,
+    skip_without_pymetis,
+)
 
 
 @pytest.fixture
@@ -592,7 +597,6 @@ class TestMaxWeightMatchingProblem:
             pytest.param([1.0] * 5, id="unit"),
         ],
     )
-    @pytest.mark.filterwarnings("ignore:At least one partition aggregate")
     def test_score_is_the_postprocessed_weight_without_cleanup(self, weights):
         G = nx.Graph()
         G.add_weighted_edges_from(
@@ -601,9 +605,9 @@ class TestMaxWeightMatchingProblem:
         )
         p = MaxWeightMatchingProblem(G, use_classical_cleanup=False)
         for bits in itertools.product((0, 1), repeat=len(p._edges)):
-            ((_, weight),) = p.postprocess_candidates([(0.0, list(bits))])
+            ((_, _, _, energy),) = p.postprocess_candidates([(0.0, list(bits), 1.0)])
             assert p.evaluate_global_solution(list(bits)) == pytest.approx(
-                -weight, rel=0, abs=len(bits) * p._tie_step
+                energy, rel=0, abs=len(bits) * p._tie_step
             )
 
     def test_valid_solution_beats_an_invalid_one_with_the_same_repair(self):
@@ -644,7 +648,9 @@ class TestMaxWeightMatchingProblem:
         solution = p.extend_solution([0] * len(p._edges), prog_id, [0, 1])
 
         assert p.evaluate_global_solution(solution) == pytest.approx(-5.0)
-        assert p.postprocess_candidates([(0.0, solution)]) == [([(1, 2), (5, 6)], 5.0)]
+        assert p.postprocess_candidates([(0.0, solution, 1.0)]) == [
+            SolutionEntry("0110", 1.0, [(1, 2), (5, 6)], -5.0)
+        ]
 
     @pytest.mark.parametrize("algorithm", _PARTITION_ALGORITHMS)
     def test_partitions_without_an_internal_conflict_are_settled_classically(
@@ -783,11 +789,12 @@ class TestMaxWeightMatchingProblem:
         sol[edges_map[(0, 1)]] = 1
         sol[edges_map[(1, 2)]] = 1
 
-        with pytest.warns(UserWarning, match="was not a valid matching"):
-            matching, weight = p.postprocess_candidates([(-4.5, sol)])[0]
+        entry = p.postprocess_candidates([(-4.5, sol, 1.0)])[0]
         # Should be repaired and cleaned up
-        assert is_valid_matching(matching)
-        assert weight > 0
+        assert is_valid_matching(entry.decoded)
+        assert entry.energy < 0
+        assert p.decode_fn(entry.bitstring) == entry.decoded
+        assert entry.energy == p.compute_energy(entry.bitstring)
 
     def test_compute_energy_uses_edge_weights(self, triangle_graph):
         p = MaxWeightMatchingProblem(triangle_graph)
@@ -813,10 +820,9 @@ class TestMaxWeightMatchingProblem:
         assert p.evaluate_global_solution([1, 0, 1]) == pytest.approx(-2.0)
         assert p.evaluate_global_solution([1, 1, 0]) == pytest.approx(-1.0)
         assert _repair_matching([0, 1], p._edges, p._weights) == [0]
-        with pytest.warns(UserWarning, match="was not a valid matching"):
-            (matching, weight), *_ = p.postprocess_candidates([(0.0, [1, 1, 0])])
-        assert matching == [(0, 1), (2, 3)]
-        assert weight == pytest.approx(2.0)
+        (entry, *_) = p.postprocess_candidates([(0.0, [1, 1, 0], 1.0)])
+        assert entry.decoded == [(0, 1), (2, 3)]
+        assert entry.energy == pytest.approx(-2.0)
 
     @pytest.mark.filterwarnings("error")
     def test_postprocess_sorts_valid_candidates_by_weight_without_warning(
@@ -826,18 +832,26 @@ class TestMaxWeightMatchingProblem:
         light = _select_edges(p, [(0, 2)])
         heavy = _select_edges(p, [(1, 2), (0, 3)])
 
-        out = p.postprocess_candidates([(0.0, light), (0.0, heavy)])
+        out = p.postprocess_candidates([(0.0, light, 0.25), (0.0, heavy, 0.75)])
 
-        assert out == [([(0, 3), (1, 2)], 9.0), ([(0, 2)], 1.0)]
+        assert matchings_and_weights(out) == [([(0, 3), (1, 2)], 9.0), ([(0, 2)], 1.0)]
+        assert [entry.prob for entry in out] == [0.75, 0.25]
 
-    def test_finalize_returns_tuple(self, path_graph):
+    def test_finalize_returns_a_solution_entry(self, path_graph):
         p = MaxWeightMatchingProblem(path_graph)
-        result = p.postprocess_candidates([(-1.0, [1, 0, 0])])[0]
-        assert isinstance(result, tuple)
-        assert len(result) == 2
-        edges, weight = result
-        assert isinstance(edges, list)
-        assert isinstance(weight, float)
+        result = p.postprocess_candidates([(-1.0, [1, 0, 0], 1.0)])[0]
+        assert isinstance(result, SolutionEntry)
+        assert len(result.bitstring) == len(p._edges)
+        assert isinstance(result.decoded, list)
+        assert isinstance(result.energy, float)
+
+    def test_candidates_of_one_matching_sum_their_probabilities(self, path_graph):
+        p = MaxWeightMatchingProblem(path_graph, use_classical_cleanup=False)
+        sol = _select_edges(p, [(0, 1), (2, 3)])
+
+        (entry,) = p.postprocess_candidates([(0.0, sol, 0.25), (0.0, sol[:], 0.5)])
+
+        assert entry.prob == 0.75
 
     def test_qubits_follow_sorted_node_positions(self):
         """Edge qubits are ordered by endpoint positions, not networkx edge order."""
@@ -859,8 +873,8 @@ class TestMaxWeightMatchingProblem:
         assert p._labelled_edges == [("d", "a"), ("a", ("t", 1)), (("t", 1), "b")]
         assert p.decode_fn("101") == [("d", "a"), (("t", 1), "b")]
         assert p.compute_energy("101") == pytest.approx(-4.0)
-        assert p.postprocess_candidates([(0.0, [0, 0, 0])]) == [
-            ([("d", "a"), (("t", 1), "b")], 4.0)
+        assert p.postprocess_candidates([(0.0, [0, 0, 0], 1.0)]) == [
+            SolutionEntry("101", 1.0, [("d", "a"), (("t", 1), "b")], -4.0)
         ]
 
 
@@ -877,10 +891,10 @@ class TestMaxWeightMatchingProblemStrict:
         cleanup_spy = mocker.spy(_matching_module, "_fill_unmatched_nodes")
 
         sol = _select_edges(p, [(0, 1), (2, 3)])
-        edges, weight = p.postprocess_candidates([(-99.0, sol)], strict=True)[0]
+        entry = p.postprocess_candidates([(-99.0, sol, 1.0)], strict=True)[0]
 
-        assert is_valid_matching(edges)
-        assert weight == pytest.approx(2.0)
+        assert is_valid_matching(entry.decoded)
+        assert entry.energy == pytest.approx(-2.0)
         assert repair_spy.call_count == 0
         assert cleanup_spy.call_count == 0
 
@@ -893,7 +907,7 @@ class TestMaxWeightMatchingProblemStrict:
         sol = _select_edges(p, [(0, 1), (1, 2)])
 
         with pytest.warns(UserWarning, match="No valid matching candidates"):
-            out = p.postprocess_candidates([(-99.0, sol)], strict=True)
+            out = p.postprocess_candidates([(-99.0, sol, 1.0)], strict=True)
 
         assert out == []
         assert repair_spy.call_count == 0
@@ -901,20 +915,21 @@ class TestMaxWeightMatchingProblemStrict:
 
     def test_strict_empty_matching(self, path_graph):
         p = MaxWeightMatchingProblem(path_graph)
-        edges, weight = p.postprocess_candidates(
-            [(0.0, [0] * len(p._edges))], strict=True
+        entry = p.postprocess_candidates(
+            [(0.0, [0] * len(p._edges), 1.0)], strict=True
         )[0]
-        assert edges == []
-        assert weight == 0.0
+        assert entry.decoded == []
+        assert entry.bitstring == "0" * len(p._edges)
+        assert entry.energy == 0.0
 
     def test_strict_raw_weight_handles_signed_weights(self):
         G = nx.Graph()
         G.add_weighted_edges_from([(0, 1, 1e16), (2, 3, -1e16), (4, 5, 1.0)])
         p = MaxWeightMatchingProblem(G)
         sol = _select_edges(p, [(0, 1), (2, 3), (4, 5)])
-        edges, weight = p.postprocess_candidates([(0.0, sol)], strict=True)[0]
-        assert len(edges) == 3
-        assert weight == pytest.approx(1.0, abs=0.0)
+        entry = p.postprocess_candidates([(0.0, sol, 1.0)], strict=True)[0]
+        assert len(entry.decoded) == 3
+        assert entry.energy == pytest.approx(-1.0, abs=0.0)
 
     def test_format_top_strict_filters_invalid_without_repair_or_cleanup(
         self, mocker, path_graph
@@ -925,34 +940,31 @@ class TestMaxWeightMatchingProblemStrict:
 
         invalid = _select_edges(p, [(0, 1), (1, 2)])
         valid = _select_edges(p, [(0, 1), (2, 3)])
-        out = p.postprocess_candidates([(-99.0, invalid), (-2.0, valid)], strict=True)
+        out = p.postprocess_candidates(
+            [(-99.0, invalid, 0.5), (-2.0, valid, 0.25)], strict=True
+        )
 
         assert repair_spy.call_count == 0
         assert cleanup_spy.call_count == 0
-        assert out == [([(0, 1), (2, 3)], 2.0)]
+        assert matchings_and_weights(out) == [([(0, 1), (2, 3)], 2.0)]
+        assert out[0].prob == 0.25
 
     def test_format_top_strict_all_valid(self, path_graph):
         p = MaxWeightMatchingProblem(path_graph)
         a = _select_edges(p, [(0, 1)])
         b = _select_edges(p, [(2, 3)])
-        out = p.postprocess_candidates([(-1.0, a), (-1.0, b)], strict=True)
+        out = p.postprocess_candidates([(-1.0, a, 0.5), (-1.0, b, 0.5)], strict=True)
         assert len(out) == 2
-        assert all(is_valid_matching(edges) for edges, _ in out)
+        assert all(is_valid_matching(entry.decoded) for entry in out)
 
     def test_format_top_strict_all_invalid_returns_empty_with_warning(self, path_graph):
         p = MaxWeightMatchingProblem(path_graph)
         invalid = _select_edges(p, [(0, 1), (1, 2)])
 
         with pytest.warns(UserWarning, match="No valid matching candidates"):
-            out = p.postprocess_candidates([(-99.0, invalid)], strict=True)
+            out = p.postprocess_candidates([(-99.0, invalid, 1.0)], strict=True)
 
         assert out == []
-
-    def test_format_top_strict_dedupes(self, path_graph):
-        p = MaxWeightMatchingProblem(path_graph)
-        sol = _select_edges(p, [(0, 1), (2, 3)])
-        out = p.postprocess_candidates([(-2.0, sol), (-2.0, sol[:])], strict=True)
-        assert len(out) == 1
 
     def test_format_top_strict_does_not_backfill_beyond_given_results(self, path_graph):
         p = MaxWeightMatchingProblem(path_graph)
@@ -960,11 +972,13 @@ class TestMaxWeightMatchingProblemStrict:
         later_valid = _select_edges(p, [(0, 1), (2, 3)])
 
         with pytest.warns(UserWarning, match="No valid matching candidates"):
-            out = p.postprocess_candidates([(-99.0, invalid)], strict=True)
+            out = p.postprocess_candidates([(-99.0, invalid, 1.0)], strict=True)
 
         assert out == []
-        assert p.postprocess_candidates(
-            [(-99.0, invalid), (-2.0, later_valid)], strict=True
+        assert matchings_and_weights(
+            p.postprocess_candidates(
+                [(-99.0, invalid, 1.0), (-2.0, later_valid, 1.0)], strict=True
+            )
         ) == [([(0, 1), (2, 3)], 2.0)]
 
 
@@ -1058,7 +1072,6 @@ def test_rx_matching_decomposes_like_nx_twin(make_graph, algorithm):
         assert sub.cost_hamiltonian == nx_subs[prog_id].cost_hamiltonian
 
 
-@pytest.mark.filterwarnings("ignore:At least one partition aggregate")
 @pytest.mark.filterwarnings("ignore:No valid matching candidates")
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("use_classical_cleanup", [True, False])
@@ -1071,7 +1084,8 @@ def test_rx_matching_postprocesses_like_nx_twin(
     )
     rng = np.random.default_rng(0)
     candidates = [
-        (0.0, rng.integers(0, 2, len(rx_problem._edges)).tolist()) for _ in range(8)
+        (0.0, rng.integers(0, 2, len(rx_problem._edges)).tolist(), 0.125)
+        for _ in range(8)
     ]
 
     assert rx_problem.postprocess_candidates(
@@ -1153,9 +1167,6 @@ class TestMaxWeightMatchingProblemE2E:
         quantum_weight = sum(G[u][v]["weight"] for u, v in decoded)
         assert quantum_weight >= 0.5 * classical_weight
 
-    @pytest.mark.filterwarnings(
-        "ignore:At least one partition aggregate was not a valid matching"
-    )
     def test_partitioned_e2e(self, default_test_simulator):
         """E2E: Partitioned matching produces a valid, positive-weight result."""
         G = nx.gnm_random_graph(10, 15, seed=42)
@@ -1182,16 +1193,20 @@ class TestMaxWeightMatchingProblemE2E:
 
         ensemble.run()
 
-        matching, weight = ensemble.aggregate_results()
-        assert is_valid_matching(matching)
-        assert len(matching) > 0
+        best = ensemble.aggregate_results()
+        weight = -best.energy
+        assert is_valid_matching(best.decoded)
+        assert len(best.decoded) > 0
+        assert problem.decode_fn(best.bitstring) == best.decoded
+        assert len(best.bitstring) == len(problem._edges)
+        assert 0.0 < best.prob <= 1.0
 
         # All returned edges must exist in the original graph
-        for u, v in matching:
+        for u, v in best.decoded:
             assert G.has_edge(u, v)
 
         # Weight must be consistent with the edges
-        expected_weight = sum(G[u][v]["weight"] for u, v in matching)
+        expected_weight = sum(G[u][v]["weight"] for u, v in best.decoded)
         assert weight == pytest.approx(expected_weight)
 
         # Should achieve at least some fraction of classical optimal

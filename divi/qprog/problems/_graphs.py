@@ -5,8 +5,8 @@
 """Graph problem classes for QAOA."""
 
 import itertools
-from collections import Counter
-from collections.abc import Callable, Hashable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from functools import cached_property
 from typing import Any
 from warnings import warn
@@ -25,8 +25,9 @@ from divi.qprog.initial_states import (
     SuperpositionState,
     ZerosState,
 )
+from divi.qprog.mixins import SolutionEntry
 
-from ._base import QAOAProblem, place_by_coupling
+from ._base import QAOAProblem, _build_selection_bitstring, place_by_coupling
 from ._graph_hamiltonians import (
     _build_vertex_subset_cost,
     _edge_weight,
@@ -51,6 +52,41 @@ from ._types import GraphProblemTypes
 def _selected_wires(bitstring: str, n_wires: int) -> list[int]:
     """Positions set to ``1`` in ``bitstring``, ignoring bits past the last wire."""
     return [idx for idx, bit in enumerate(bitstring) if bit == "1" and idx < n_wires]
+
+
+def _pick_until_cleared(
+    counts: dict[int, int], partners: Mapping[int, list[int]]
+) -> list[int]:
+    """Qubits picked by largest count, lowest on ties, until none is left; a pick
+    lowers each of its ``partners`` by one."""
+    counts = dict(counts)
+    picked = []
+    while counts:
+        qubit = max(counts, key=lambda q: (counts[q], -q))
+        del counts[qubit]
+        picked.append(qubit)
+        for partner in partners.get(qubit, ()):
+            if partner in counts:
+                counts[partner] -= 1
+                if counts[partner] == 0:
+                    del counts[partner]
+    return picked
+
+
+def _count_edges(
+    edges: Iterable[tuple[int, int]], self_loop_count: int
+) -> tuple[dict[int, int], dict[int, list[int]]]:
+    """Per-qubit edge counts and partners; a self-loop counts ``self_loop_count``."""
+    counts: Counter[int] = Counter()
+    partners: defaultdict[int, list[int]] = defaultdict(list)
+    for u, v in edges:
+        if u == v:
+            counts[u] += self_loop_count
+        else:
+            for qubit, other in ((u, v), (v, u)):
+                counts[qubit] += 1
+                partners[qubit].append(other)
+    return counts, partners
 
 
 class GraphProblemBase(QAOAProblem):
@@ -310,13 +346,18 @@ class GraphProblemBase(QAOAProblem):
         return float(coeffs @ (1 - 2 * parities))
 
     def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[list[int], float]]:
-        nodes = self._wire_labels
-        return [
-            ([nodes[i] for i in np.flatnonzero(self._fill_isolated(solution))], score)
-            for score, solution in candidates
-        ]
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
+        return self._merge_entries(
+            (
+                ("".join(map(str, self._fill_isolated(solution))), prob, score)
+                for score, solution, prob in candidates
+            ),
+            self.decode_fn,
+        )
 
 
 class MaxCutProblem(GraphProblemBase):
@@ -434,36 +475,29 @@ class _VertexSubsetProblem(GraphProblemBase):
         return self._penalised_cost
 
     def postprocess_candidates(
-        self, candidates: Sequence[tuple[float, list[int]]], *, strict: bool = False
-    ) -> list[tuple[list, float]]:
-        """Distinct feasible ``(nodes, objective)`` pairs, best first.
+        self,
+        candidates: Sequence[tuple[float, list[int], float]],
+        *,
+        strict: bool = False,
+    ) -> list[SolutionEntry]:
+        """Distinct feasible solutions, best first.
 
         Infeasible candidates are repaired greedily, or dropped when ``strict``
-        is set. The objective is :meth:`compute_energy`.
+        is set. The energy is :meth:`compute_energy`.
         """
         n_qubits = len(self._wire_labels)
-        results: dict[str, tuple[list, float]] = {}
-        for _, solution in candidates:
+        samples = []
+        for _, solution, prob in candidates:
             selected = set(np.flatnonzero(self._fill_isolated(solution)).tolist())
-            if not self.is_feasible(self._to_bitstring(selected, n_qubits)):
+            bitstring = _build_selection_bitstring(selected, n_qubits)
+            if not self.is_feasible(bitstring):
                 if strict:
                     continue
-                selected = self._repair_selection(selected)
-            bitstring = self._to_bitstring(selected, n_qubits)
-            results[bitstring] = (
-                self.decode_fn(bitstring),
-                self.compute_energy(bitstring),
-            )
-        return sorted(results.values(), key=lambda entry: entry[1])
-
-    @staticmethod
-    def _to_bitstring(selected: set[int], n_qubits: int) -> str:
-        return "".join("1" if qubit in selected else "0" for qubit in range(n_qubits))
-
-    @staticmethod
-    def _pick_by_count(counts: Counter) -> int:
-        """The qubit with the largest count, the lowest position on ties."""
-        return max(counts, key=lambda qubit: (counts[qubit], -qubit))
+                bitstring = _build_selection_bitstring(
+                    self._repair_selection(selected), n_qubits
+                )
+            samples.append((bitstring, prob, self.compute_energy(bitstring)))
+        return self._merge_entries(samples, self.decode_fn)
 
 
 class MaxCliqueProblem(_VertexSubsetProblem):
@@ -513,17 +547,13 @@ class MaxCliqueProblem(_VertexSubsetProblem):
 
     def _repair_selection(self, selected: set[int]) -> set[int]:
         """Drop the node with the most non-neighbours until a clique remains."""
-        selected = set(selected)
-        while True:
-            missing = Counter(
-                qubit
-                for pair in itertools.combinations(sorted(selected), 2)
-                if pair not in self._adjacent_pairs
-                for qubit in pair
-            )
-            if not missing:
-                return selected
-            selected.discard(self._pick_by_count(missing))
+        missing = (
+            pair
+            for pair in itertools.combinations(sorted(selected), 2)
+            if pair not in self._adjacent_pairs
+        )
+        counts, partners = _count_edges(missing, self_loop_count=1)
+        return selected.difference(_pick_until_cleared(counts, partners))
 
 
 class MaxIndependentSetProblem(_VertexSubsetProblem):
@@ -554,17 +584,11 @@ class MaxIndependentSetProblem(_VertexSubsetProblem):
 
     def _repair_selection(self, selected: set[int]) -> set[int]:
         """Drop the node in the most conflicts until no edge has both ends selected."""
-        selected = set(selected)
-        while True:
-            conflicts = Counter(
-                qubit
-                for edge in self._qubit_edges
-                if all(end in selected for end in edge)
-                for qubit in edge
-            )
-            if not conflicts:
-                return selected
-            selected.discard(self._pick_by_count(conflicts))
+        inside = (
+            (u, v) for u, v in self._qubit_edges if u in selected and v in selected
+        )
+        counts, partners = _count_edges(inside, self_loop_count=2)
+        return selected.difference(_pick_until_cleared(counts, partners))
 
 
 class MinVertexCoverProblem(_VertexSubsetProblem):
@@ -595,17 +619,13 @@ class MinVertexCoverProblem(_VertexSubsetProblem):
 
     def _repair_selection(self, selected: set[int]) -> set[int]:
         """Add the node covering the most uncovered edges until every edge is covered."""
-        selected = set(selected)
-        while True:
-            uncovered = Counter(
-                qubit
-                for edge in self._qubit_edges
-                if not any(end in selected for end in edge)
-                for qubit in set(edge)
-            )
-            if not uncovered:
-                return selected
-            selected.add(self._pick_by_count(uncovered))
+        uncovered = (
+            (u, v)
+            for u, v in self._qubit_edges
+            if u not in selected and v not in selected
+        )
+        counts, partners = _count_edges(uncovered, self_loop_count=1)
+        return selected.union(_pick_until_cleared(counts, partners))
 
 
 class MaxWeightCycleProblem(GraphProblemBase):
