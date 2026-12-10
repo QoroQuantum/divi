@@ -30,10 +30,15 @@ from divi.hamiltonians import (
     qubo_to_ising,
     x_mixer,
 )
+from divi.hamiltonians._ising import (
+    _convert_array_to_bitstrings,
+    _convert_bitstrings_to_array,
+)
 from divi.hamiltonians._polynomial import (
     _binary_polynomial_gradient,
     _evaluate_binary_polynomial,
     _sum_poly_rows_exactly_jit,
+    _sum_poly_rows_jit,
 )
 from divi.hamiltonians._term_ops import _require_qiskit_num_qubits
 
@@ -196,9 +201,9 @@ class BinaryOptimizationProblem(QAOAProblem):
     ``constraints`` (:class:`~divi.qprog.problems.LinearConstraint`) join the
     penalty component. Slack qubits follow the decision variables when those
     have integer labels.
-    :attr:`decode_fn` drops the slack, :meth:`is_feasible` checks the
-    constraints and the ``penalty``, and :meth:`compute_energy` returns the
-    objective alone.
+    :meth:`extract_assignments` drops the slack from measured bitstrings;
+    :meth:`is_feasible` checks the constraints and the ``penalty`` and
+    :meth:`compute_energy` returns the objective alone, both on assignments.
     Constraints cannot be combined with a ``decomposer``.
 
     Args:
@@ -389,59 +394,58 @@ class BinaryOptimizationProblem(QAOAProblem):
         """The linear constraints passed at construction, keyed by the problem's variables."""
         return self._constraints
 
-    def _check_widths(self, bitstrings: Sequence[str]) -> None:
-        """Raise unless every bitstring holds one bit per qubit, slack included."""
-        n_qubits = self._ising.n_qubits
-        if wrong := next((b for b in bitstrings if len(b) != n_qubits), None):
+    def _parse_assignments(self, bitstrings: Sequence[str]) -> npt.NDArray[np.uint8]:
+        """``(len(bitstrings), n_decision_vars)`` 0/1 array of assignments."""
+        n_vars = len(self._decision_vars)
+        if wrong := next((b for b in bitstrings if len(b) != n_vars), None):
             raise ValueError(
-                f"Expected a bitstring of {n_qubits} bits, one per qubit including "
-                f"slack, got {len(wrong)}."
+                f"Expected an assignment of {n_vars} bits, one per decision "
+                f"variable, got {len(wrong)}."
             )
+        return _convert_bitstrings_to_array(bitstrings, n_vars)
 
-    def _assignment(self, bitstring: str) -> dict[Hashable, int]:
-        """Values of every canonical variable (decision and slack) in ``bitstring``."""
-        self._check_widths([bitstring])
-        values = self._ising.encoding.decode_fn(bitstring)
-        return dict(zip(self._canonical_problem.variable_order, values.tolist()))
+    @cached_property
+    def _decision_columns(self) -> npt.NDArray[np.intp]:
+        """Canonical-order position of each decision variable."""
+        idx = self._canonical_problem.variable_to_idx
+        return np.array([idx[v] for v in self._decision_vars], dtype=np.intp)
 
-    def _complete_bitstring(self, decision: Mapping[Hashable, int]) -> str:
-        """Bitstring for a decision assignment, with the slack that zeroes its penalty."""
-        return "".join(map(str, self._complete_bits(decision)))
+    def _project_assignments(self, values: npt.ArrayLike) -> list[str]:
+        """Assignments of rows of canonical-order 0/1 variable values."""
+        return _convert_array_to_bitstrings(
+            np.asarray(values)[:, self._decision_columns]
+        )
 
-    def _complete_bits(self, decision: Mapping[Hashable, int]) -> list[int]:
-        """Bits, one per qubit, for a decision assignment with its slack."""
-        values: dict[Hashable, int] = {v: int(decision[v]) for v in self._decision_vars}
+    def extract_assignments(self, bitstrings: Sequence[str]) -> list[str]:
+        """Decision-variable bits of each measured bitstring, without constraint
+        slack or quadratization ancilla qubits."""
+        return self._project_assignments(self._ising.encoding.decode(bitstrings))
+
+    def _complete_bits(self, assignment: str) -> list[int]:
+        """Bits, one per canonical variable, for an assignment with its slack."""
+        values: dict[Hashable, int] = dict(
+            zip(self._decision_vars, map(int, assignment))
+        )
         for slack in self._slacks:
             values.update(slack.bits(values))
         idx = self._canonical_problem.variable_to_idx
-        if self._ising.n_qubits != len(idx):
-            raise NotImplementedError(
-                "Completing a bitstring requires the native Hamiltonian builder."
-            )
         bits = [0] * len(idx)
         for var, value in values.items():
             bits[idx[var]] = value
         return bits
 
-    def _solution_key(self, bitstring: str) -> Hashable:
-        """The decision-variable values, ignoring slack and quadratization ancillas."""
-        assignment = self._assignment(bitstring)
-        return tuple(assignment[v] for v in self._decision_vars)
-
     def is_feasible(self, bitstring: str) -> bool:
-        """Whether ``bitstring`` satisfies every constraint, before rounding, and
-        zeroes the ``penalty``.
+        """Whether the assignment satisfies every constraint, before rounding,
+        and zeroes the ``penalty``.
 
         Always ``True`` when the problem has neither ``constraints`` nor ``penalty``.
         """
-        if self._constraints:
-            assignment = self._assignment(bitstring)
-            if not all(c.is_satisfied(assignment) for c in self._constraints):
-                return False
-        if self._extra_penalty is None:
+        if not self._constraints and self._extra_penalty is None:
             return True
-        self._check_widths([bitstring])
-        values = self._ising.encoding.decode([bitstring])
+        values = self._parse_assignments([bitstring])
+        assignment = dict(zip(self._decision_vars, values[0].tolist()))
+        if not all(c.is_satisfied(assignment) for c in self._constraints):
+            return False
         return bool(self._zeroes_penalty(values)[0])
 
     def compute_energy(self, bitstring: str) -> float:
@@ -451,28 +455,28 @@ class BinaryOptimizationProblem(QAOAProblem):
 
     @cached_property
     def _objective_terms(self) -> CompiledBinaryPolynomial:
-        """The objective compiled over the canonical problem's variables, the
-        columns :meth:`IsingEncoding.decode` returns."""
-        return self._compile_on_canonical_columns(self._objective_canonical_problem)
+        """The objective compiled over the decision variables, the columns of
+        :meth:`_parse_assignments`."""
+        return self._compile_on_decision_columns(self._objective_canonical_problem)
 
     @cached_property
     def _penalty_terms(self) -> CompiledBinaryPolynomial | None:
         """The ``penalty`` compiled like :attr:`_objective_terms`, or ``None``."""
         if self._extra_penalty is None:
             return None
-        return self._compile_on_canonical_columns(self._extra_penalty)
+        return self._compile_on_decision_columns(self._extra_penalty)
 
-    def _compile_on_canonical_columns(
+    def _compile_on_decision_columns(
         self, problem: BinaryPolynomialProblem
     ) -> CompiledBinaryPolynomial:
-        """``problem`` compiled with its variables mapped to canonical columns."""
+        """``problem`` compiled with its variables mapped to decision columns."""
         term_indices, term_offsets, coeffs, constant = compile_problem(problem)
-        column = self._canonical_problem.variable_to_idx
+        column = {v: i for i, v in enumerate(self._decision_vars)}
         remap = np.array([column[v] for v in problem.variable_order], dtype=np.int32)
         return remap[term_indices], term_offsets, coeffs, constant
 
     def _zeroes_penalty(self, values: npt.NDArray) -> npt.NDArray[np.bool_]:
-        """Whether each row of decoded ``values`` gives the ``penalty`` the value 0,
+        """Whether each row of assignment ``values`` gives the ``penalty`` the value 0,
         to a tolerance relative to its coefficients.
 
         Warns when the penalty is negative on a row.
@@ -492,22 +496,40 @@ class BinaryOptimizationProblem(QAOAProblem):
             )
         return np.abs(penalties) <= tol
 
-    def _compute_objective_energies(self, bitstrings: Sequence[str]) -> list[float]:
+    def _compute_objective_energies(
+        self, bitstrings: Sequence[str], n: int | None = None
+    ) -> list[float]:
         """:meth:`compute_energy` of each bitstring, summed exactly as
-        ``math.fsum`` sums the terms."""
-        self._check_widths(bitstrings)
-        values = self._ising.encoding.decode(bitstrings)
-        return _sum_poly_rows_exactly_jit(values, *self._objective_terms).tolist()
+        ``math.fsum`` sums the terms.
 
-    def _compute_energies(self, bitstrings: Sequence[str]) -> Sequence[float | None]:
-        """Vectorised over ``bitstrings``, unless a subclass redefines the energy
-        or the bitstring decoding."""
-        if any(
-            getattr(type(self), name) is not getattr(BinaryOptimizationProblem, name)
-            for name in ("compute_energy", "_assignment")
-        ):
-            return super()._compute_energies(bitstrings)
-        return self._compute_objective_energies(bitstrings)
+        With ``n``, only rows that can be among the ``n`` lowest are summed
+        exactly; the rest keep an in-order sum, which the rounding-error bound
+        keeps above every exactly summed one.
+        """
+        values = self._parse_assignments(bitstrings)
+        if n is None or n >= len(values):
+            return _sum_poly_rows_exactly_jit(values, *self._objective_terms).tolist()
+        energies = _sum_poly_rows_jit(values, *self._objective_terms)
+        if n == 0:
+            return energies.tolist()
+        *_, coeffs, constant = self._objective_terms
+        u = np.finfo(np.float64).eps / 2
+        gamma = (coeffs.size + 1) * u / (1 - (coeffs.size + 1) * u)
+        bound = gamma * (abs(constant) + float(np.abs(coeffs).sum()))
+        cutoff = np.partition(energies, n - 1)[n - 1]
+        near = energies <= cutoff + 2 * bound + 4 * u * abs(cutoff)
+        energies[near] = _sum_poly_rows_exactly_jit(
+            values[near], *self._objective_terms
+        )
+        return energies.tolist()
+
+    def _compute_energies(
+        self, bitstrings: Sequence[str], n: int | None = None
+    ) -> Sequence[float | None]:
+        """Vectorised over ``bitstrings``, unless a subclass redefines the energy."""
+        if type(self).compute_energy is not BinaryOptimizationProblem.compute_energy:
+            return super()._compute_energies(bitstrings, n)
+        return self._compute_objective_energies(bitstrings, n)
 
     @cached_property
     def _relaxation(
@@ -536,7 +558,8 @@ class BinaryOptimizationProblem(QAOAProblem):
     ) -> tuple[
         npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]
     ]:
-        """One row per constraint, and the range each row's activity must lie in."""
+        """One row per constraint over the decision variables, and the range each
+        row's activity must lie in."""
         low, high = (
             np.array(
                 [c._compute_feasible_range() for c in self._constraints],
@@ -545,7 +568,8 @@ class BinaryOptimizationProblem(QAOAProblem):
             .reshape(-1, 2)
             .T
         )
-        return self._build_rows(c.coefficients for c in self._constraints), low, high
+        rows = self._build_rows(c.coefficients for c in self._constraints)
+        return rows[:, self._decision_columns], low, high
 
     def _build_rows(
         self, coefficient_maps: Iterable[Mapping[Hashable, float]]
@@ -559,31 +583,17 @@ class BinaryOptimizationProblem(QAOAProblem):
                 row[idx[var]] = coeff
         return rows
 
-    def _feasible_solution_keys(
+    def _feasible_mask(
         self, bitstrings: Sequence[str]
-    ) -> list[Hashable | None]:
-        """Vectorised over ``bitstrings``, unless a subclass redefines
-        feasibility, the solution key or the bitstring decoding."""
-        if any(
-            getattr(type(self), name) is not getattr(BinaryOptimizationProblem, name)
-            for name in ("is_feasible", "_solution_key", "_assignment")
-        ):
-            return super()._feasible_solution_keys(bitstrings)
+    ) -> Sequence[bool] | npt.NDArray[np.bool_]:
+        """Vectorised over ``bitstrings``, unless a subclass redefines feasibility."""
+        if type(self).is_feasible is not BinaryOptimizationProblem.is_feasible:
+            return super()._feasible_mask(bitstrings)
         rows, low, high = self._constraint_matrix
-        values = self._ising.encoding.decode(bitstrings)
+        values = self._parse_assignments(bitstrings)
         activity = values @ rows.T
-        feasible = np.flatnonzero(
-            np.all((activity >= low) & (activity <= high), axis=1)
-            & self._zeroes_penalty(values)
-        )
-        idx = self._canonical_problem.variable_to_idx
-        decision = [idx[v] for v in self._decision_vars]
-        keys: list[Hashable | None] = [None] * len(bitstrings)
-        for row, key in zip(
-            feasible.tolist(), values[np.ix_(feasible, decision)].tolist()
-        ):
-            keys[row] = tuple(key)
-        return keys
+        feasible = np.all((activity >= low) & (activity <= high), axis=1)
+        return feasible & self._zeroes_penalty(values)
 
     def relaxed_energy(self, x: npt.ArrayLike) -> float | npt.NDArray[np.float64]:
         """The penalised energy at continuous variable values ``x`` in ``[0, 1]``.
@@ -635,23 +645,17 @@ class BinaryOptimizationProblem(QAOAProblem):
 
     @property
     def decode_fn(self) -> Callable[[str], Any]:
-        """Decode a measurement bitstring to the original variable assignment.
+        """Decode an assignment bitstring to the original variable values.
 
         For problems built from named variables (e.g. a BQM with
         non-integer keys), the result is a ``dict`` mapping the original
-        variable names to their bit values. For integer-indexed
-        problems, returns the encoding's raw bitstring projection.
-        Constraint slack variables are omitted in both cases.
+        variable names to their bit values; for integer-indexed problems, an
+        ``int32`` array.
         """
-        base_decode = self._ising.encoding.decode_fn
         labels = self._decision_vars
-        decode = base_decode
-        if self._slack_variables:
-            idx = self._canonical_problem.variable_to_idx
-            positions = np.array([idx[v] for v in labels], dtype=int)
 
-            def decode(bitstring: str) -> np.ndarray:
-                return base_decode(bitstring)[positions]
+        def decode(bitstring: str) -> np.ndarray:
+            return self._parse_assignments([bitstring])[0].astype(np.int32)
 
         if labels == tuple(range(len(labels))):
             return decode

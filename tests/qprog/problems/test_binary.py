@@ -188,9 +188,9 @@ class TestBinaryOptimizationProblem:
             penalty={(0, 1): 1.0},
         )
 
-        assert problem.is_feasible("011" + "00")
-        assert not problem.is_feasible("110" + "00")
-        assert not problem.is_feasible("111" + "00")
+        assert problem.is_feasible("011")
+        assert not problem.is_feasible("110")
+        assert not problem.is_feasible("111")
 
     def test_penalty_weight_must_be_finite(self):
         with pytest.raises(ValueError, match="penalty_weight must be finite"):
@@ -759,9 +759,8 @@ class TestQUBOInput:
         ).run()
 
         assert qaoa.best_loss == pytest.approx(constant, abs=1e-12)
-        assert problem.evaluate_global_solution(qaoa.solution) == pytest.approx(
-            constant
-        )
+        top = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+        assert problem.evaluate_global_solution(top.decoded) == pytest.approx(constant)
 
     def test_hubo_dict_initialization_native_builder(self, dummy_simulator):
         hubo = {
@@ -828,7 +827,7 @@ class TestQUBOInput:
 
         qaoa_problem.sample_solution()
 
-        sol = qaoa_problem.solution
+        sol = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0].decoded
         assert isinstance(sol, dict)
         assert set(sol.keys()) == set(qubo_problem.canonical_problem.variable_order)
         assert all(v == 1 for v in sol.values())
@@ -853,7 +852,8 @@ class TestQUBOInput:
         )
 
         qaoa_problem.run()
-        assert any(np.array_equal(qaoa_problem.solution, x) for x in exact_minima)
+        top = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0]
+        assert any(np.array_equal(top.decoded, x) for x in exact_minima)
 
     @pytest.mark.e2e
     def test_qubo_returns_correct_solution(self, default_test_simulator):
@@ -870,7 +870,8 @@ class TestQUBOInput:
 
         qaoa_problem.run()
 
-        np.testing.assert_equal(qaoa_problem.solution, QUBO_SOLUTION)
+        top = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0]
+        np.testing.assert_equal(top.decoded, QUBO_SOLUTION)
 
     @pytest.mark.e2e
     def test_qubo_e2e_checkpointing_resume(self, default_test_simulator, tmp_path):
@@ -916,7 +917,8 @@ class TestQUBOInput:
         qaoa_problem2.max_iterations = 12
         qaoa_problem2.run()
 
-        np.testing.assert_equal(qaoa_problem2.solution, QUBO_SOLUTION)
+        top = qaoa_problem2.get_top_solutions(n=1, include_decoded=True)[0]
+        np.testing.assert_equal(top.decoded, QUBO_SOLUTION)
         assert qaoa_problem2.current_iteration == 12
 
     @pytest.fixture
@@ -986,7 +988,8 @@ class TestQUBOInput:
 
         qaoa_problem.run()
 
-        assert qaoa_problem.solution == expected_solution
+        top = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0]
+        assert top.decoded == expected_solution
 
     @pytest.mark.e2e
     def test_binary_quadratic_model_e2e_checkpointing_resume(
@@ -1035,7 +1038,8 @@ class TestQUBOInput:
         qaoa_problem2.run()
 
         expected_solution = {"w": 1, "x": 0, "y": 1, "z": 0}
-        assert qaoa_problem2.solution == expected_solution
+        top = qaoa_problem2.get_top_solutions(n=1, include_decoded=True)[0]
+        assert top.decoded == expected_solution
         assert qaoa_problem2.current_iteration == 15
 
 

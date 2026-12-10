@@ -78,14 +78,18 @@ def _print_results_table(
     table.add_row(
         "Native",
         f"{qaoa_native.best_loss:.4f}",
-        format_assignment(qaoa_native.solution),
+        format_assignment(
+            qaoa_native.get_top_solutions(n=1, include_decoded=True)[0].decoded
+        ),
         str(qaoa_native.total_circuit_count),
     )
     for strength, qaoa_quad in qaoa_quad_runs:
         table.add_row(
             f"Quadratized (P={strength})",
             f"{qaoa_quad.best_loss:.4f}",
-            format_assignment(qaoa_quad.solution),
+            format_assignment(
+                qaoa_quad.get_top_solutions(n=1, include_decoded=True)[0].decoded
+            ),
             str(qaoa_quad.total_circuit_count),
         )
 

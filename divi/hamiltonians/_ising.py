@@ -36,6 +36,14 @@ def _convert_bitstrings_to_array(
     return (digits - ord("0")).reshape(len(bitstrings), width)
 
 
+def _convert_array_to_bitstrings(bits: npt.ArrayLike) -> list[str]:
+    """One bitstring per row of a 0/1 array."""
+    digits = np.ascontiguousarray(np.asarray(bits, dtype=np.uint8) + ord("0"))
+    n_rows, width = digits.shape
+    text = digits.tobytes().decode("ascii")
+    return [text[row * width : (row + 1) * width] for row in range(n_rows)]
+
+
 def _max_abs_input_coeff(problem: BinaryPolynomialProblem) -> float:
     """Largest absolute coefficient across all terms of ``problem`` (0.0 if empty)."""
     return max((abs(float(c)) for c in problem.terms.values()), default=0.0)

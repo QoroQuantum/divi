@@ -54,7 +54,11 @@ from divi.backends.characterization._characterization import (
     _wrap_response,
 )
 from divi.exceptions import CharacterizationFailedError, CharacterizationSubmitError
-from divi.qprog.problems import BinaryOptimizationProblem, MaxCutProblem
+from divi.qprog.problems import (
+    BinaryOptimizationProblem,
+    LinearConstraint,
+    MaxCutProblem,
+)
 from tests._helpers import exact_match
 from tests.backends._helpers import (
     http_response,
@@ -63,6 +67,7 @@ from tests.backends._helpers import (
     make_mock_status_response,
     patch_transport,
 )
+from tests.qprog.problems._helpers import penalty_at
 
 
 def _curve_entry(layers, gap_closed, gammas, betas):
@@ -1488,6 +1493,40 @@ class TestTopLevelCharacterize:
         assert service.characterize_and_validate.call_args.kwargs[
             "reference_states"
         ] == ["0100"]
+
+    def test_an_assignment_is_sent_with_the_slack_that_completes_it(self, mocker):
+        service = mocker.MagicMock()
+        service.characterize_and_validate.return_value = SAMPLE_RESPONSE
+        service._fetch_characterization_html.return_value = ""
+        problem = BinaryOptimizationProblem(
+            np.diag([-1.0, -2.0, -3.0]),
+            constraints=[LinearConstraint([1, 1, 1], "<=", 2)],
+        )
+
+        with pytest.warns(UserWarning, match="constant offset"):
+            characterize_and_validate(
+                problem, reference_states=["110"], service=service
+            )
+
+        (sent,) = service.characterize_and_validate.call_args.kwargs["reference_states"]
+        assert len(sent) == problem.canonical_problem.n_vars > 3
+        assert sent.startswith("110")
+        assert penalty_at(problem, sent) == pytest.approx(0.0, abs=1e-9)
+
+    def test_an_assignment_is_not_completed_for_a_wider_n_qubits(self, mocker):
+        service = mocker.MagicMock()
+        problem = BinaryOptimizationProblem(
+            np.diag([-1.0, -2.0, -3.0]),
+            constraints=[LinearConstraint([1, 1, 1], "<=", 2)],
+        )
+
+        with pytest.raises(ValueError, match="has 3 bits; expected 8 bits"):
+            characterize_and_validate(
+                problem,
+                reference_states=["110"],
+                service=service,
+                options=CharacterizationOptions(n_qubits=8),
+            )
 
     def test_n_qubits_below_problem_size_rejected(self, mocker):
         service = mocker.MagicMock()

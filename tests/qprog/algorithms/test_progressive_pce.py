@@ -18,7 +18,11 @@ from divi.qprog.algorithms._progressive_pce import _next_alpha
 from divi.qprog.checkpointing import CheckpointConfig, list_checkpoints
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.optimizers import MonteCarloOptimizer, ScipyMethod, ScipyOptimizer
-from divi.qprog.problems import BinaryOptimizationProblem, LinearConstraint
+from divi.qprog.problems import (
+    BinaryOptimizationProblem,
+    LinearConstraint,
+    PortfolioAllocationProblem,
+)
 from tests._helpers import exact_match
 from tests.qprog._program_contracts import verify_load_state_rejects_missing_state_key
 from tests.qprog.problems._helpers import PCE_QUBO_MATRIX
@@ -284,6 +288,24 @@ class TestProgressivePCE:
         assert any(entry["feasible"] for entry in later)
         [entry] = program.get_top_solutions()
         assert entry.bitstring.count("1") == 4
+
+    def test_step_feasibility_uses_the_problem_check(self, make_maestro_simulator):
+        """A portfolio's weight constraint is keyed by asset, not by bit."""
+        problem = PortfolioAllocationProblem(
+            np.array([0.10, 0.12, 0.08]),
+            np.diag([0.04, 0.05, 0.03]),
+            n_steps=3,
+            constraints=[LinearConstraint({0: 1}, "<=", 0.34)],
+        )
+        program = _progressive(make_maestro_simulator(), problem=problem, max_steps=2)
+
+        program.run()
+
+        result = next(
+            e for e in program.step_history if e["step"] == program.result_step
+        )
+        [entry] = program.get_top_solutions()
+        assert result["feasible"] == problem.is_feasible(entry.bitstring)
 
 
 class TestProgressivePCECheckpointing:

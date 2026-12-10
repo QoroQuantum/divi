@@ -91,7 +91,7 @@ def select_assets(backend, sigma: np.ndarray) -> None:
     _print_metrics("QAOA", names, problem.metrics(best.bitstring))
 
     x = "".join("1" if i in exact else "0" for i in range(len(MU)))
-    exact_bits = problem.repair_infeasible_bitstring(x + "0" * n_slack)[0]
+    exact_bits = problem.repair_infeasible_bitstring(x)[0]
     _print_metrics(
         "Exhaustive", ", ".join(TICKERS[i] for i in exact), problem.metrics(exact_bits)
     )

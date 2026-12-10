@@ -99,8 +99,12 @@ if __name__ == "__main__":
     depth_qdrift = f"{backend.average_depth():.1f} ± {backend.std_depth():.1f}"
 
     # --- Print comparison table ---
-    cut_exact = _cut_value(G, qaoa_exact.solution) if qaoa_exact.solution else 0
-    cut_qdrift = _cut_value(G, qaoa_qdrift.solution) if qaoa_qdrift.solution else 0
+    solution_exact = qaoa_exact.get_top_solutions(n=1, include_decoded=True)[0].decoded
+    solution_qdrift = qaoa_qdrift.get_top_solutions(n=1, include_decoded=True)[
+        0
+    ].decoded
+    cut_exact = _cut_value(G, solution_exact) if solution_exact else 0
+    cut_qdrift = _cut_value(G, solution_qdrift) if solution_qdrift else 0
 
     rows = [
         (
@@ -108,7 +112,7 @@ if __name__ == "__main__":
             qaoa_exact.best_loss,
             qaoa_exact.total_circuit_count,
             depth_exact,
-            qaoa_exact.solution,
+            solution_exact,
             cut_exact,
         ),
         (
@@ -116,7 +120,7 @@ if __name__ == "__main__":
             qaoa_qdrift.best_loss,
             qaoa_qdrift.total_circuit_count,
             depth_qdrift,
-            qaoa_qdrift.solution,
+            solution_qdrift,
             cut_qdrift,
         ),
     ]

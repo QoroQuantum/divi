@@ -235,7 +235,7 @@ class IterativeQAOA(QAOA):
         )
         iterative.run()
         print(iterative.best_depth)
-        print(iterative.solution)
+        print(iterative.get_top_solutions(n=1, include_decoded=True))
 
     Args:
         problem: A :class:`~divi.qprog.problems.QAOAProblem` instance providing the QAOA ingredients.

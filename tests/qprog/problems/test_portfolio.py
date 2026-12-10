@@ -27,8 +27,8 @@ from divi.qprog.problems import (
 from divi.qprog.problems._constraints import _UnreachableBoundError
 from tests.qprog.problems._helpers import (
     assert_penalty_zero_iff_feasible,
+    completed_penalty,
     n_slack,
-    penalty_at,
 )
 
 MU = np.array([0.10, 0.12, 0.08, 0.15])
@@ -129,13 +129,12 @@ def test_penalty_is_zero_exactly_on_feasible_portfolios(make, n_decision):
 )
 def test_repair_reaches_feasibility_with_matching_slack(make, n_decision):
     problem = make()
-    slack = "0" * n_slack(problem, n_decision)
     for head in _bits(n_decision):
-        repaired, decoded, energy = problem.repair_infeasible_bitstring(head + slack)
+        repaired, decoded, energy = problem.repair_infeasible_bitstring(head)
         assert problem.is_feasible(repaired), head
         np.testing.assert_allclose(decoded, problem.decode_fn(repaired))
         assert energy == pytest.approx(problem.compute_energy(repaired))
-        assert penalty_at(problem, repaired) == pytest.approx(0.0, abs=1e-9)
+        assert completed_penalty(problem, repaired) == pytest.approx(0.0, abs=1e-9)
 
 
 @pytest.mark.parametrize(
@@ -270,8 +269,7 @@ def test_repair_returns_no_energy_when_the_constraints_conflict():
             LinearConstraint({0: 1, 1: 1}, ">=", 1.0),
         ],
     )
-    slack = "0" * n_slack(problem, 4)
-    repaired, _, energy = problem.repair_infeasible_bitstring("0011" + slack)
+    repaired, _, energy = problem.repair_infeasible_bitstring("0011")
     assert energy is None
     assert not problem.is_feasible(repaired)
 
@@ -292,9 +290,8 @@ def _random_constraints(rng, n, total, cap):
 
 
 def _assert_repair_is_feasible_or_none(problem, n_decision):
-    slack = "0" * n_slack(problem, n_decision)
     for head in _bits(n_decision):
-        repaired, _, energy = problem.repair_infeasible_bitstring(head + slack)
+        repaired, _, energy = problem.repair_infeasible_bitstring(head)
         assert (energy is None) == (not problem.is_feasible(repaired)), head
         if energy is not None:
             assert energy == pytest.approx(problem.compute_energy(repaired))
@@ -350,8 +347,7 @@ def _only_a_double_swap_repairs():
 def test_repair_returns_none_when_double_transfers_are_capped(mocker):
     mocker.patch("divi.qprog.problems._portfolio._MAX_DOUBLE_TRANSFERS", 0)
     problem = _only_a_double_swap_repairs()
-    slack = "0" * n_slack(problem, 5)
-    repaired, _, energy = problem.repair_infeasible_bitstring("11000" + slack)
+    repaired, _, energy = problem.repair_infeasible_bitstring("11000")
     assert energy is None
     assert not problem.is_feasible(repaired)
 
@@ -369,15 +365,14 @@ class TestPortfolioSelection:
 
     def test_weight_constraints_apply_to_the_equal_weight_portfolio(self):
         problem = _make_selection(constraints=[ESG_FLOOR])
-        slack = "0" * n_slack(problem, 4)
         for head in _bits(4):
             x = np.array([int(b) for b in head])
             expected = x.sum() == 2 and ESG @ x / 2 >= 65
-            assert problem.is_feasible(head + slack) == expected
+            assert problem.is_feasible(head) == expected
 
     def test_decode_returns_held_indices(self):
         problem = _make_selection(constraints=[ESG_FLOOR])
-        assert problem.decode_fn("1010" + "0" * n_slack(problem, 4)) == [0, 2]
+        assert problem.decode_fn("1010") == [0, 2]
 
     def test_metrics_use_equal_weights(self):
         problem = _make_selection()
@@ -397,8 +392,7 @@ class TestPortfolioSelection:
 
     def test_repair_exchanges_two_holdings_when_single_swaps_stall(self):
         problem = _only_a_double_swap_repairs()
-        slack = "0" * n_slack(problem, 5)
-        repaired, held, energy = problem.repair_infeasible_bitstring("11000" + slack)
+        repaired, held, energy = problem.repair_infeasible_bitstring("11000")
         assert held == [2, 3]
         assert problem.is_feasible(repaired)
         assert energy is not None
@@ -514,7 +508,7 @@ class TestPortfolioSelection:
             _make_selection(**kwargs)
 
     def test_wrong_length_bitstring_raises(self):
-        with pytest.raises(ValueError, match="Expected a bitstring"):
+        with pytest.raises(ValueError, match="Expected an assignment"):
             _make_selection().decode_fn("10")
 
     @pytest.mark.parametrize(

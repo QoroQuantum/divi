@@ -191,6 +191,12 @@ def penalty_at(problem, bitstring: str) -> float:
     return polynomial_value(problem.penalty_canonical_problem.terms, assignment)
 
 
+def completed_penalty(problem, assignment: str) -> float:
+    """Penalty of an assignment with the slack that completes it."""
+    bits = problem._complete_bits(assignment)
+    return penalty_at(problem, "".join(map(str, bits)))
+
+
 def n_slack(problem, n_decision: int) -> int:
     """Number of qubits beyond the first ``n_decision`` decision qubits."""
     return problem.cost_hamiltonian.num_qubits - n_decision
@@ -223,8 +229,7 @@ def assert_penalty_zero_iff_feasible(
     best = np.full(2**n_decision, np.inf)
     np.minimum.at(best, heads, penalty)
     decisions = [format(h, f"0{n_decision}b") for h in range(2**n_decision)]
-    tail = "0" * (len(variables) - n_decision)
-    feasible = [problem.is_feasible(d + tail) for d in decisions]
+    feasible = [problem.is_feasible(d) for d in decisions]
     assert any(feasible) or not require_feasible
     for decision, value, ok in zip(decisions, best, feasible):
         assert (abs(value) <= zero) == ok, decision

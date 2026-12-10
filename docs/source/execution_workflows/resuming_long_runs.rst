@@ -242,7 +242,8 @@ Here's a complete example showing checkpointing with :class:`~divi.qprog.algorit
 
    # Access results
    print(f"Best loss: {qaoa2.best_loss}")
-   print(f"Solution: {qaoa2.solution}")
+   best = qaoa2.get_top_solutions(n=1, include_decoded=True)[0]
+   print(f"Solution: {best.decoded}")
 
 Managing Checkpoints
 --------------------

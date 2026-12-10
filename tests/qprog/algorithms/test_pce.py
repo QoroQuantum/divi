@@ -108,9 +108,8 @@ def _histogram_to_probs(histogram):
 
 
 def _read_solution(pce):
-    """Read pce.solution while asserting the expected deprecation warning."""
-    with pytest.warns(UserWarning, match="PCE.solution returns the decoded"):
-        return pce.solution
+    """The decoded most probable solution of ``pce``."""
+    return pce.get_top_solutions(n=1, include_decoded=True)[0].decoded
 
 
 def _set_probs(pce, probs_dict, *, key="0_NoMitigation:0_ham:0_0"):
@@ -674,7 +673,7 @@ def test_soft_objective_keeps_the_precision_of_a_vanishing_variable(make_pce):
 
 
 # ---------------------------------------------------------------------------
-# sample_solution / solution property
+# sample_solution
 # ---------------------------------------------------------------------------
 
 
@@ -690,14 +689,9 @@ def test_pce_perform_final_computation_sets_solution(mocker, make_pce, qubo_iden
     np.testing.assert_array_equal(_read_solution(pce), np.array([0, 1]))
 
 
-def test_pce_solution_requires_run(make_pce, qubo_identity):
-    pce = make_pce(problem=qubo_identity)
-
-    with pytest.raises(RuntimeError, match=r"not available yet.*sample_solution\(\)"):
-        _ = pce.solution
-
-
-def test_pce_solution_needs_a_measured_distribution(mocker, make_pce, qubo_identity):
+def test_pce_top_solutions_need_a_measured_distribution(
+    mocker, make_pce, qubo_identity
+):
     """A sample_solution that measures nothing leaves no solution to read."""
     pce = make_pce(problem=qubo_identity)
     pce._best_params = np.zeros(pce.n_layers * pce.n_params_per_layer)
@@ -705,8 +699,8 @@ def test_pce_solution_needs_a_measured_distribution(mocker, make_pce, qubo_ident
 
     pce.sample_solution()
 
-    with pytest.raises(RuntimeError, match="not available yet"):
-        pce.solution
+    with pytest.raises(RuntimeError, match="No sampled distribution yet"):
+        pce.get_top_solutions()
 
 
 # ---------------------------------------------------------------------------
@@ -769,7 +763,7 @@ def test_pce_get_top_solutions_include_decoded(make_pce):
 
 def test_pce_get_top_solutions_decoded_keys_by_variable_name(make_pce):
     """For a string-keyed BQM, decoded is a name-keyed dict, positionally
-    consistent with the decoded bitstring (matching .solution)."""
+    consistent with the decoded bitstring."""
     bqm = dimod.BinaryQuadraticModel(
         {"w": 1.0, "x": 1.0, "y": 1.0}, {}, 0.0, dimod.Vartype.BINARY
     )
@@ -940,15 +934,11 @@ def test_pce_quadratized_problem_decodes_by_variable_name(quadratized_pce):
     ]
 
 
-def test_pce_quadratized_problem_rejects_feasibility_ranking(quadratized_pce):
-    with pytest.raises(
-        ValueError,
-        match=exact_match(
-            "feasibility='filter' and 'repair' need a problem built with "
-            "hamiltonian_builder='native'."
-        ),
-    ):
-        quadratized_pce.get_top_solutions(feasibility="filter")
+def test_pce_quadratized_problem_ranks_by_objective(quadratized_pce):
+    """111 and 010 score -1 + 1.5 + 0.5 = 1.0 and 0.5."""
+    solutions = quadratized_pce.get_top_solutions(feasibility="filter")
+
+    assert [(s.bitstring, s.energy) for s in solutions] == [("010", 0.5), ("111", 1.0)]
 
 
 def test_pce_quadratized_integer_problem_decodes_to_an_array(make_pce):
@@ -1547,7 +1537,7 @@ def test_multi_basis_solution_is_the_sign_of_each_expectation(
     pce.sample_solution(np.array([2.0]))
 
     assert pce.best_probs == {0: {"100": 1.0}}
-    np.testing.assert_array_equal(pce.solution, np.array([1, 0, 0]))
+    np.testing.assert_array_equal(_read_solution(pce), np.array([1, 0, 0]))
     [entry] = pce.get_top_solutions(feasibility="filter")
     assert (entry.bitstring, entry.prob) == ("100", 1.0)
     assert entry.energy == pytest.approx(1.0)
@@ -1858,7 +1848,7 @@ def test_multi_basis_pce_resumes_from_a_checkpoint(
 
     assert resumed.current_iteration == 2
     assert resumed.best_probs == first.best_probs
-    np.testing.assert_array_equal(resumed.solution, first.solution)
+    np.testing.assert_array_equal(_read_solution(resumed), _read_solution(first))
 
 
 def test_pce_sample_objective_has_no_gradient(make_pce):

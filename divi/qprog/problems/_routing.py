@@ -2020,9 +2020,6 @@ class TSPProblem(BinaryOptimizationProblem):
     def decode_fn(self) -> Callable[[str], Any]:
         return self._decode_tour
 
-    def _solution_key(self, bitstring: str) -> Hashable:
-        return bitstring
-
     @property
     def feasible_dimension(self) -> int:
         """Size of the feasible subspace, equal to ``(n-1)!``."""

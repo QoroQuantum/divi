@@ -9,10 +9,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Sequence
+from heapq import nsmallest
 from typing import Any, Literal
 from warnings import warn
 
 import numpy as np
+import numpy.typing as npt
 from qiskit.circuit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
@@ -107,11 +109,20 @@ class QAOAProblem(ABC):
     @property
     @abstractmethod
     def decode_fn(self) -> Callable[[str], Any]:
-        """Map a measurement bitstring to a domain-level solution.
+        """Map an assignment bitstring to a domain-level solution.
 
-        Bitstrings use **left-to-right** qubit ordering: the character at
-        index *i* corresponds to qubit *i* of the cost Hamiltonian.
+        An assignment holds one bit per decision variable, left to right; see
+        :meth:`extract_assignments`.
         """
+
+    def extract_assignments(self, bitstrings: Sequence[str]) -> list[str]:
+        """The decision-variable assignment of each measured bitstring.
+
+        Feasibility, energy, repair and :attr:`decode_fn` all take assignments.
+        Defaults to the measured bitstrings themselves, one bit per qubit;
+        override when qubits also carry auxiliary bits such as slack.
+        """
+        return list(bitstrings)
 
     @property
     def recommended_initial_state(self) -> InitialState:
@@ -135,7 +146,7 @@ class QAOAProblem(ABC):
         )
 
     def is_feasible(self, bitstring: str) -> bool:
-        """Check whether a bitstring represents a feasible solution.
+        """Check whether an assignment bitstring is a feasible solution.
 
         Defaults to ``True`` (unconstrained).
         """
@@ -144,12 +155,12 @@ class QAOAProblem(ABC):
     def repair_infeasible_bitstring(
         self, bitstring: str
     ) -> tuple[str, Any, float | None]:
-        """Repair an infeasible bitstring into a feasible one.
+        """Repair an infeasible assignment bitstring into a feasible one.
 
         Returns:
             A three-element tuple ``(repaired_bitstring, decoded, energy)``:
 
-            - **repaired_bitstring**: The feasible bitstring after repair.
+            - **repaired_bitstring**: The feasible assignment after repair.
             - **decoded**: Domain-level solution (e.g. tour list, routes),
               or ``None`` if unavailable.
             - **energy**: Objective value of the repaired solution,
@@ -160,28 +171,31 @@ class QAOAProblem(ABC):
         return bitstring, None, None
 
     def _solution_key(self, bitstring: str) -> Hashable:
-        """Identifies ``bitstring``'s solution, ignoring auxiliary bits such as slack.
+        """Identifies the domain solution of an assignment, for merging samples.
 
         Defaults to ``bitstring`` itself.
         """
         return bitstring
 
-    def _feasible_solution_keys(
+    def _feasible_mask(
         self, bitstrings: Sequence[str]
-    ) -> list[Hashable | None]:
-        """Solution key of each feasible bitstring, ``None`` for an infeasible one.
+    ) -> Sequence[bool] | npt.NDArray[np.bool_]:
+        """Whether each assignment is feasible.
 
         Override with a vectorised evaluation where the problem allows one.
         """
-        return [
-            self._solution_key(bitstring) if self.is_feasible(bitstring) else None
-            for bitstring in bitstrings
-        ]
+        if type(self).is_feasible is QAOAProblem.is_feasible:
+            return [True] * len(bitstrings)
+        return [self.is_feasible(bitstring) for bitstring in bitstrings]
 
-    def _compute_energies(self, bitstrings: Sequence[str]) -> Sequence[float | None]:
+    def _compute_energies(
+        self, bitstrings: Sequence[str], n: int | None = None
+    ) -> Sequence[float | None]:
         """:meth:`compute_energy` of each bitstring.
 
-        Override with a vectorised evaluation where the problem allows one.
+        Only the ``n`` lowest (all for ``None``) must be exact; an override may
+        estimate the others, provided each estimate stays above them. Override
+        with a vectorised evaluation where the problem allows one.
         """
         return [self.compute_energy(bitstring) for bitstring in bitstrings]
 
@@ -190,8 +204,10 @@ class QAOAProblem(ABC):
         solutions: Iterable[tuple[str, float]],
         feasibility: Literal["filter", "repair"],
         decode: Callable[[str], Any] | None,
+        n: int | None = None,
     ) -> list[SolutionEntry]:
-        """Feasible ``(bitstring, prob)`` samples ranked by energy, then probability.
+        """The ``n`` best feasible ``(bitstring, prob)`` samples (all for
+        ``None``), ranked by energy, then probability.
 
         Infeasible bitstrings are dropped (``"filter"``) or repaired
         (``"repair"``), and repairs that stay infeasible are dropped. Samples of
@@ -199,25 +215,35 @@ class QAOAProblem(ABC):
         most probable sample's bitstring. Ties rank by bitstring.
         """
         ordered = sorted(solutions, key=lambda s: (-s[1], s[0]))
-        keys = self._feasible_solution_keys([bitstring for bitstring, _ in ordered])
+        bitstrings = [bitstring for bitstring, _ in ordered]
+        feasible = self._feasible_mask(bitstrings)
+        repairs: dict[int, tuple[str, Any, float | None]] = {}
+        if feasibility == "repair" and (
+            type(self).repair_infeasible_bitstring
+            is not QAOAProblem.repair_infeasible_bitstring
+        ):
+            infeasible = [i for i, ok in enumerate(feasible) if not ok]
+            attempts = [
+                self.repair_infeasible_bitstring(bitstrings[i]) for i in infeasible
+            ]
+            kept = self._feasible_mask([attempt[0] for attempt in attempts])
+            repairs = {i: a for i, a, ok in zip(infeasible, attempts, kept) if ok}
+
         first: dict[Hashable, tuple[str, Any, float | None]] = {}
         total: defaultdict[Hashable, float] = defaultdict(float)
         unscored: list[Hashable] = []
-        for (bitstring, prob), key in zip(ordered, keys):
-            if key is None:
-                if feasibility != "repair":
-                    continue
-                bitstring, repaired, energy = self.repair_infeasible_bitstring(
-                    bitstring
-                )
-                if not self.is_feasible(bitstring):
-                    continue
+        for i, (bitstring, prob) in enumerate(ordered):
+            if feasible[i]:
                 key = self._solution_key(bitstring)
-                first.setdefault(key, (bitstring, repaired if decode else None, energy))
-            elif key not in first:
-                decoded = decode(bitstring) if decode else None
-                first[key] = (bitstring, decoded, None)
-                unscored.append(key)
+                if key not in first:
+                    first[key] = (bitstring, None, None)
+                    unscored.append(key)
+            elif i in repairs:
+                bitstring, repaired, energy = repairs[i]
+                key = self._solution_key(bitstring)
+                first.setdefault(key, (bitstring, repaired, energy))
+            else:
+                continue
             total[key] += prob
         if ordered and not first:
             warn(
@@ -229,21 +255,33 @@ class QAOAProblem(ABC):
         scored = dict(
             zip(
                 unscored,
-                self._compute_energies([first[key][0] for key in unscored]),
+                self._compute_energies([first[key][0] for key in unscored], n),
                 strict=True,
             )
         )
-        return sorted(
-            (
-                SolutionEntry(bitstring, total[key], decoded, scored.get(key, energy))
-                for key, (bitstring, decoded, energy) in first.items()
-            ),
-            key=lambda s: (
-                s.energy if s.energy is not None else float("inf"),
-                -s.prob,
-                s.bitstring,
+        candidates = [
+            (scored.get(key, energy), key, bitstring)
+            for key, (bitstring, _, energy) in first.items()
+        ]
+        ranked = nsmallest(
+            len(candidates) if n is None else n,
+            candidates,
+            key=lambda c: (
+                c[0] if c[0] is not None else float("inf"),
+                -total[c[1]],
+                c[2],
             ),
         )
+        entries = []
+        for energy, key, bitstring in ranked:
+            if decode is None:
+                decoded = None
+            elif key in scored:
+                decoded = decode(bitstring)
+            else:
+                decoded = first[key][1]
+            entries.append(SolutionEntry(bitstring, total[key], decoded, energy))
+        return entries
 
     def compute_energy(self, bitstring: str) -> float | None:
         """Evaluate the objective energy for a bitstring.

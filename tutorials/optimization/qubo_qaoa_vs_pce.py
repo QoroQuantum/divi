@@ -16,7 +16,7 @@ Two ways to drive a QUBO through divi, side by side:
   BQM's variable order.
 
 Using a hand-built BQM with named variables lets the tutorial demonstrate
-the variable-name → bit branching that QAOA's ``.solution`` exposes.
+the variable-name → bit branching that QAOA's decoded solutions expose.
 """
 
 import dimod
@@ -102,9 +102,9 @@ if __name__ == "__main__":
     )
     qaoa_problem.run()
 
-    # ``solution`` may be either a dict (named-variable BQMs) or an array
-    # in variable order; normalize to a dict for downstream code.
-    sol = qaoa_problem.solution
+    # The decoded solution may be either a dict (named-variable BQMs) or an
+    # array in variable order; normalize to a dict for downstream code.
+    sol = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0].decoded
     qaoa_solution = (
         {v: int(sol[v]) for v in variables}
         if isinstance(sol, dict)

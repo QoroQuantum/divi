@@ -815,12 +815,13 @@ def _wrap_response(data: dict, service: QoroService) -> CharacterizationResult:
     )
 
 
-def _validate_reference_states(
+def _complete_reference_states(
     problem: "BinaryOptimizationProblem",
     reference_states: Sequence[str],
     n_qubits: int | None,
-) -> None:
-    """Validate the non-empty, fixed-width binary reference contract."""
+) -> list[str]:
+    """Validate the fixed-width binary reference states, completing each
+    decision-variable assignment with its constraint slack."""
     inferred_n = problem.canonical_problem.n_vars
     if n_qubits is not None and n_qubits < inferred_n:
         raise ValueError(
@@ -828,21 +829,27 @@ def _validate_reference_states(
             f"{inferred_n} represented variables."
         )
     expected_n = n_qubits or inferred_n
+    n_decision = len(problem._decision_vars)
 
     if len(reference_states) == 0:
         raise ValueError(
             "reference_states must contain at least one candidate solution bitstring."
         )
+    completed = []
     for index, state in enumerate(reference_states):
         if not isinstance(state, str) or re.fullmatch(r"[01]+", state) is None:
             raise ValueError(
                 f"reference_states[{index}] must be a non-empty binary bitstring."
             )
+        if expected_n == inferred_n and len(state) == n_decision < inferred_n:
+            state = "".join(map(str, problem._complete_bits(state)))
         if len(state) != expected_n:
             raise ValueError(
                 f"reference_states[{index}] has {len(state)} bits; expected "
                 f"{expected_n} bits."
             )
+        completed.append(state)
+    return completed
 
 
 def characterize_and_validate(
@@ -868,7 +875,9 @@ def characterize_and_validate(
         reference_states: One or more candidate solution bitstrings the report
             covers. They are not constraints or a warm start and do not have
             to be proven optima. Each value must be binary and match the
-            problem dimension.
+            problem dimension; a decision-variable assignment, such as a
+            ``get_top_solutions`` entry's ``bitstring``, gains the constraint
+            slack that minimises its penalty.
         service: A :class:`~divi.backends.QoroService` instance.
         options: Optional :class:`CharacterizationOptions` with the ansatz,
             constraints and qubit count.
@@ -917,8 +926,9 @@ def characterize_and_validate(
     """
     problem = BinaryOptimizationProblem.from_problem(problem)
     options = options or CharacterizationOptions()
-    reference_states = list(reference_states)
-    _validate_reference_states(problem, reference_states, options.n_qubits)
+    reference_states = _complete_reference_states(
+        problem, list(reference_states), options.n_qubits
+    )
 
     wire_qubo = _serialize_qubo_for_wire(problem)
     wire_options = options._to_wire()

@@ -303,7 +303,7 @@ class TestIterativeQAOA:
 
         assert len(iterative.depth_history) == 3
         assert iterative.best_depth in [1, 2, 3]
-        assert iterative.solution is not None
+        assert iterative.get_top_solutions(n=1)
 
     def test_depth_history_structure(self, default_test_simulator):
         graph = make_bull_graph()
@@ -429,7 +429,7 @@ class TestIterativeQAOA:
         assert len(losses) == first_improvement + 1 < 10
         # A converged run still restores and samples its best depth.
         assert iterative.n_layers == iterative.best_depth
-        assert iterative.solution is not None
+        assert iterative.get_top_solutions(n=1)
         np.testing.assert_array_equal(iterative.final_params, iterative.best_params)
         assert len(iterative.cost_circuit.parameters) == 2 * iterative.best_depth
 
@@ -532,8 +532,8 @@ class TestIterativeQAOA:
 
         iterative.run(perform_final_computation=False)
 
-        with pytest.raises(RuntimeError, match="not available yet"):
-            _ = iterative.solution
+        with pytest.raises(RuntimeError, match="No sampled distribution yet"):
+            iterative.get_top_solutions()
 
     def test_n_basis_terms_reach_the_interpolation(
         self, default_test_simulator, mocker
@@ -606,7 +606,7 @@ class TestIterativeQAOA:
         iterative.run()
 
         assert len(iterative.depth_history) == 2
-        assert iterative.solution is not None
+        assert iterative.get_top_solutions(n=1)
 
     def test_deeper_population_starts_around_the_interpolated_angles(
         self, default_test_simulator, mocker
@@ -1026,7 +1026,8 @@ class TestIterativeQAOAE2E:
         )
         iterative.run()
 
-        assert set(iterative.solution) == nx.algorithms.approximation.max_clique(graph)
+        top = iterative.get_top_solutions(n=1, include_decoded=True)[0]
+        assert set(top.decoded) == nx.algorithms.approximation.max_clique(graph)
 
     def test_qubo_e2e(self, default_test_simulator):
         """Iterative QAOA recovers the known QUBO optimum."""
@@ -1043,7 +1044,8 @@ class TestIterativeQAOAE2E:
         )
         iterative.run()
 
-        np.testing.assert_equal(iterative.solution, QUBO_SOLUTION)
+        top = iterative.get_top_solutions(n=1, include_decoded=True)[0]
+        np.testing.assert_equal(top.decoded, QUBO_SOLUTION)
 
     def test_iterative_beats_shallow_random_init(self, default_test_simulator):
         """Iterative QAOA at depth 3 outperforms random-init QAOA at depth 1.
@@ -1080,5 +1082,6 @@ class TestIterativeQAOAE2E:
         iterative.run()
 
         assert iterative.best_loss < standard.best_loss
-        assert iterative.solution is not None
-        assert len(iterative.solution) > 0
+        assert (
+            len(iterative.get_top_solutions(n=1, include_decoded=True)[0].decoded) > 0
+        )

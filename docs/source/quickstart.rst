@@ -119,7 +119,8 @@ Divi offers specialised algorithms for different problem types:
       )
       qaoa.run()
       print(f"Best loss: {qaoa.best_loss:.4f}")
-      print(f"Solution: {qaoa.solution}")
+      best = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+      print(f"Solution: {best.decoded}")
 
 **PCE – QUBO/HUBO with Pauli Correlation Encoding**
    :class:`~divi.qprog.algorithms.PCE` covers QUBO and higher-order (HUBO) binary optimisation with parity-based encoding. PCE is a VQE variant; see :doc:`/algorithms/combinatorial_optimization_qaoa_pce` for the encoding details.

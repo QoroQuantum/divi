@@ -62,7 +62,7 @@ def main() -> None:
     qaoa.run(initial_params=report.qaoa_initial_params(layers=1))
 
     best = report.classical["best_energy"]
-    found = problem.compute_energy(qaoa.solution_bitstring)
+    found = problem.compute_energy(qaoa.get_top_solutions(n=1)[0].bitstring)
     print(f"QAOA found energy {found:.2f}; the classical optimum is {best:.2f}.")
 
 

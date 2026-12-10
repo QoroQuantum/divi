@@ -304,8 +304,6 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             **super()._save_subclass_state(),
             "problem_metadata": _to_jsonable(self.problem_metadata),
         }
-        if "solution_bitstring" in self._results:
-            state["solution_bitstring"] = self._results["solution_bitstring"]
         if self.characterization is not None:
             state["characterization"] = asdict(self.characterization)
         return state
@@ -323,43 +321,6 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         if "characterization" in state:
             self.characterization = CharacterizationResult(**state["characterization"])
             self.n_layers = _pick_characterized_layers(self.characterization)
-        if "solution_bitstring" in state:
-            bitstring = state["solution_bitstring"]
-            self._results["solution_bitstring"] = bitstring
-            # Decoded by this program's problem, whose labels may differ.
-            self._results["decoded_solution"] = self._decode_solution_fn(bitstring)
-
-    @property
-    def solution(self):
-        """Get the solution found by QAOA optimisation.
-
-        The return type depends on the Problem's decode function; ``None``
-        is a legitimate decoded value after ``.run()``.
-
-        Raises:
-            RuntimeError: If no solution has been sampled yet.
-        """
-        if "decoded_solution" not in self._results:
-            raise RuntimeError(
-                f"QAOA.solution is not available yet. {self._SAMPLE_HINT}"
-            )
-        return self._results["decoded_solution"]
-
-    @property
-    def solution_bitstring(self) -> str:
-        """Most-probable bitstring measured at the optimised parameters.
-
-        Always a string of ``0``/``1`` characters of length ``n_qubits``,
-        regardless of how the problem's decode function shapes :attr:`solution`.
-
-        Raises:
-            RuntimeError: If no solution has been sampled yet.
-        """
-        if "solution_bitstring" not in self._results:
-            raise RuntimeError(
-                f"QAOA.solution_bitstring is not available yet. {self._SAMPLE_HINT}"
-            )
-        return self._results["solution_bitstring"]
 
     def _build_qaoa_qiskit_circuit(self, cost_spo: SparsePauliOp) -> QuantumCircuit:
         """Build the QAOA ansatz directly as a qiskit ``QuantumCircuit``.
@@ -403,22 +364,22 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         params: npt.NDArray[np.float64] | None = None,
         **kwargs,
     ) -> Self:
-        """Run measurement circuits with the given parameters and decode the solution."""
+        """Run measurement circuits with the given parameters."""
         self._progress_emitter(
             ShowEvent(self._progress_key, "🏁 Computing Final Solution 🏁")
         )
 
         super().sample_solution(params, **kwargs)
 
-        best_probs = next(iter(self._results["best_probs"].values()))
-        best_bitstring = max(best_probs, key=best_probs.__getitem__)
-        self._results["solution_bitstring"] = best_bitstring
-        self._results["decoded_solution"] = self._decode_solution_fn(best_bitstring)
-
         self._progress_emitter(
             ShowEvent(self._progress_key, "🏁 Computed Final Solution! 🏁")
         )
         return self
+
+    def _extract_assignments(self, states: list[str]) -> list[str] | None:
+        if type(self.problem).extract_assignments is QAOAProblem.extract_assignments:
+            return None
+        return self.problem.extract_assignments(states)
 
     def get_top_solutions(
         self,
@@ -430,6 +391,12 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     ) -> list[SolutionEntry]:
         """Get top-N solutions with optional feasibility filtering and repair.
 
+        Measured bitstrings are reduced to the problem's decision-variable
+        assignments (dropping constraint slack and ancilla qubits), and
+        bitstrings with the same assignment are merged, summing their
+        probabilities, before ``min_prob`` applies. Each entry's ``bitstring``
+        is that assignment.
+
         Args:
             n: Maximum number of solutions to return. ``None`` returns every
                 solution that passes ``min_prob``; ``0`` returns an empty list.
@@ -438,25 +405,19 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             include_decoded: Include decoded representations. Defaults to False.
             feasibility: How to handle infeasible solutions:
 
-                - ``"ignore"`` (default): return every measured bitstring,
-                  slack qubits included, ranked by probability, with
-                  ``energy`` left as ``None``.
+                - ``"ignore"`` (default): return every assignment, ranked by
+                  probability, with ``energy`` left as ``None``.
                 - ``"filter"``: drop infeasible solutions, rank by objective
                   energy.  This implements the **PHQC** (Polynomial-time
                   Hybrid Quantum-Classical) post-processing from
                   `arXiv:2511.14296 <https://arxiv.org/abs/2511.14296>`_
-                  (Algorithm 4): every sampled bitstring is checked for
+                  (Algorithm 4): every sampled solution is checked for
                   feasibility and scored by ``compute_energy`` (the true
                   objective, not the penalty Hamiltonian), and the feasible
                   ones are returned from lowest energy up.
                 - ``"repair"``: repair infeasible solutions via the Problem's
                   ``repair_infeasible_bitstring`` method, rank by energy.
                   Repairs that stay infeasible are dropped.
-
-                In ``"filter"`` and ``"repair"``, samples of the same solution
-                (ignoring slack) are merged into one entry with their
-                probabilities summed, and ``energy`` is the objective without
-                penalties.
 
         Returns:
             List of :class:`~divi.qprog.mixins.SolutionEntry`.
@@ -471,4 +432,4 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         decode = self._decode_solution_fn if include_decoded else None
         if feasibility == "ignore":
             return self._rank_solutions(samples, n, decode)
-        return self.problem._rank_feasible(samples.items(), feasibility, decode)[:n]
+        return self.problem._rank_feasible(samples.items(), feasibility, decode, n)

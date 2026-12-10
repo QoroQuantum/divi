@@ -163,13 +163,10 @@ class _PortfolioBase(BinaryOptimizationProblem):
                     walls[(s + j, s + j + 1)] = -1.0
         return cost, budget, on_qubits, walls
 
-    def _asset_bits(self, bitstring: str) -> np.ndarray:
-        """Decision bits of ``bitstring``, one row per asset."""
-        return np.array(self._solution_key(bitstring)).reshape(self.n_assets, -1)
-
     def _units(self, bitstring: str) -> np.ndarray:
         """Units per asset encoded in ``bitstring``."""
-        return self._asset_bits(bitstring) @ self._place
+        bits = self._parse_assignments([bitstring])[0].reshape(self.n_assets, -1)
+        return bits @ self._place
 
     def _unit_bits(self, units: np.ndarray) -> np.ndarray:
         """Decision bits that encode ``units``."""
@@ -179,9 +176,9 @@ class _PortfolioBase(BinaryOptimizationProblem):
             return (levels < units).astype(int).ravel()
         return ((units >> levels) & 1).ravel()
 
-    def _encode_decision(self, units: np.ndarray) -> dict[Hashable, int]:
-        """Decision-bit assignment that encodes ``units``."""
-        return dict(enumerate(self._unit_bits(units).tolist()))
+    def _encode_assignment(self, units: np.ndarray) -> str:
+        """Assignment bitstring that encodes ``units``."""
+        return "".join(map(str, self._unit_bits(units).tolist()))
 
     def _activity_bounds(
         self, coefficients: Mapping[Hashable, float]
@@ -235,14 +232,6 @@ class _PortfolioBase(BinaryOptimizationProblem):
         """Number of assets in the universe."""
         return self._mu.size
 
-    def is_feasible(self, bitstring: str) -> bool:
-        """Budget, extra constraints and (domain-wall only) canonical walls all hold."""
-        if self._encoding == "domain_wall":
-            bits = self._asset_bits(bitstring)
-            if np.any(bits[:, :-1] < bits[:, 1:]):
-                return False
-        return super().is_feasible(bitstring)
-
     def _objective(self, units: np.ndarray) -> np.ndarray:
         """Mean-variance objective of one or more unit vectors (rows)."""
         w = np.asarray(units, dtype=float) / self._total
@@ -260,7 +249,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
         feasible (e.g. repaired) bitstring.
 
         Args:
-            bitstring: Measured or repaired bitstring over all qubits.
+            bitstring: Assignment bitstring, e.g. a ``SolutionEntry.bitstring``.
             risk_free: Risk-free rate for the Sharpe ratio. Defaults to ``0.0``.
 
         Returns:
@@ -286,8 +275,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
         moves one unit from one asset to another, picking the move that most
         reduces the total violation (each constraint's violation divided by the
         spread of its coefficients) and breaking ties on the objective; when no
-        single move helps, it tries two moves at once. Slack bits are
-        recomputed to match.
+        single move helps, it tries two moves at once.
 
         Returns:
             ``(bitstring, decoded, energy)``, with ``decoded`` as from
@@ -295,7 +283,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
             moves reaches feasibility.
         """
         units = self._transfer_to_feasible(self._fill_budget(self._units(bitstring)))
-        repaired = self._complete_bitstring(self._encode_decision(units))
+        repaired = self._encode_assignment(units)
         energy = self.compute_energy(repaired) if self.is_feasible(repaired) else None
         return repaired, self.decode_fn(repaired), energy
 
@@ -484,15 +472,11 @@ class _PortfolioBase(BinaryOptimizationProblem):
     def initial_solution_size(self) -> int:
         return self.n_assets
 
-    def _build_global_decision(self, solution: Sequence[int]) -> dict[Hashable, int]:
-        """Decision bits of a units-per-asset solution, with fixed assets set."""
+    def _global_bitstring(self, solution: Sequence[int]) -> str:
+        """Assignment of a units-per-asset solution, with fixed assets set."""
         units = np.array(solution)
         units[list(self._fixed_units)] = list(self._fixed_units.values())
-        return self._encode_decision(units)
-
-    def _global_bitstring(self, solution: Sequence[int]) -> str:
-        """Bitstring of a units-per-asset solution, with fixed assets and slack set."""
-        return self._complete_bitstring(self._build_global_decision(solution))
+        return self._encode_assignment(units)
 
     @cached_property
     def _penalised_qubo(self) -> tuple[np.ndarray, float]:
@@ -509,9 +493,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
     def evaluate_global_solution(self, solution: Sequence[int]) -> float:
         """Penalised QUBO energy, with the slack that minimises it."""
         q, offset = self._penalised_qubo
-        x = np.array(
-            self._complete_bits(self._build_global_decision(solution)), dtype=float
-        )
+        x = np.array(self._complete_bits(self._global_bitstring(solution)), dtype=float)
         return float(x @ q @ x + offset)
 
     def postprocess_candidates(
@@ -532,7 +514,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
                 if energy is None:
                     continue
             units = self._improve_by_transfers(self._units(bitstring))
-            bitstring = self._complete_bitstring(self._encode_decision(units))
+            bitstring = self._encode_assignment(units)
             results[bitstring] = (
                 self.decode_fn(bitstring),
                 self.compute_energy(bitstring),

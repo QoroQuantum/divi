@@ -289,7 +289,7 @@ def solve_with_pce(
         backend:          Divi backend (MaestroSimulator or QoroService)
 
     Returns:
-        pce_solver:  the solved PCE object (access .solution, .get_top_solutions)
+        pce_solver:  the solved PCE object (read it with .get_top_solutions)
     """
     if backend is None:
         backend = MaestroSimulator(shots=shots)

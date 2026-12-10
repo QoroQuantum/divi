@@ -319,7 +319,27 @@ def _binary_polynomial_gradient(
 _PARALLEL_POLY_MIN_WORK = 4_000_000
 
 
-def _eval_poly_2d(
+@numba.njit(cache=True, inline="always")
+def _eval_poly_state(
+    x_vals: npt.NDArray[np.float64],
+    s: int,
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> float:
+    """The polynomial at state ``s``, column ``s`` of ``x_vals`` (variables x states)."""
+    e = constant
+    for t in range(len(coeffs)):
+        prod = coeffs[t]
+        for k in range(term_offsets[t], term_offsets[t + 1]):
+            prod *= x_vals[term_indices[k], s]
+        e += prod
+    return e
+
+
+@numba.njit(cache=True)
+def _eval_poly_2d_serial_jit(
     x_vals: npt.NDArray[np.float64],
     term_indices: npt.NDArray[np.int32],
     term_offsets: npt.NDArray[np.int32],
@@ -328,34 +348,36 @@ def _eval_poly_2d(
 ) -> npt.NDArray[np.float64]:
     """Evaluate binary polynomial for batched variable assignments (2D).
 
-    Each state's polynomial is computed independently, with no shared writes,
-    so the state loop parallelises under ``prange``. SIMD auto-vectorisation
-    alone is insufficient because the inner gather
-    (``x_vals[term_indices[k], s]``) defeats LLVM's vectoriser.
-
     Args:
         x_vals: Shape ``(n_vars, n_states)``.
 
     Returns:
         Energy array of shape ``(n_states,)``.
     """
-    n_terms = len(coeffs)
-    n_states = x_vals.shape[1]
-    energies = np.empty(n_states, dtype=np.float64)
-    # pyrefly: ignore[not-iterable]  # numba.prange is iterable inside @njit
-    for s in numba.prange(n_states):
-        e = constant
-        for t in range(n_terms):
-            prod = coeffs[t]
-            for k in range(term_offsets[t], term_offsets[t + 1]):
-                prod *= x_vals[term_indices[k], s]
-            e += prod
-        energies[s] = e
+    energies = np.empty(x_vals.shape[1], dtype=np.float64)
+    for s in range(x_vals.shape[1]):
+        energies[s] = _eval_poly_state(
+            x_vals, s, term_indices, term_offsets, coeffs, constant
+        )
     return energies
 
 
-_eval_poly_2d_serial_jit = numba.njit(cache=True)(_eval_poly_2d)
-_eval_poly_2d_parallel_jit = numba.njit(cache=True, parallel=True)(_eval_poly_2d)
+@numba.njit(cache=True, parallel=True)
+def _eval_poly_2d_parallel_jit(
+    x_vals: npt.NDArray[np.float64],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """:func:`_eval_poly_2d_serial_jit` with states spread over threads."""
+    energies = np.empty(x_vals.shape[1], dtype=np.float64)
+    # pyrefly: ignore[not-iterable]  # numba.prange is iterable inside @njit
+    for s in numba.prange(x_vals.shape[1]):
+        energies[s] = _eval_poly_state(
+            x_vals, s, term_indices, term_offsets, coeffs, constant
+        )
+    return energies
 
 
 @numba.njit(cache=True)
@@ -366,7 +388,7 @@ def _eval_poly_2d_jit(
     coeffs: npt.NDArray[np.float64],
     constant: float,
 ) -> npt.NDArray[np.float64]:
-    """:func:`_eval_poly_2d`, on the thread pool only when the work pays for it."""
+    """The batched polynomial, on the thread pool only when the work pays for it."""
     if x_vals.shape[1] * len(coeffs) < _PARALLEL_POLY_MIN_WORK:
         return _eval_poly_2d_serial_jit(
             x_vals, term_indices, term_offsets, coeffs, constant
@@ -404,9 +426,136 @@ def _round_partials(partials: npt.NDArray[np.float64], n: int) -> float:
     return hi
 
 
+@numba.njit(cache=True, inline="always")
+def _sum_row_exactly(
+    values: npt.NDArray[np.integer],
+    s: int,
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> float:
+    """The polynomial at row ``s``, its terms summed as ``math.fsum`` sums them."""
+    partials = np.empty(coeffs.size + 2)
+    partials[0] = constant
+    n = 0 if constant == 0.0 else 1
+    for t in range(coeffs.size):
+        x = coeffs[t]
+        for k in range(term_offsets[t], term_offsets[t + 1]):
+            if x == 0.0:
+                break
+            x *= values[s, term_indices[k]]
+        if x == 0.0:
+            continue
+        # Shewchuk's exact accumulation into non-overlapping partials.
+        i = 0
+        for j in range(n):
+            y = partials[j]
+            if abs(x) < abs(y):
+                x, y = y, x
+            hi = x + y
+            lo = y - (hi - x)
+            if lo != 0.0:
+                partials[i] = lo
+                i += 1
+            x = hi
+        n = i
+        if x != 0.0:
+            partials[n] = x
+            n += 1
+    return _round_partials(partials, n)
+
+
+@numba.njit(cache=True, inline="always")
+def _sum_row(
+    values: npt.NDArray[np.integer],
+    s: int,
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> float:
+    """The polynomial at row ``s``, its terms added in order."""
+    e = constant
+    for t in range(coeffs.size):
+        x = coeffs[t]
+        for k in range(term_offsets[t], term_offsets[t + 1]):
+            if x == 0.0:
+                break
+            x *= values[s, term_indices[k]]
+        e += x
+    return e
+
+
+@numba.njit(cache=True)
+def _sum_poly_rows_exactly_serial_jit(
+    values: npt.NDArray[np.integer],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """:func:`_sum_row_exactly` at each row of ``values`` (states x variables)."""
+    energies = np.empty(values.shape[0])
+    for s in range(values.shape[0]):
+        energies[s] = _sum_row_exactly(
+            values, s, term_indices, term_offsets, coeffs, constant
+        )
+    return energies
+
+
+@numba.njit(cache=True, parallel=True)
+def _sum_poly_rows_exactly_parallel_jit(
+    values: npt.NDArray[np.integer],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """:func:`_sum_poly_rows_exactly_serial_jit` with rows spread over threads."""
+    energies = np.empty(values.shape[0])
+    # pyrefly: ignore[not-iterable]  # numba.prange is iterable inside @njit
+    for s in numba.prange(values.shape[0]):
+        energies[s] = _sum_row_exactly(
+            values, s, term_indices, term_offsets, coeffs, constant
+        )
+    return energies
+
+
+@numba.njit(cache=True)
+def _sum_poly_rows_serial_jit(
+    values: npt.NDArray[np.integer],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """:func:`_sum_row` at each row of ``values`` (states x variables)."""
+    energies = np.empty(values.shape[0])
+    for s in range(values.shape[0]):
+        energies[s] = _sum_row(values, s, term_indices, term_offsets, coeffs, constant)
+    return energies
+
+
+@numba.njit(cache=True, parallel=True)
+def _sum_poly_rows_parallel_jit(
+    values: npt.NDArray[np.integer],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """:func:`_sum_poly_rows_serial_jit` with rows spread over threads."""
+    energies = np.empty(values.shape[0])
+    # pyrefly: ignore[not-iterable]  # numba.prange is iterable inside @njit
+    for s in numba.prange(values.shape[0]):
+        energies[s] = _sum_row(values, s, term_indices, term_offsets, coeffs, constant)
+    return energies
+
+
 @numba.njit(cache=True)
 def _sum_poly_rows_exactly_jit(
-    values: npt.NDArray[np.int32],
+    values: npt.NDArray[np.integer],
     term_indices: npt.NDArray[np.int32],
     term_offsets: npt.NDArray[np.int32],
     coeffs: npt.NDArray[np.float64],
@@ -414,34 +563,33 @@ def _sum_poly_rows_exactly_jit(
 ) -> npt.NDArray[np.float64]:
     """The polynomial at each row of ``values`` (states x variables), its terms
     summed as ``math.fsum`` sums them: correctly rounded, so the result does not
-    depend on term order."""
-    energies = np.empty(values.shape[0])
-    partials = np.empty(coeffs.size + 2)
-    for s in range(values.shape[0]):
-        partials[0] = constant
-        n = 0 if constant == 0.0 else 1
-        for t in range(coeffs.size):
-            x = coeffs[t]
-            for k in range(term_offsets[t], term_offsets[t + 1]):
-                x *= values[s, term_indices[k]]
-            # Shewchuk's exact accumulation into non-overlapping partials.
-            i = 0
-            for j in range(n):
-                y = partials[j]
-                if abs(x) < abs(y):
-                    x, y = y, x
-                hi = x + y
-                lo = y - (hi - x)
-                if lo != 0.0:
-                    partials[i] = lo
-                    i += 1
-                x = hi
-            n = i
-            if x != 0.0:
-                partials[n] = x
-                n += 1
-        energies[s] = _round_partials(partials, n)
-    return energies
+    depend on term order. Runs on the thread pool only when the work pays for it."""
+    if values.shape[0] * coeffs.size < _PARALLEL_POLY_MIN_WORK:
+        return _sum_poly_rows_exactly_serial_jit(
+            values, term_indices, term_offsets, coeffs, constant
+        )
+    return _sum_poly_rows_exactly_parallel_jit(
+        values, term_indices, term_offsets, coeffs, constant
+    )
+
+
+@numba.njit(cache=True)
+def _sum_poly_rows_jit(
+    values: npt.NDArray[np.integer],
+    term_indices: npt.NDArray[np.int32],
+    term_offsets: npt.NDArray[np.int32],
+    coeffs: npt.NDArray[np.float64],
+    constant: float,
+) -> npt.NDArray[np.float64]:
+    """The polynomial at each row of ``values``, its terms added in order. Runs on
+    the thread pool only when the work pays for it."""
+    if values.shape[0] * coeffs.size < _PARALLEL_POLY_MIN_WORK:
+        return _sum_poly_rows_serial_jit(
+            values, term_indices, term_offsets, coeffs, constant
+        )
+    return _sum_poly_rows_parallel_jit(
+        values, term_indices, term_offsets, coeffs, constant
+    )
 
 
 @numba.njit(cache=True)

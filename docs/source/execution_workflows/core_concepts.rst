@@ -121,11 +121,11 @@ table to find the right property after calling ``run()``:
      - ``best_loss`` / ``best_params``
      - ``float`` / ``np.ndarray`` — same as VQE
    * - :class:`~divi.qprog.algorithms.QAOA`
-     - ``best_loss`` / ``solution``
-     - ``float`` / problem-decoded result (graph partition, QUBO binary vector, etc.)
+     - ``best_loss`` / ``get_top_solutions()``
+     - ``float`` / ranked entries with problem-decoded results (graph partition, QUBO binary vector, etc.)
    * - :class:`~divi.qprog.algorithms.PCE`
-     - ``best_loss`` / ``solution``
-     - ``float`` / problem-decoded result, as for QAOA
+     - ``best_loss`` / ``get_top_solutions()``
+     - ``float`` / ranked entries, as for QAOA
    * - :class:`~divi.qprog.algorithms.QNN`
      - ``best_loss``
      - ``float`` — training loss; use ``.predict(X)`` for inference after training
@@ -133,11 +133,10 @@ table to find the right property after calling ``run()``:
      - ``results``
      - ``dict[str, float]`` (probs) · ``float`` (single observable) · ``list[float]`` (multi-observable)
 
-For QAOA, ``solution`` decodes the highest-probability bitstring via the
-problem's decode function (e.g. node indices for graph problems, a NumPy array
-for QUBO).  ``solution_bitstring`` gives the raw bitstring.  For multiple
-candidates ranked by probability, use
-:meth:`~divi.qprog.algorithms.QAOA.get_top_solutions`.
+:meth:`~divi.qprog.algorithms.QAOA.get_top_solutions` with ``n=1`` returns the
+most probable solution; ``feasibility="filter"`` returns the best feasible one
+by objective. :attr:`~divi.qprog.mixins.SolutionSamplingMixin.best_probs` holds the raw
+measured distribution, every qubit included.
 
 .. _variational-run-controls:
 

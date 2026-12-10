@@ -38,8 +38,9 @@ class _EvenParityProblem(MinimalProblem):
         return repaired, repaired, self.compute_energy(repaired)
 
 
-class _AuxiliaryBitProblem(_EvenParityProblem):
-    """Like ``_EvenParityProblem``, with a trailing auxiliary bit that is ignored."""
+class _LastBitFreeProblem(_EvenParityProblem):
+    """Like ``_EvenParityProblem``, with assignments differing only in the last
+    bit naming one domain solution."""
 
     def is_feasible(self, bitstring: str) -> bool:
         return super().is_feasible(bitstring[:-1])
@@ -77,8 +78,13 @@ def test_rank_feasible_repair_merges_duplicates_and_drops_failed_repairs():
     ids=["less-probable-first", "more-probable-first"],
 )
 def test_rank_feasible_merges_samples_under_the_most_probable_bitstring(samples):
-    result = _AuxiliaryBitProblem()._rank_feasible(samples, "filter", None)
+    result = _LastBitFreeProblem()._rank_feasible(samples, "filter", None)
     assert [(s.bitstring, s.prob) for s in result] == [("1101", 0.75)]
+
+
+def test_rank_feasible_returns_only_the_n_best():
+    result = _EvenParityProblem()._rank_feasible(SAMPLES, "repair", str.upper, 1)
+    assert [(s.bitstring, s.decoded) for s in result] == [("000", "000")]
 
 
 def test_rank_feasible_breaks_energy_and_probability_ties_by_bitstring():

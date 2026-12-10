@@ -330,7 +330,9 @@ class MaxCutProblem(GraphProblemBase):
         """Minus the total weight of the cut edges, so larger cuts score lower."""
         return self._compute_energies([bitstring])[0]
 
-    def _compute_energies(self, bitstrings: Sequence[str]) -> list[float]:
+    def _compute_energies(
+        self, bitstrings: Sequence[str], n: int | None = None
+    ) -> list[float]:
         coeffs, z_masks = self._diagonal_terms
         bits = _convert_bitstrings_to_array(bitstrings, z_masks.shape[1])
         parities = (z_masks @ bits.T.astype(np.int64)) & 1
@@ -621,13 +623,7 @@ class MaxWeightCycleProblem(GraphProblemBase):
         one, so the selected edges form node-disjoint directed cycles."""
         return bool(self._feasible_mask([bitstring])[0])
 
-    def _feasible_solution_keys(
-        self, bitstrings: Sequence[str]
-    ) -> list[Hashable | None]:
-        mask = self._feasible_mask(bitstrings)
-        return [bits if ok else None for bits, ok in zip(bitstrings, mask)]
-
-    def _feasible_mask(self, bitstrings: Sequence[str]) -> np.ndarray:
+    def _feasible_mask(self, bitstrings: Sequence[str]) -> Sequence[bool] | np.ndarray:
         out_edges, in_edges = self._incidence
         bits = _convert_bitstrings_to_array(bitstrings, out_edges.shape[1]).T
         n_out, n_in = out_edges @ bits, in_edges @ bits
@@ -638,7 +634,9 @@ class MaxWeightCycleProblem(GraphProblemBase):
         score lower."""
         return self._compute_energies([bitstring])[0]
 
-    def _compute_energies(self, bitstrings: Sequence[str]) -> list[float]:
+    def _compute_energies(
+        self, bitstrings: Sequence[str], n: int | None = None
+    ) -> list[float]:
         bits = _convert_bitstrings_to_array(bitstrings, len(self._log_weights))
         return (0.0 - bits @ self._log_weights).tolist()
 

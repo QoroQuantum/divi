@@ -25,6 +25,7 @@ from divi.qprog.initial_states import SuperpositionState, ZerosState
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import (
     BinaryOptimizationProblem,
+    LinearConstraint,
     MaxCliqueProblem,
     MaxCutProblem,
     MinVertexCoverProblem,
@@ -558,14 +559,15 @@ def test_loaded_solution_is_decoded_by_the_constructed_problem(
         )
 
     source = make_qaoa(graph)
-    source._results["solution_bitstring"] = "10100"
+    seed_best_probs(source, {"10100": 1.0})
     target = make_qaoa(nx.relabel_nodes(graph, {node: f"n{node}" for node in graph}))
 
     target._load_subclass_state(source._save_subclass_state())
 
-    assert target.solution == target._decode_solution_fn("10100")
-    assert target.solution != source._decode_solution_fn("10100")
-    assert target.solution_bitstring == "10100"
+    top = target.get_top_solutions(n=1, include_decoded=True)[0]
+    assert top.bitstring == "10100"
+    assert top.decoded == target._decode_solution_fn("10100")
+    assert top.decoded != source._decode_solution_fn("10100")
 
 
 def _path_qaoa(dummy_simulator, default_optimizer, **kwargs):
@@ -766,6 +768,56 @@ def test_get_top_solutions_repair_merges_into_the_repaired_cover(ramp_qaoa):
     assert len(solutions) == 8
 
 
+def test_get_top_solutions_merges_samples_differing_only_in_slack(
+    dummy_simulator, default_optimizer
+):
+    """Two 0.3/0.2 samples of 100 merge to 0.5 before min_prob=0.4 applies."""
+    problem = BinaryOptimizationProblem(
+        np.diag([-1.0, -2.0, -3.0]),
+        constraints=[LinearConstraint([1, 1, 1], "<=", 1)],
+    )
+    n_slack = problem.cost_hamiltonian.num_qubits - 3
+    qaoa = QAOA(problem, backend=dummy_simulator, optimizer=default_optimizer)
+    seed_best_probs(
+        qaoa,
+        {
+            "100" + "0" * n_slack: 0.3,
+            "100" + "1" * n_slack: 0.2,
+            "110" + "0" * n_slack: 0.5,
+        },
+    )
+
+    ignored = qaoa.get_top_solutions(min_prob=0.4)
+    filtered = qaoa.get_top_solutions(feasibility="filter", include_decoded=True)
+
+    assert [(s.bitstring, s.prob) for s in ignored] == [("100", 0.5), ("110", 0.5)]
+    assert [(s.bitstring, s.prob, s.energy) for s in filtered] == [("100", 0.5, -1.0)]
+    np.testing.assert_array_equal(filtered[0].decoded, [1, 0, 0])
+
+
+def test_top_solution_drops_slack(default_test_simulator, default_optimizer):
+    problem = BinaryOptimizationProblem(
+        np.diag([-1.0, -2.0, -3.0]),
+        constraints=[LinearConstraint([1, 1, 1], "<=", 1)],
+    )
+    qaoa = QAOA(
+        problem,
+        n_layers=1,
+        max_iterations=1,
+        backend=default_test_simulator,
+        optimizer=default_optimizer,
+        seed=1997,
+    )
+    qaoa.run()
+
+    measured = next(iter(qaoa.best_probs[0]))
+    top = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+
+    assert len(measured) == problem.cost_hamiltonian.num_qubits
+    assert len(top.bitstring) == 3
+    np.testing.assert_array_equal(top.decoded, problem.decode_fn(top.bitstring))
+
+
 @pytest.mark.parametrize(
     "kwargs, match",
     [({"feasibility": "bogus"}, "feasibility"), ({"n": -1}, "non-negative")],
@@ -798,7 +850,7 @@ class TestFinalComputationDecode:
         # Override the decode fn on the QAOA instance after construction
         qaoa._decode_solution_fn = lambda bs: None
         qaoa.run()
-        assert qaoa.solution is None
+        assert qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded is None
 
     def test_decode_returns_custom_type(
         self, default_test_simulator, default_optimizer
@@ -813,7 +865,8 @@ class TestFinalComputationDecode:
         )
         qaoa._decode_solution_fn = lambda bs: [0, 2, 1, 0]
         qaoa.run()
-        assert qaoa.solution == [0, 2, 1, 0]
+        top = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+        assert top.decoded == [0, 2, 1, 0]
 
     def test_default_decode(self, default_test_simulator, default_optimizer):
         """Default QUBO decode returns a binary int array."""
@@ -824,41 +877,8 @@ class TestFinalComputationDecode:
             optimizer=default_optimizer,
         )
         qaoa.run()
-        sol = qaoa.solution
+        sol = qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded
         assert all(b in (0, 1) for b in sol)
-
-    def test_solution_bitstring_after_run(
-        self, default_test_simulator, default_optimizer
-    ):
-        """``solution_bitstring`` exposes the raw measured bitstring as a string."""
-        qaoa = QAOA(
-            BinaryOptimizationProblem(QUBO_MATRIX),
-            backend=default_test_simulator,
-            max_iterations=1,
-            optimizer=default_optimizer,
-        )
-        qaoa.run()
-        bs = qaoa.solution_bitstring
-        assert isinstance(bs, str)
-        assert len(bs) == qaoa.n_qubits
-        assert set(bs) <= {"0", "1"}
-        # Bitstring corresponds to the same state ``solution`` was decoded from.
-        assert [int(c) for c in bs] == list(qaoa.solution)
-
-    def test_solution_bitstring_before_run_raises(
-        self, default_test_simulator, default_optimizer
-    ):
-        """Accessing ``solution_bitstring`` before ``.run()`` is an error."""
-        qaoa = QAOA(
-            BinaryOptimizationProblem(QUBO_MATRIX),
-            backend=default_test_simulator,
-            max_iterations=1,
-            optimizer=default_optimizer,
-        )
-        with pytest.raises(
-            RuntimeError, match=r"not available yet.*sample_solution\(\)"
-        ):
-            _ = qaoa.solution_bitstring
 
 
 class TestCharacterize:
@@ -1044,18 +1064,15 @@ class TestSampleSolution:
         override_submit.assert_called_once()
         assert qaoa.sampling_backend is sampling_backend
 
-    def test_populates_solution_and_bitstring(
-        self, default_test_simulator, default_optimizer
-    ):
+    def test_populates_best_probs(self, default_test_simulator, default_optimizer):
         """``sample_solution`` produces the same kind of outputs as ``run()``'s final step."""
         qaoa = self._make_qaoa(default_test_simulator, default_optimizer)
         params = np.array([0.1, 0.2])
 
         qaoa.sample_solution(params)
 
-        assert qaoa.solution_bitstring is not None
-        assert isinstance(qaoa.solution_bitstring, str)
-        assert len(qaoa.solution_bitstring) == qaoa.n_qubits
+        top = qaoa.get_top_solutions(n=1)[0]
+        assert len(top.bitstring) == qaoa.n_qubits
         assert qaoa.best_probs  # measurement probs were populated
         assert qaoa.total_circuit_count > 0
 
@@ -1157,7 +1174,7 @@ class TestSampleSolution:
         assert qaoa.current_iteration == 1
         assert len(qaoa.losses_history) == 1
         assert qaoa.optimize_result is not None
-        assert qaoa.solution is not None
+        assert qaoa.get_top_solutions(n=1)
 
 
 def _make_problem(cost: SparsePauliOp, mixer: SparsePauliOp, wire_labels=None):
@@ -1275,9 +1292,10 @@ class TestWireSpaceInvariant:
             optimizer=default_optimizer,
         )
         qaoa.run()
-        assert len(qaoa.solution_bitstring) == 4
-        assert set(qaoa.solution_bitstring) <= {"0", "1"}
-        assert qaoa.solution is not None
+        top = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+        assert len(top.bitstring) == 4
+        assert set(top.bitstring) <= {"0", "1"}
+        assert top.decoded is not None
 
 
 class TestCostPipelineCache:

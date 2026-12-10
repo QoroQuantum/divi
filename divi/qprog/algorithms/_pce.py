@@ -19,7 +19,6 @@ from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
 from divi.hamiltonians import BinaryPolynomialProblem
-from divi.hamiltonians._ising import _convert_bitstrings_to_array
 from divi.hamiltonians._polynomial import _compute_hard_cvar_energy_jit
 from divi.hamiltonians._term_ops import ObservableLike
 from divi.pipeline import CircuitPreprocessor, ResultFormat, cost_preprocessor
@@ -565,7 +564,7 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 f"but {type(objective).__name__} scores shot counts. Use an "
                 "ExpectationObjective such as SoftObjective, or drop qem_protocol."
             )
-        self._decode_solution_fn = self._decode_assignment
+        self._decode_solution_fn = problem.decode_fn
         self.max_iterations = max_iterations
         self.current_iteration = 0
         self._cost_hamiltonian = SparsePauliOp.sum(list(self._variable_observables))
@@ -803,16 +802,8 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         """``(n_states, n_vars)`` assignments of measured or stored states."""
         return self.encoding.decode(states, self.n_vars, self.n_qubits)
 
-    def _decode_distribution(self, distribution: dict[str, float]) -> dict[str, float]:
-        """Probability of each QUBO assignment, summed over its encoded states."""
-        digits = np.ascontiguousarray(
-            self._decode_states(list(distribution)).astype(np.uint8) + ord("0")
-        )
-        solutions: dict[str, float] = {}
-        for row, prob in zip(digits, distribution.values()):
-            bitstring = row.tobytes().decode("ascii")
-            solutions[bitstring] = solutions.get(bitstring, 0.0) + prob
-        return solutions
+    def _extract_assignments(self, states: list[str]) -> list[str]:
+        return self.problem._project_assignments(self._decode_states(states))
 
     def _create_cost_circuit(self) -> MetaCircuit:
         """The layered ansatz, measuring every variable's Pauli string."""
@@ -862,88 +853,27 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             n: Maximum number of solutions; ``None`` returns all of them. Must
                 be non-negative. Defaults to 10.
             min_prob: Probability threshold in [0.0, 1.0]. Defaults to 0.0.
-            include_decoded: Fill ``decoded`` with the assignment array.
-                Defaults to False.
+            include_decoded: Fill ``decoded`` with the problem's ``decode_fn``
+                output. Defaults to False.
             feasibility: ``"ignore"`` (default) ranks every solution by
                 probability. ``"filter"`` keeps solutions that meet the
                 constraints and penalty, ranked by ``compute_energy`` (the
                 objective without penalties); ``"repair"`` repairs the rest
-                first. Both need the ``"native"`` builder.
+                first.
 
         Returns:
-            list[SolutionEntry]: Entries whose ``bitstring`` is the decoded
-                assignment, not the encoded qubit state.
+            list[SolutionEntry]: Entries whose ``bitstring`` is the
+                decision-variable assignment, not the encoded qubit state.
 
         Raises:
             RuntimeError: If nothing has been sampled yet.
             ValueError: If ``n`` or ``min_prob`` is out of range, or
-                ``feasibility`` is invalid or needs the ``"native"`` builder.
+                ``feasibility`` is invalid.
         """
         self._check_top_solution_args(n, min_prob, feasibility)
-        if feasibility != "ignore" and self.problem.hamiltonian_builder != "native":
-            raise ValueError(
-                "feasibility='filter' and 'repair' need a problem built with "
-                "hamiltonian_builder='native'."
-            )
 
         samples = self._select_solutions(self._single_distribution(), min_prob)
         decode = self._decode_solution_fn if include_decoded else None
         if feasibility == "ignore":
             return self._rank_solutions(samples, n, decode)
-        return self.problem._rank_feasible(samples.items(), feasibility, decode)[:n]
-
-    def _decode_assignment(self, bitstring: str) -> Any:
-        """Decode a canonical-order assignment bitstring.
-
-        Uses the problem's ``decode_fn`` with the ``"native"`` Hamiltonian
-        builder. Otherwise returns the raw assignment, as a dict keyed by
-        variable name when the variable order is not ``0..n_vars-1``.
-        """
-        if self.problem.hamiltonian_builder == "native":
-            return self.problem.decode_fn(bitstring)
-        vector = _convert_bitstrings_to_array([bitstring], self.n_vars)[0].astype(
-            np.int32
-        )
-        vo = self._polynomial.variable_order
-        if vo != tuple(range(self.n_vars)):
-            return dict(zip(vo, vector))
-        return vector
-
-    @property
-    def solution(self) -> npt.NDArray[np.integer] | dict:
-        """Return the most-probable decoded assignment from the final measurement.
-
-        .. note::
-
-            This returns the assignment corresponding to the **highest-probability**
-            encoded bitstring, which may not be the lowest-energy solution.
-            For feasible solutions ranked by objective, use
-            :meth:`get_top_solutions(feasibility="filter") <get_top_solutions>`.
-
-        Returns:
-            For QUBO problems, a binary 0/1 NumPy array. For HUBO problems
-            with non-integer variable names, a dictionary mapping variable
-            names to binary values.
-
-        Raises:
-            RuntimeError: If nothing has been sampled yet.
-        """
-        if not self._results.get("best_probs"):
-            raise RuntimeError(
-                f"PCE.solution is not available yet. {self._SAMPLE_HINT}"
-            )
-
-        if isinstance(self.encoding, ParityEncoding):
-            warn(
-                "PCE.solution returns the decoded assignment of the most-probable "
-                "encoded bitstring. Because PCE operates in a compressed qubit "
-                "space (fewer qubits than variables), the most-probable "
-                "encoded state does not necessarily decode to the lowest-energy "
-                "QUBO solution. Use get_top_solutions(feasibility='filter') for "
-                "feasible solutions ranked by objective.",
-                stacklevel=2,
-            )
-        probs = self._single_distribution()
-        state = max(probs, key=probs.__getitem__)
-        (bitstring,) = self._decode_distribution({state: probs[state]})
-        return self._decode_assignment(bitstring)
+        return self.problem._rank_feasible(samples.items(), feasibility, decode, n)

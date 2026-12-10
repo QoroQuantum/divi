@@ -10,7 +10,7 @@ Covers:
 - ``normalize_binary_polynomial_problem``
 - ``compile_problem`` and the underlying JIT kernels
   (``_eval_poly_1d_jit``, ``_eval_poly_2d_jit``, ``_sum_poly_rows_exactly_jit``,
-  ``_compute_hard_cvar_energy_jit``).
+  ``_sum_poly_rows_jit``, ``_compute_hard_cvar_energy_jit``).
 """
 
 import math
@@ -36,6 +36,7 @@ from divi.hamiltonians._polynomial import (
     _eval_poly_2d_jit,
     _evaluate_binary_polynomial,
     _sum_poly_rows_exactly_jit,
+    _sum_poly_rows_jit,
 )
 from tests._helpers import exact_match
 
@@ -480,6 +481,40 @@ class TestSumPolyRowsExactlyJit:
 
         np.testing.assert_array_equal(
             energies, _evaluate_binary_polynomial(values.T.astype(float), problem)
+        )
+
+    @pytest.mark.parametrize(
+        "n_states", [1_000, 10_000], ids=["serial-kernel", "parallel-kernel"]
+    )
+    def test_both_sides_of_the_parallel_threshold_sum_like_math_fsum(self, n_states):
+        """Dense 40-variable QUBO with 0.1-scaled weights: 820 terms put 1k states
+        below and 10k above ``_PARALLEL_POLY_MIN_WORK``."""
+        rng = np.random.default_rng(7)
+        problem = _make_problem(np.triu(np.round(rng.normal(size=(40, 40)), 1)))
+        ti, to, tc, const = compile_problem(problem)
+        assert (n_states * len(tc) >= _PARALLEL_POLY_MIN_WORK) == (n_states == 10_000)
+        values = (rng.random((n_states, 40)) < 0.5).astype(np.int32)
+
+        energies = _sum_poly_rows_exactly_jit(values, ti, to, tc, const)
+
+        for row in rng.choice(n_states, size=50, replace=False):
+            terms = [
+                c * np.prod(values[row, ti[to[t] : to[t + 1]]])
+                for t, c in enumerate(tc)
+            ]
+            assert energies[row] == math.fsum([const, *terms])
+
+    def test_in_order_sum_matches_the_exact_one_to_rounding(self):
+        rng = np.random.default_rng(3)
+        problem = _make_problem(np.triu(rng.normal(size=(30, 30))))
+        compiled = compile_problem(problem)
+        values = (rng.random((500, 30)) < 0.5).astype(np.int32)
+
+        np.testing.assert_allclose(
+            _sum_poly_rows_jit(values, *compiled),
+            _sum_poly_rows_exactly_jit(values, *compiled),
+            rtol=0,
+            atol=1e-12,
         )
 
 

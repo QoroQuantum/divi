@@ -309,11 +309,11 @@ def test_two_inequalities_on_integer_labels_get_their_own_slack():
 def test_completion_zeroes_the_penalty_for_every_feasible_decision(constraints):
     problem = _constrained(*constraints)
     for bits in itertools.product((0, 1), repeat=3):
-        decision = dict(enumerate(bits))
-        if all(c.is_satisfied(decision) for c in constraints):
-            bitstring = problem._complete_bitstring(decision)
-            assert penalty_at(problem, bitstring) == pytest.approx(0.0, abs=1e-9)
-            assert problem.is_feasible(bitstring)
+        if all(c.is_satisfied(dict(enumerate(bits))) for c in constraints):
+            assignment = "".join(map(str, bits))
+            completed = "".join(map(str, problem._complete_bits(assignment)))
+            assert penalty_at(problem, completed) == pytest.approx(0.0, abs=1e-9)
+            assert problem.is_feasible(assignment)
 
 
 @pytest.mark.parametrize("name", ["slack____0", "slack_divi__0"])
@@ -408,11 +408,15 @@ def test_invalid_problems_raise(problem, constraint, kwargs, match):
         BinaryOptimizationProblem(problem, constraints=[constraint], **kwargs)
 
 
-def test_decode_and_energy_ignore_slack():
+def test_assignments_drop_slack_before_decode_and_energy():
     problem = _constrained(LinearConstraint([1, 1, 1], "<=", 1), penalty_weight=10.0)
     slack = "0" * n_slack(problem, 3)
-    np.testing.assert_array_equal(problem.decode_fn("101" + slack), [1, 0, 1])
-    assert problem.compute_energy("111" + slack) == -6.0
+    assert problem.extract_assignments(["101" + slack, "111" + slack]) == [
+        "101",
+        "111",
+    ]
+    np.testing.assert_array_equal(problem.decode_fn("101"), [1, 0, 1])
+    assert problem.compute_energy("111") == -6.0
 
 
 class _OddParityProblem(BinaryOptimizationProblem):
@@ -443,28 +447,24 @@ _BATCH_CONSTRAINTS = [
     ],
     ids=["native", "quadratized", "unconstrained"],
 )
-def test_batch_keys_match_the_per_bitstring_methods(hamiltonian_builder, constraints):
+def test_batch_mask_matches_the_per_bitstring_check(hamiltonian_builder, constraints):
     problem = BinaryOptimizationProblem(
         _BATCH_HUBO, hamiltonian_builder=hamiltonian_builder, constraints=constraints
     )
-    n_qubits = problem.cost_hamiltonian.num_qubits
-    bitstrings = ["".join(bits) for bits in itertools.product("01", repeat=n_qubits)]
+    n_vars = len(problem.objective_canonical_problem.variable_order)
+    bitstrings = ["".join(bits) for bits in itertools.product("01", repeat=n_vars)]
 
-    keys = problem._feasible_solution_keys(bitstrings)
+    mask = list(problem._feasible_mask(bitstrings))
 
-    assert keys == [
-        problem._solution_key(b) if problem.is_feasible(b) else None for b in bitstrings
-    ]
-    assert any(key is None for key in keys) == bool(constraints)
-    assert problem._feasible_solution_keys([]) == []
+    assert mask == [problem.is_feasible(b) for b in bitstrings]
+    assert (not all(mask)) == bool(constraints)
+    assert list(problem._feasible_mask([])) == []
 
 
 def test_rank_feasible_energies_are_exactly_compute_energy():
     problem = BinaryOptimizationProblem(_BATCH_HUBO, constraints=_BATCH_CONSTRAINTS)
-    n_qubits = problem.cost_hamiltonian.num_qubits
-    samples = [
-        ("".join(bits), 1.0) for bits in itertools.product("01", repeat=n_qubits)
-    ]
+    n_vars = len(problem.objective_canonical_problem.variable_order)
+    samples = [("".join(bits), 1.0) for bits in itertools.product("01", repeat=n_vars)]
 
     ranked = problem._rank_feasible(samples, "filter", None)
 
@@ -474,12 +474,31 @@ def test_rank_feasible_energies_are_exactly_compute_energy():
     ]
 
 
-def test_batch_keys_follow_a_subclass_feasibility_rule():
+@pytest.mark.parametrize("n", [0, 1, 10, 100, 4096])
+def test_top_n_ranking_matches_the_fully_exact_one_on_tied_energies(n):
+    """0.1-scaled weights make many energies tie only in exact arithmetic."""
+    rng = np.random.default_rng(5)
+    problem = BinaryOptimizationProblem(
+        np.triu(np.round(rng.normal(size=(12, 12)), 1)),
+        constraints=[LinearConstraint([1] * 12, "<=", 8)],
+    )
+    samples = [
+        ("".join(bits), 1.0 / 4096) for bits in itertools.product("01", repeat=12)
+    ]
+
+    top = problem._rank_feasible(samples, "filter", None, n)
+    full = problem._rank_feasible(samples, "filter", None)[:n]
+
+    assert top == full
+    assert [s.energy for s in top] == [problem.compute_energy(s.bitstring) for s in top]
+
+
+def test_batch_mask_follows_a_subclass_feasibility_rule():
     problem = _OddParityProblem(OBJECTIVE)
 
-    keys = problem._feasible_solution_keys(["000", "100", "110", "111"])
+    mask = problem._feasible_mask(["000", "100", "110", "111"])
 
-    assert [key is not None for key in keys] == [False, True, False, True]
+    assert list(mask) == [False, True, False, True]
 
 
 def test_constrained_variable_keeps_its_qubit_when_terms_cancel():
@@ -501,7 +520,7 @@ def test_user_labels_do_not_collide_with_dimod_slack_names():
     assert_penalty_zero_iff_feasible(problem, n_decision=3)
 
 
-def test_quadratized_samples_of_one_solution_are_merged():
+def test_quadratized_samples_reduce_to_decision_assignments():
     hubo = {(0, 1, 2): -3.0, (0,): 1.0, (1,): 1.0, (2,): 1.0, (3,): -1.0}
     problem = BinaryOptimizationProblem(
         hubo,
@@ -509,14 +528,14 @@ def test_quadratized_samples_of_one_solution_are_merged():
         hamiltonian_builder="quadratized",
     )
     n_qubits = problem.cost_hamiltonian.num_qubits
-    samples = [
-        ("".join(bits), 1.0) for bits in itertools.product("01", repeat=n_qubits)
-    ]
-    keys = [
-        problem._solution_key(s.bitstring)
-        for s in problem._rank_feasible(samples, "filter", None)
-    ]
-    assert keys and len(keys) == len(set(keys))
+    measured = ["".join(bits) for bits in itertools.product("01", repeat=n_qubits)]
+
+    assignments = problem.extract_assignments(measured)
+
+    assert n_qubits > 4
+    assert set(assignments) == {
+        "".join(bits) for bits in itertools.product("01", repeat=4)
+    }
 
 
 def test_numpy_integer_labels_keep_slack_after_the_decision_variables():
@@ -532,9 +551,8 @@ def test_numpy_integer_labels_keep_slack_after_the_decision_variables():
 def test_constrained_problem_survives_pickling():
     problem = _constrained(LinearConstraint([1, 1, 1], "<=", 1))
     restored = pickle.loads(pickle.dumps(problem))
-    slack = "0" * n_slack(problem, 3)
-    assert restored.is_feasible("100" + slack)
-    assert not restored.is_feasible("110" + slack)
+    assert restored.is_feasible("100")
+    assert not restored.is_feasible("110")
 
 
 @pytest.mark.parametrize(
@@ -576,7 +594,8 @@ def test_constraints_add_to_user_penalty(user_penalty, offset, scale):
 )
 def test_completed_bitstring_zeroes_the_penalty(problem, constraint, decision, decoded):
     problem = BinaryOptimizationProblem(problem, constraints=[constraint])
-    bitstring = problem._complete_bitstring(decision)
-    assert penalty_at(problem, bitstring) == pytest.approx(0.0, abs=1e-9)
-    assert problem.is_feasible(bitstring)
-    np.testing.assert_equal(problem.decode_fn(bitstring), decoded)
+    assignment = "".join(str(bit) for bit in decision.values())
+    completed = "".join(map(str, problem._complete_bits(assignment)))
+    assert penalty_at(problem, completed) == pytest.approx(0.0, abs=1e-9)
+    assert problem.is_feasible(assignment)
+    np.testing.assert_equal(problem.decode_fn(assignment), decoded)

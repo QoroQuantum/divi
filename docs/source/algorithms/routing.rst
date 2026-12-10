@@ -66,7 +66,8 @@ exactly once and returning to the start.
        backend=backend,
    )
    qaoa.run()
-   print(qaoa.solution)  # decoded city sequence, returning to start_city
+   best = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+   print(best.decoded)  # decoded city sequence, returning to start_city
 
 The ``start_city`` is fixed and excluded from the encoding, reducing the
 problem from *n²* to *(n−1)²* qubits. ``penalty_weight`` and

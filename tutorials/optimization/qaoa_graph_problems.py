@@ -52,9 +52,10 @@ if __name__ == "__main__":
     print(f"Best loss: {qaoa_clique.best_loss:.4f}")
     print(f"Total circuits: {qaoa_clique.total_circuit_count}")
     print(f"Classical solution: {nx.algorithms.approximation.max_clique(G_clique)}")
-    print(f"Quantum solution:   {set(qaoa_clique.solution)}")
+    clique = qaoa_clique.get_top_solutions(n=1, include_decoded=True)[0].decoded
+    print(f"Quantum solution:   {set(clique)}")
 
-    draw_graph_solution_nodes(G_clique, qaoa_clique.solution)
+    draw_graph_solution_nodes(G_clique, clique)
 
     # ── 2) Maximum-weight matching (penalty-based) ────────────────────
     print("\nPart 2 — Max Weight Matching on a small weighted graph")
@@ -82,8 +83,9 @@ if __name__ == "__main__":
     classical = nx.max_weight_matching(G_match, maxcardinality=False)
     classical_weight = sum(G_match[u][v]["weight"] for u, v in classical)
 
-    print(f"Quantum matching: {qaoa_match.solution}")
-    print(f"Valid:            {is_valid_matching(qaoa_match.solution)}")
+    matching = qaoa_match.get_top_solutions(n=1, include_decoded=True)[0].decoded
+    print(f"Quantum matching: {matching}")
+    print(f"Valid:            {is_valid_matching(matching)}")
     print(f"Best loss:        {qaoa_match.best_loss:.4f}")
     print(f"Total circuits:   {qaoa_match.total_circuit_count}")
     print(f"Classical optimal weight: {classical_weight}")

@@ -209,9 +209,8 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         near ``+1`` mark wires that agree across the distribution, near ``-1``
         wires that disagree, and near ``0`` wires the state leaves undecided.
 
-        Index ``i`` refers to position ``i`` of the measured bitstrings, the
-        same ordering ``decode_solution_fn`` uses, so for a graph problem it is
-        the wire label at that position.
+        Index ``i`` refers to qubit ``i`` of the measured bitstrings, so for a
+        graph problem it is the wire label at that position.
 
         Returns:
             npt.NDArray[np.float64]: Symmetric ``(n_wires, n_wires)`` matrix
@@ -350,13 +349,22 @@ class SolutionSamplingMixin(_SamplingMixinBase):
                 f"got '{feasibility}'"
             )
 
-    def _decode_distribution(self, distribution: dict[str, float]) -> dict[str, float]:
-        """Probability of each solution bitstring; the measured states by default.
+    def _extract_assignments(self, states: list[str]) -> list[str] | None:
+        """Solution assignment of each measured state; ``None`` (default) when
+        the states are the assignments."""
+        return None
 
-        Override to map measured states onto solutions; states decoding to the
-        same solution have their probabilities summed.
-        """
-        return distribution
+    def _decode_distribution(self, distribution: dict[str, float]) -> dict[str, float]:
+        """Probability of each solution assignment, summed over the measured
+        states that carry it."""
+        states = list(distribution)
+        assignments = self._extract_assignments(states)
+        if assignments is None:
+            return distribution
+        solutions: dict[str, float] = {}
+        for assignment, prob in zip(assignments, distribution.values()):
+            solutions[assignment] = solutions.get(assignment, 0.0) + prob
+        return solutions
 
     def _select_solutions(
         self, distribution: dict[str, float], min_prob: float
@@ -406,7 +414,7 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         When called with explicit ``params``, this method does NOT mutate the
         host's optimizer state. Only the measurement-side state is updated: the
         results (:attr:`best_probs` and subclass solution fields such as
-        ``solution_bitstring`` for QAOA or ``eigenstate`` for VQE),
+        ``eigenstate`` for VQE),
         ``_total_circuit_count`` and ``_total_run_time``.
 
         Args:
@@ -462,8 +470,7 @@ def _spin_moments(
     """First and second spin moments of a bitstring distribution.
 
     Bits map to spins in the Ising convention (``0 -> +1``, ``1 -> -1``), with
-    bitstring position ``i`` denoting wire ``i`` — the same ordering
-    ``decode_solution_fn`` uses.
+    bitstring position ``i`` denoting wire ``i``.
 
     Returns:
         The magnetisation vector and the correlation matrix, in that order.

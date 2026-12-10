@@ -448,12 +448,10 @@ class ProgressivePCE(PCE):
         self._set_alpha(self._initial_alpha)
 
     def _is_feasible_assignment(self, assignment: npt.NDArray[np.float64]) -> bool:
-        """Whether a 0/1 assignment of the canonical variables meets every
-        constraint of the problem and zeroes its penalty."""
-        values = dict(zip(self._polynomial.variable_order, assignment.tolist()))
-        if not all(c.is_satisfied(values) for c in self.problem.constraints):
-            return False
-        return bool(self.problem._zeroes_penalty(assignment.reshape(1, -1))[0])
+        """Whether a 0/1 assignment of the canonical variables is feasible for
+        the problem."""
+        (bitstring,) = self.problem._project_assignments(assignment.reshape(1, -1))
+        return self.problem.is_feasible(bitstring)
 
     @property
     def _attempt_steps(self) -> int:

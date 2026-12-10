@@ -880,7 +880,8 @@ class TestGraphInput:
         qaoa_problem.sample_solution()
 
         # Should extract bitstring "11001"
-        assert qaoa_problem.solution == [0, 1, 4]
+        top = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0]
+        assert top.decoded == [0, 1, 4]
 
     @pytest.mark.e2e
     def test_graph_qaoa_e2e_solution(
@@ -907,7 +908,8 @@ class TestGraphInput:
             for bitstring in probs_dict.keys()
         )
 
-        assert set(qaoa_problem.solution) == nx.algorithms.approximation.max_clique(G)
+        top = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0]
+        assert set(top.decoded) == nx.algorithms.approximation.max_clique(G)
 
     @pytest.mark.e2e
     def test_graph_qaoa_e2e_checkpointing_resume(
@@ -984,7 +986,8 @@ class TestGraphInput:
             for probs_dict in qaoa_problem3.best_probs.values()
             for bitstring in probs_dict.keys()
         )
-        assert set(qaoa_problem3.solution) == nx.algorithms.approximation.max_clique(G)
+        top = qaoa_problem3.get_top_solutions(n=1, include_decoded=True)[0]
+        assert set(top.decoded) == nx.algorithms.approximation.max_clique(G)
 
     def test_string_node_labels_bitstring_length(self, mocker, dummy_simulator):
         """Test that graphs with string node labels produce correct bitstring lengths."""
@@ -1058,9 +1061,10 @@ class TestGraphInput:
 
         qaoa_problem.sample_solution()
 
-        assert all(isinstance(node, str) for node in qaoa_problem.solution)
-        assert len(qaoa_problem.solution) == 2
-        assert all(node in G.nodes() for node in qaoa_problem.solution)
+        solution = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0].decoded
+        assert all(isinstance(node, str) for node in solution)
+        assert len(solution) == 2
+        assert all(node in G.nodes() for node in solution)
 
     def test_string_node_labels_circuit_wires(self, dummy_simulator):
         """Test that circuit_wires correctly uses Hamiltonian wire labels."""
@@ -1106,8 +1110,9 @@ class TestGraphInput:
 
         qaoa_problem.sample_solution()
 
-        assert len(qaoa_problem.solution) == 2
-        assert all(node in G.nodes() for node in qaoa_problem.solution)
+        solution = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0].decoded
+        assert len(solution) == 2
+        assert all(node in G.nodes() for node in solution)
 
     @pytest.mark.e2e
     def test_string_node_labels_e2e(self, default_test_simulator):
@@ -1132,8 +1137,9 @@ class TestGraphInput:
             for probs_dict in qaoa_problem.best_probs.values()
             for bitstring in probs_dict.keys()
         )
-        assert all(isinstance(node, str) for node in qaoa_problem.solution)
-        assert all(node in G.nodes() for node in qaoa_problem.solution)
+        solution = qaoa_problem.get_top_solutions(n=1, include_decoded=True)[0].decoded
+        assert all(isinstance(node, str) for node in solution)
+        assert all(node in G.nodes() for node in solution)
 
 
 _GRAPH = nx.erdos_renyi_graph(15, 0.2, seed=1997)

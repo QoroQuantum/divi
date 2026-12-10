@@ -39,9 +39,10 @@ problems (:class:`~divi.qprog.problems.TSPProblem`,
 sections below.
 
 Custom problems must provide ``cost_hamiltonian``, the objective operator with
-any constant as an identity term, and ``decode_fn``, which maps a measured
-bitstring to a domain solution. Optional hooks customise the mixer, initial
-state, feasibility, repair, and partitioned aggregation. The cost Hamiltonian
+any constant as an identity term, and ``decode_fn``, which maps a
+decision-variable assignment to a domain solution. Optional hooks customise
+the mixer, initial state, feasibility, repair, and partitioned aggregation.
+The cost Hamiltonian
 is a :class:`~qiskit.quantum_info.SparsePauliOp`; two helpers cover common
 inputs:
 
@@ -67,8 +68,10 @@ Builders for ``mixer_hamiltonian`` include
 
 Override ``is_feasible``, ``compute_energy``, or
 ``repair_infeasible_bitstring`` as needed for feasibility-aware
-post-processing. To build the mixer layer from gates instead of a Hamiltonian,
-override ``apply_mixer``, and ``mixer_parameter_frequency`` if the gates
+post-processing. These hooks and ``decode_fn`` take assignments: by default
+the measured bitstring itself, or what ``extract_assignments`` returns when the
+circuit has qubits that are not decision variables. To build the mixer layer
+from gates instead of a Hamiltonian, override ``apply_mixer``, and ``mixer_parameter_frequency`` if the gates
 overstate the mixer angle's frequencies. See the base-class API for the full
 contract.
 
@@ -217,11 +220,10 @@ Example: Finding the max-clique of a graph:
 
    qaoa_problem.run()
 
-   print(f"Quantum Solution: {set(qaoa_problem.solution)}")
-   print(f"Total circuits: {qaoa_problem.total_circuit_count}")
-
    # Get top-N solutions by probability
    top_solutions = qaoa_problem.get_top_solutions(n=5, include_decoded=True)
+   print(f"Quantum Solution: {set(top_solutions[0].decoded)}")
+   print(f"Total circuits: {qaoa_problem.total_circuit_count}")
    print("\nTop 5 solutions by probability:")
    for i, sol in enumerate(top_solutions, 1):
        print(f"{i}. Nodes: {sol.decoded} (probability: {sol.prob:.2%})")
@@ -266,11 +268,10 @@ NumPy Array-based Input
 
    qaoa_problem.run()
 
-   print(f"Solution: {qaoa_problem.solution}")
-   print(f"Best loss: {qaoa_problem.best_loss}")
-
    # Get top-N solutions by probability
-   top_solutions = qaoa_problem.get_top_solutions(n=5)
+   top_solutions = qaoa_problem.get_top_solutions(n=5, include_decoded=True)
+   print(f"Solution: {top_solutions[0].decoded}")
+   print(f"Best loss: {qaoa_problem.best_loss}")
    print("\nTop 5 solutions by probability:")
    for i, sol in enumerate(top_solutions, 1):
        solution_array = np.array([int(bit) for bit in sol.bitstring])
@@ -283,7 +284,7 @@ BinaryQuadraticModel Input
 Pass a :class:`~dimod.binary.BinaryQuadraticModel` to the same
 ``BinaryOptimizationProblem`` constructor. Variable labels are preserved, so a
 string-labelled BQM returns a mapping such as ``{"w": 0, "x": 1, "y": 0}``
-instead of an array. Evaluate it directly with ``bqm.energy(qaoa.solution)``.
+instead of an array. Evaluate it directly with ``bqm.energy(entry.decoded)``.
 
 .. dashboard-example: bqm
 
@@ -310,8 +311,9 @@ instead of an array. Evaluate it directly with ``bqm.energy(qaoa.solution)``.
    )
    qaoa.run()
 
-   print(f"Solution: {qaoa.solution}")
-   print(f"BQM energy: {bqm.energy(qaoa.solution)}")
+   entry = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+   print(f"Solution: {entry.decoded}")
+   print(f"BQM energy: {bqm.energy(entry.decoded)}")
 
 .. _linear-constraints:
 
@@ -327,9 +329,9 @@ measured from the bound rounded inwards to the coefficients' common step), scale
 Problems are minimised; negate an objective to maximise it.
 
 * Equality constraints add no qubits. Inequalities add up to eight slack qubits
-  :math:`s`, enough for the largest gap to the bound; ``decode_fn`` drops
-  them. With integer variable labels they follow the decision variables. A
-  constraint that always holds adds nothing.
+  :math:`s`, enough for the largest gap to the bound. With integer variable
+  labels they follow the decision variables. A constraint that always holds
+  adds nothing.
 * Integers, decimals up to six places and simple fractions are encoded
   exactly when every value is at most :math:`2^{20}` of their common step.
   Other values, or slack that would need more than eight bits, are
@@ -339,13 +341,17 @@ Problems are minimised; negate an objective to maximise it.
   leave a constraint that always holds, or a variable not in the problem.
   Other equality constraints that no assignment meets are not detected.
   Constraints cannot be combined with a ``decomposer``.
+* Solutions are assignments of the decision variables:
+  ``get_top_solutions`` drops the slack (and ancilla qubits) from
+  every sample and merges samples with the same assignment, and
+  :meth:`~divi.qprog.problems.BinaryOptimizationProblem.extract_assignments`
+  does the same for measured bitstrings.
 * :meth:`~divi.qprog.problems.BinaryOptimizationProblem.is_feasible` checks the
   original constraints, and a ``penalty=`` polynomial if one is given (it must
   be zero where allowed, constant term included), and
   :meth:`~divi.qprog.problems.BinaryOptimizationProblem.compute_energy` returns
   the objective without penalties, so ``get_top_solutions(feasibility="filter")``
-  on QAOA or PCE returns feasible samples ranked by objective, merging samples
-  that differ only in slack. A plain
+  on QAOA or PCE returns feasible solutions ranked by objective. A plain
   :class:`~divi.qprog.problems.BinaryOptimizationProblem` has no repair, so
   ``"repair"`` behaves like ``"filter"``.
 
@@ -365,7 +371,7 @@ Problems are minimised; negate an objective to maximise it.
        penalty_weight=5.0,
    )
    print(problem.cost_hamiltonian.num_qubits)       # 3 decision + 3 slack (range 0-4) = 6
-   print(problem.is_feasible("011" + "000"))        # True: 1 + 2 <= 4
+   print(problem.is_feasible("011"))                # True: 1 + 2 <= 4
 
 Pauli Correlation Encoding (PCE)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -609,13 +615,13 @@ Example
    qaoa.run()
 
    # HUBO solutions are dictionaries mapping variable names to binary values.
-   print(qaoa.solution)   # e.g. {"a": 1, "b": 0, "c": 1, "d": 1}
+   print(qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded)   # e.g. {"a": 1, "b": 0, "c": 1, "d": 1}
 
 .. note::
 
-   When variables have non-integer labels, ``.solution`` returns a
-   ``dict[variable_name, int]``.  For QUBO matrices (integer-indexed),
-   ``.solution`` remains a NumPy array for backwards compatibility.
+   When variables have non-integer labels, an entry's ``decoded`` is a
+   ``dict[variable_name, int]``.  For QUBO matrices (integer-indexed), it is
+   a NumPy array.
 
 Portfolio Optimisation
 ----------------------
@@ -659,9 +665,9 @@ Each inequality adds slack qubits (see :ref:`linear-constraints`).
 ``get_top_solutions(feasibility="repair")`` on QAOA or PCE returns only feasible
 portfolios, ranked by the objective without penalties, and an empty list when
 no sample can be repaired (for example, constraints that cannot hold together);
-``.solution`` is the most probable sample, feasible or not.
-``metrics(bitstring)`` gives the expected return, volatility and Sharpe ratio
-of a feasible bitstring.
+the default ``feasibility="ignore"`` ranks by probability, feasible or not.
+``metrics(assignment)`` gives the expected return, volatility and Sharpe ratio
+of a feasible assignment, such as an entry's ``bitstring``.
 
 Repair is classical: it adds or removes single units until the budget holds,
 then makes greedy one-unit transfers between assets until every constraint
@@ -727,6 +733,8 @@ To warm-start from
 :func:`~divi.backends.characterization.characterize_and_validate`, pass the
 asset qubits (the first ``n_assets``) as ``qubits`` of an ``eq_cardinality``
 constraint; without them the service's XY ring also covers the slack qubits.
+Reference states can be assignments such as ``best.bitstring``; their slack
+is filled in. The recommended angles seed a new, untrained program.
 
 .. skip: next
 
@@ -747,7 +755,15 @@ constraint; without them the service's XY ring also covers the slack qubits.
    result = characterize_and_validate(
        problem, [best.bitstring], service=QoroService(), options=options
    )
-   qaoa.run(initial_params=result.qaoa_initial_params(layers=2))
+   warm = QAOA(
+       problem,
+       n_layers=2,
+       optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
+       max_iterations=10,
+       backend=MaestroSimulator(),
+   )
+   warm.run(initial_params=result.qaoa_initial_params(layers=2))
+   print(warm.get_top_solutions(n=1, include_decoded=True, feasibility="repair")[0])
 
 Partitioned Portfolios
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -830,7 +846,7 @@ It can be used directly with QAOA:
        backend=MaestroSimulator(),
    )
    qaoa.run()
-   print(f"Matching: {qaoa.solution}")
+   print(f"Matching: {qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded}")
 
 Edge-based partitioning is enabled with ``max_edges_per_partition``:
 
@@ -934,7 +950,8 @@ Example:
 
    print(f"Best depth: {iterative.best_depth}")
    print(f"Best loss:  {iterative.best_loss:.6f}")
-   print(f"Solution:   {iterative.solution}")
+   best = iterative.get_top_solutions(n=1, include_decoded=True)[0]
+   print(f"Solution:   {best.decoded}")
 
    # Per-depth optimization history
    for entry in iterative.depth_history:
@@ -962,8 +979,8 @@ Beyond the top bitstrings, the measured distribution yields
 :math:`\langle Z_i Z_j \rangle` via
 :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_correlations` — how strongly wires
 *i* and *j* agree (``+1``) or disagree (``-1``) — and :math:`\langle Z_i \rangle`
-via :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_magnetisations`. Wires are indexed by bitstring position, matching
-:attr:`~divi.qprog.problems.QAOAProblem.decode_fn`.
+via :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_magnetisations`. Wires are indexed by position in the measured
+bitstring, slack and ancilla qubits included.
 
 .. code-block:: python
 
@@ -1182,9 +1199,9 @@ each partition's ``problem`` together with ``seed``, ``optimizer``,
 
 A custom program must meet the contract aggregation relies on:
 
-- **Decoded candidates** follow the partition's own variable order, with any
-  ancilla qubits already marginalised, as the problem's ``decode_fn`` produces
-  them.
+- **Decoded candidates** follow the partition's own variable order, with slack
+  and ancilla qubits already dropped, as the problem's ``decode_fn`` produces
+  them from an assignment.
 - **Feasibility.** When the problem's ``candidate_feasibility`` is not
   ``"ignore"``, aggregation passes it as ``feasibility`` to each program's
   ``get_top_solutions``, so that method must accept it.
