@@ -40,28 +40,50 @@ class _QDriftSamplingPlan:
 
 @dataclass(frozen=True)
 class QDrift(TrotterizationStrategy):
-    """``QDrift`` Trotterization strategy."""
+    """``QDrift`` Trotterization strategy.
+
+    Attributes:
+        keep_fraction: Share of the non-identity terms' L1 norm to keep
+            deterministically, as the fewest largest-magnitude terms that reach
+            it; in (0, 1]. ``None`` sends every term to the sampling pool.
+            Excludes ``keep_top_n``.
+        keep_top_n: Number of largest-magnitude terms to keep
+            deterministically; at least 1. ``None`` sends every term to the
+            sampling pool. Excludes ``keep_fraction``.
+        sampling_budget: Terms drawn from the rest of the Hamiltonian per
+            Trotter step, independently for each step. ``None`` applies only
+            the kept terms, as
+            :class:`~divi.hamiltonians.trotterization.ExactTrotterization` does.
+        sampling_strategy: How terms are drawn: ``"uniform"``, ``"weighted"``
+            (by coefficient magnitude), ``"state_drift"``, or a mapping from
+            Pauli label to probability. A mapping covers exactly the terms left
+            to sample (after ``simplify()`` and any ``keep_*`` split), each
+            probability finite and > 0, summing to 1. ``"state_drift"`` picks
+            the probabilities from the evolution's initial state, observable
+            and time (StateDRIFT, `arXiv:2610.31515
+            <https://arxiv.org/abs/2610.31515>`_), so it works only in
+            :class:`~divi.qprog.algorithms.TimeEvolution` with a single
+            observable; it requires ``sampling_budget`` and excludes
+            ``keep_fraction`` and ``keep_top_n``. Programs that supply no
+            evolution raise when they first build their circuits.
+        seed: Seed for reproducible sampling; ``None`` samples
+            non-deterministically.
+        n_hamiltonians_per_iteration: Hamiltonian samples per cost evaluation;
+            losses are averaged over them.
+    """
 
     keep_fraction: float | None = None
-    """Fraction of the total coefficient magnitude to keep deterministically, as the L1 norm of the non-identity terms. The fewest largest-magnitude terms that reach it are kept. Must be in (0, 1]. If None, all terms go to the sampling pool. Mutually exclusive with keep_top_n."""
     keep_top_n: int | None = None
-    """Number of top terms to keep deterministically by coefficient magnitude. Must be >= 1. If None, all terms go to the sampling pool. Mutually exclusive with keep_fraction."""
     sampling_budget: int | None = None
-    """Number of terms to sample from the remaining Hamiltonian per Trotter step; each step draws its own terms independently. If None, only kept terms are applied (equivalent to ``ExactTrotterization``)."""
     sampling_strategy: (
         Literal["uniform", "weighted", "state_drift"] | Mapping[str, float]
     ) = field(default="uniform", hash=False)
-    """How to sample terms — ``"uniform"`` (equal probability), ``"weighted"`` (by coefficient magnitude), ``"state_drift"``, or a mapping from Pauli label to sampling probability. A mapping must cover exactly the terms left to sample (after ``simplify()`` and any ``keep_*`` split), with every probability finite and > 0 and the probabilities summing to 1.
-
-    ``"state_drift"`` chooses the probabilities from the initial state, observable and time of the evolution (StateDRIFT, `arXiv:2610.31515 <https://arxiv.org/abs/2610.31515>`_), so it works only in :class:`~divi.qprog.algorithms.TimeEvolution` with a single observable; it requires ``sampling_budget`` and excludes ``keep_fraction`` and ``keep_top_n``. Programs that supply no evolution raise when they first build their circuits."""
     seed: int | None = None
-    """Random seed for reproducible sampling. If None, sampling is non-deterministic."""
     n_hamiltonians_per_iteration: int = 10
-    """Number of Hamiltonian samples per cost evaluation; losses are averaged over them."""
+    # Densities of each evolution seen; ``replace`` and copies share it.
     _state_drift_cache: StateDriftCache = field(
         default_factory=StateDriftCache, repr=False, compare=False, hash=False
     )
-    """Densities of each evolution seen; ``replace`` and copies share it."""
 
     def __post_init__(self):
         if self.sampling_strategy == "state_drift":

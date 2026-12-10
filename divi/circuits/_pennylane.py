@@ -71,7 +71,7 @@ _SHAPE_HINT = (
     "templates that need a structured multi-dimensional shape (e.g. "
     "StronglyEntanglingLayers) or with multiple array arguments. Declare the "
     "shapes explicitly — pass arg_shapes={'<arg>': <shape>, ...} (to "
-    "qnode_to_meta, or via CustomVQA's arg_shapes/data_arg) — or pass a "
+    "qnode_to_meta, or via CustomVQA's arg_shapes/data) — or pass a "
     "QuantumScript with sympy symbols."
 )
 
@@ -402,7 +402,7 @@ def _qnode_to_symbolic_qscript(
             *array-valued* argument must be listed — a no-default argument
             absent from the map is seeded as a single scalar symbol, which
             fails for a template/array consumer. (``CustomVQA`` fills in the
-            ``data_arg`` shape from ``feature_batch`` automatically.)
+            data argument's shape from ``feature_batch`` automatically.)
 
     Returns:
         A ``QuantumScript`` with each trainable parameter slot replaced by a

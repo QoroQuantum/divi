@@ -43,7 +43,7 @@ class PennyLaneSpecStage(CircuitSpecStage):
       ``StronglyEntanglingLayers``, or ``circuit(inputs, weights)``) can't be
       inferred here. Pass a ``QuantumScript`` with explicit sympy symbols, or
       use :class:`~divi.qprog.algorithms.CustomVQA`'s ``arg_shapes`` /
-      ``data_arg`` to declare the shapes.
+      ``data`` to declare the shapes.
 
     **Supported measurements:** ``probs()``, ``expval()``, and ``counts()``.
     Other PennyLane measurement types (``sample``, ``state``, ``var``, etc.)

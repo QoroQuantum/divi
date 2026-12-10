@@ -88,9 +88,10 @@ Inference
 After ``run()``, score a fresh feature batch with
 :meth:`~divi.qprog.mixins.DataBindingMixin.predict`. It binds each row's
 features with the trained weights, estimates the cost observable per sample, and
-returns the **sign** as a class label in ``{-1, +1}``.  For continuous /
-regression output — or to apply a custom threshold — pass
-``return_scores=True`` to get the raw ``⟨H⟩`` value per sample instead.  Either
+returns a class label: one of the two training labels for the default
+squared-error loss, otherwise the sign of the score. For continuous / regression
+output — or to apply a custom threshold — pass ``return_scores=True`` to get the
+raw ``⟨H⟩`` value per sample instead.  Either
 way ``predict`` returns a ``numpy.ndarray`` of shape ``(n_samples,)``:
 
 .. invisible-code-block: python
@@ -279,10 +280,7 @@ the loss would always be zero.
 
    b = biased.fitted_bias                                # bias at best_params
    scores = biased.predict(X_train, return_scores=True)  # ⟨H⟩ + b per row
-   classes = (scores >= 0.5).astype(float)               # threshold between 0 and 1
-
-``predict``'s default output is the sign of the score; ``return_scores=True``
-returns the scores, as above.
+   classes = biased.predict(X_train)                     # 0 or 1 per row
 
 :attr:`~divi.qprog.mixins.DataBindingMixin.fitted_bias` holds ``b`` at
 ``best_params``:

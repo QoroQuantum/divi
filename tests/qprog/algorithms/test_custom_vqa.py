@@ -258,6 +258,7 @@ class TestInitialization:
             (np.int64(2), (2,)),
             ((np.int64(1), np.int32(2)), (1, 2)),
             (np.array([1, 2]), (1, 2)),
+            ((1, -1), (1, 2)),
         ],
     )
     def test_param_shape_variations(self, param_shape, expected_shape, make_custom_vqa):
@@ -276,7 +277,7 @@ class TestInitialization:
     def test_param_shape_rejects_non_integer_entries(
         self, param_shape, make_custom_vqa
     ):
-        with pytest.raises(TypeError, match="param_shape entries must be ints"):
+        with pytest.raises(TypeError):
             make_custom_vqa(param_shape=param_shape)
 
     def test_qnode_input_is_converted_to_quantum_script(self, qp, make_custom_vqa):
@@ -392,7 +393,7 @@ class TestInitialization:
         qc.measure([0, 1], [0, 1])
         program = make_custom_vqa(
             qscript=qc,
-            data_param_indices=[1],
+            data=[1],
             feature_batch=np.array([[0.2], [0.9], [-0.4]]),
             labels=np.array([0.3, -0.5, 1.1]),
             backend=route_backend.backend,
@@ -420,7 +421,7 @@ class TestInitialization:
         qc.measure(0, 0)
         program = make_custom_vqa(
             qscript=qc,
-            data_param_indices=[1],
+            data=[1],
             feature_batch=np.array([[0.2], [0.9]]),
         )
 
@@ -516,6 +517,32 @@ class TestConstructionValidation:
         with pytest.raises(ValueError, match=match):
             make_custom_vqa(qscript=qscript)
 
+    @pytest.mark.parametrize(
+        "circuit_fixture, observable, match",
+        [
+            pytest.param(
+                "qiskit_circuit_no_measurements",
+                SparsePauliOp("XX"),
+                "cost_hamiltonian.num_qubits is 2 but the program has 1 qubits",
+                id="qubit_count_mismatch",
+            ),
+            pytest.param(
+                "simple_quantum_script",
+                SparsePauliOp("X"),
+                "observable is only valid for QuantumCircuit inputs",
+                id="pennylane_input",
+            ),
+        ],
+    )
+    def test_invalid_observable_fails(
+        self, circuit_fixture, observable, match, make_custom_vqa, request
+    ):
+        """``observable`` needs a Qiskit circuit of its width."""
+        circuit = request.getfixturevalue(circuit_fixture)
+
+        with pytest.raises(ValueError, match=match):
+            make_custom_vqa(qscript=circuit, observable=observable)
+
     def test_constant_only_hamiltonian_costs_its_constant(
         self, qp, default_test_simulator, make_custom_vqa
     ):
@@ -579,20 +606,13 @@ class TestConstructionValidation:
         measurements = [qp.expval(qp.Z(0))]
         qscript = qp.tape.QuantumScript(ops=[], measurements=measurements)
 
-        with pytest.raises(ValueError, match="trainable parameters"):
+        with pytest.raises(ValueError, match="no trainable weights"):
             make_custom_vqa(qscript=qscript)
 
-    @pytest.mark.parametrize(
-        "param_shape,error_match",
-        [
-            ((3,), "does not match"),
-            ((-1,), "must be positive"),
-            ((0,), "must be positive"),
-        ],
-    )
-    def test_invalid_param_shape_fails(self, param_shape, error_match, make_custom_vqa):
-        """Test that invalid param_shape values raise appropriate errors."""
-        with pytest.raises(ValueError, match=error_match):
+    @pytest.mark.parametrize("param_shape", [(3,), (0,), (-1, -1)])
+    def test_invalid_param_shape_fails(self, param_shape, make_custom_vqa):
+        """A shape that cannot hold the weights raises."""
+        with pytest.raises(ValueError):
             make_custom_vqa(param_shape=param_shape)
 
 
@@ -678,6 +698,35 @@ class TestQiskitConversion:
             for lowered in (False, True)
         ]
         assert losses[0] == pytest.approx(losses[1], abs=1e-9)
+
+    def test_observable_replaces_the_measured_sum(
+        self, default_test_simulator, make_custom_vqa
+    ):
+        """An unmeasured circuit with an observable minimises that observable."""
+        theta = Parameter("theta")
+        qc = QuantumCircuit(2)
+        qc.ry(theta, 0)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            program = make_custom_vqa(
+                qscript=qc, observable={"XI": 1.0}, backend=default_test_simulator
+            )
+
+        assert program.cost_hamiltonian == SparsePauliOp("IX")
+        assert program.measured_wires == ()
+        loss = program._evaluate_cost_param_sets(np.array([[np.pi / 2]]))[0]
+        assert loss == pytest.approx(1.0, abs=1e-9)
+
+    def test_observable_takes_precedence_over_measurements(
+        self, qiskit_circuit_with_measurements, make_custom_vqa
+    ):
+        program = make_custom_vqa(
+            qscript=qiskit_circuit_with_measurements, observable=SparsePauliOp("X")
+        )
+
+        assert program.cost_hamiltonian == SparsePauliOp("X")
+        assert program.measured_wires == ()
 
 
 class TestOptimization:
@@ -853,7 +902,7 @@ class TestDataBindingConstruction:
     ):
         qc, data_idx = data_circuit
         program = make_custom_vqa(
-            qscript=qc, data_param_indices=data_idx, feature_batch=feature_batch_4x1
+            qscript=qc, data=data_idx, feature_batch=feature_batch_4x1
         )
         assert program.feature_batch is not None
         # DataBindingStage is wired into the cost pipeline when active.
@@ -870,7 +919,7 @@ class TestDataBindingConstruction:
         qc, data_idx = data_circuit
         program = make_custom_vqa(
             qscript=qc,
-            data_param_indices=data_idx,
+            data=data_idx,
             feature_batch=feature_batch_4x1,
             labels=[1.0, -1.0, 1.0, -1.0],
         )
@@ -882,7 +931,7 @@ class TestDataBindingConstruction:
     ):
         qc, data_idx = data_circuit
         program = make_custom_vqa(
-            qscript=qc, data_param_indices=data_idx, feature_batch=feature_batch_4x1
+            qscript=qc, data=data_idx, feature_batch=feature_batch_4x1
         )
         assert program.labels is None
         assert program.sample_loss is None
@@ -898,16 +947,16 @@ class TestDataBindingConstruction:
         with pytest.raises(ValueError, match="labels has 2 entries but feature_batch"):
             make_custom_vqa(
                 qscript=qc,
-                data_param_indices=data_idx,
+                data=data_idx,
                 feature_batch=feature_batch_4x1,
                 labels=[1.0, -1.0],
             )
 
-    def test_multiarg_qnode_with_arg_shapes_and_data_arg(
+    def test_multiarg_qnode_with_arg_shapes_and_data_argument(
         self, qp, default_test_simulator, make_custom_vqa
     ):
         """A two-argument template QNode (data + weights) ingests via arg_shapes
-        + data_arg, optimizes only the weights, and matches PennyLane physics."""
+        + data, optimises only the weights, and matches PennyLane physics."""
         n = 3
         dev = qp.device("default.qubit", wires=n)
 
@@ -921,7 +970,7 @@ class TestDataBindingConstruction:
         program = make_custom_vqa(
             qscript=circuit,
             arg_shapes={"weights": (1, n, 3)},
-            data_arg="inputs",
+            data="inputs",
             feature_batch=X,
             backend=default_test_simulator,
         )
@@ -943,9 +992,9 @@ class TestDataBindingConstruction:
         ]
         assert divi_loss == pytest.approx(float(np.mean(per_sample)), abs=1e-9)
 
-    def test_batch_input_decorator_auto_detects_data_arg(self, qp, make_custom_vqa):
+    def test_batch_input_decorator_auto_detects_data(self, qp, make_custom_vqa):
         """A ``@qml.batch_input(argnum=...)`` QNode supplies the data axis; divi
-        reads it so ``data_arg`` need not be passed."""
+        reads it so ``data`` need not be passed."""
         n = 3
 
         @qp.batch_input(argnum=0)
@@ -958,15 +1007,13 @@ class TestDataBindingConstruction:
         program = make_custom_vqa(
             qscript=circuit,
             arg_shapes={"weights": (1, n, 3)},
-            feature_batch=np.zeros((2, n)),  # data_arg NOT passed — auto-detected
+            feature_batch=np.zeros((2, n)),  # data NOT passed — auto-detected
         )
         # "inputs" (argnum 0) was detected as data → only the 9 weights remain.
         assert program.param_shape == (9,)
 
-    def test_explicit_data_arg_overrides_batch_input_detection(
-        self, qp, make_custom_vqa
-    ):
-        # An explicit data_arg is honored even when batch_input is present.
+    def test_explicit_data_overrides_batch_input_detection(self, qp, make_custom_vqa):
+        # An explicit data argument is honoured even when batch_input is present.
         n = 2
 
         @qp.batch_input(argnum=0)
@@ -979,7 +1026,7 @@ class TestDataBindingConstruction:
         program = make_custom_vqa(
             qscript=circuit,
             arg_shapes={"weights": (1, n)},
-            data_arg="inputs",
+            data="inputs",
             feature_batch=np.zeros((2, n)),
         )
         assert program.param_shape == (2,)
@@ -988,18 +1035,32 @@ class TestDataBindingConstruction:
         with pytest.raises(ValueError, match="only valid for QNode"):
             make_custom_vqa(arg_shapes={"w": (2,)})
 
-    def test_data_arg_without_feature_batch_raises(
+    def test_data_argument_without_feature_batch_raises(
         self, angle_bel_qnode, make_custom_vqa
     ):
-        with pytest.raises(ValueError, match="data_arg requires feature_batch"):
+        with pytest.raises(ValueError, match="A data argument requires feature_batch"):
             make_custom_vqa(
                 qscript=angle_bel_qnode,
                 arg_shapes={"weights": (1, 2)},
-                data_arg="inputs",
+                data="inputs",
             )
 
-    def test_data_arg_contributing_no_params_raises(self, qp, make_custom_vqa):
-        # `inputs` is declared the data arg but never reaches a gate, so it
+    def test_batch_input_without_feature_batch_raises(self, qp, make_custom_vqa):
+        @qp.batch_input(argnum=0)
+        @qp.qnode(qp.device("default.qubit", wires=1))
+        def circuit(x, w):
+            qp.RX(x, wires=0)
+            qp.RY(w, wires=0)
+            return qp.expval(qp.Z(0))
+
+        message = (
+            "@qml.batch_input marks a data argument, which requires feature_batch."
+        )
+        with pytest.raises(ValueError, match=exact_match(message)):
+            make_custom_vqa(qscript=circuit)
+
+    def test_data_argument_contributing_no_params_raises(self, qp, make_custom_vqa):
+        # `inputs` is declared the data argument but never reaches a gate, so it
         # contributes no trainable parameters.
         n = 2
         dev = qp.device("default.qubit", wires=n)
@@ -1013,7 +1074,7 @@ class TestDataBindingConstruction:
             make_custom_vqa(
                 qscript=circuit,
                 arg_shapes={"inputs": (n,), "weights": (1, n)},
-                data_arg="inputs",
+                data="inputs",
                 feature_batch=np.zeros((2, n)),
             )
 
@@ -1029,7 +1090,7 @@ class TestDataBindingConstruction:
 
         message = (
             "@qml.batch_input marks gate parameters from multiple arguments "
-            "['a', 'b']; pass data_arg explicitly (one data axis is supported)."
+            "['a', 'b']; pass data explicitly (one data axis is supported)."
         )
         with pytest.raises(ValueError, match=exact_match(message)):
             make_custom_vqa(qscript=circuit, feature_batch=np.zeros((2, 1)))
@@ -1099,7 +1160,7 @@ class TestDataBindingConstruction:
         with pytest.raises(ValueError, match="at least one sample"):
             make_custom_vqa(
                 qscript=qc,
-                data_param_indices=data_idx,
+                data=data_idx,
                 feature_batch=np.zeros((0, 1)),
             )
 
@@ -1108,39 +1169,18 @@ class TestDataBindingConstruction:
         with pytest.raises(ValueError, match="2D"):
             make_custom_vqa(
                 qscript=qc,
-                data_param_indices=data_idx,
+                data=data_idx,
                 feature_batch=np.array([0.1, 0.3]),
             )
 
-    def test_rejects_bool_data_param_index(self, qiskit_data_circuit, make_custom_vqa):
-        qc, _, _ = qiskit_data_circuit
-        with pytest.raises(TypeError, match="data_param_indices entries must be ints"):
-            make_custom_vqa(
-                qscript=qc, data_param_indices=[True], feature_batch=np.zeros((1, 1))
-            )
-
-    def test_data_arg_and_data_param_indices_are_mutually_exclusive(
-        self, angle_bel_qnode, make_custom_vqa
-    ):
-        with pytest.raises(
-            ValueError, match="either data_arg .* or data_param_indices"
-        ):
-            make_custom_vqa(
-                qscript=angle_bel_qnode,
-                arg_shapes={"weights": (1, 2)},
-                data_arg="inputs",
-                data_param_indices=[0],
-                feature_batch=np.zeros((1, 2)),
-            )
-
-    def test_unknown_data_arg_lists_valid_argument_names(
+    def test_unknown_data_argument_lists_valid_argument_names(
         self, angle_bel_qnode, make_custom_vqa
     ):
         with pytest.raises(ValueError, match=r"not a QNode argument.*inputs.*weights"):
             make_custom_vqa(
                 qscript=angle_bel_qnode,
                 arg_shapes={"weights": (1, 2)},
-                data_arg="inputz",  # typo
+                data="inputz",  # typo
                 feature_batch=np.zeros((1, 2)),
             )
 
@@ -1151,14 +1191,14 @@ class TestDataBindingConstruction:
             make_custom_vqa(
                 qscript=angle_bel_qnode,
                 arg_shapes={"wieghts": (1, 2)},  # typo
-                data_arg="inputs",
+                data="inputs",
                 feature_batch=np.zeros((1, 2)),
             )
 
-    def test_unset_data_param_indices_keeps_original_behaviour(
+    def test_unset_data_keeps_original_behaviour(
         self, qiskit_circuit_with_measurements, make_custom_vqa
     ):
-        """Omitting data_param_indices yields the pre-feature-batch behaviour.
+        """Omitting data yields the pre-feature-batch behaviour.
 
         Also guards that no ``DataBindingStage`` slipped into the pipeline
         when data binding is inactive — a regression that accidentally
@@ -1171,96 +1211,104 @@ class TestDataBindingConstruction:
         assert DataBindingStage not in stage_types
 
     @pytest.mark.parametrize(
-        "data_param_indices,feature_batch",
+        "data,feature_batch",
         [
             ([0], None),
             (None, np.zeros((1, 1))),
         ],
     )
     def test_requires_both_or_neither(
-        self, data_param_indices, feature_batch, qiskit_data_circuit, make_custom_vqa
+        self, data, feature_batch, qiskit_data_circuit, make_custom_vqa
     ):
         qc, _, _ = qiskit_data_circuit
-        with pytest.raises(
-            ValueError, match="data_param_indices and feature_batch must both"
-        ):
-            make_custom_vqa(
-                qscript=qc,
-                data_param_indices=data_param_indices,
-                feature_batch=feature_batch,
-            )
+        with pytest.raises(ValueError, match="data and feature_batch must both"):
+            make_custom_vqa(qscript=qc, data=data, feature_batch=feature_batch)
 
-    def test_rejects_param_shape_when_data_active(
-        self, data_circuit, feature_batch_4x1, make_custom_vqa
+    def test_param_shape_reshapes_the_weights(
+        self, qiskit_data_circuit, make_custom_vqa
     ):
-        qc, data_idx = data_circuit
-        with pytest.raises(
-            ValueError,
-            match="param_shape is not supported when data_param_indices",
-        ):
-            make_custom_vqa(
-                qscript=qc,
-                data_param_indices=data_idx,
-                feature_batch=feature_batch_4x1,
-                param_shape=(2,),
-            )
+        qc, _, _ = qiskit_data_circuit
+        program = make_custom_vqa(
+            qscript=qc, data=[0], feature_batch=np.zeros((1, 1)), param_shape=(2, -1)
+        )
+        assert program.param_shape == (2, 1)
+        assert program.n_params == 2
 
     def test_rejects_all_params_as_data(self, qiskit_data_circuit, make_custom_vqa):
         qc, _, _ = qiskit_data_circuit
-        with pytest.raises(ValueError, match="no trainable weights left"):
+        with pytest.raises(
+            ValueError,
+            match=exact_match("qscript has no trainable weights for the optimizer."),
+        ):
             make_custom_vqa(
                 qscript=qc,
-                data_param_indices=list(range(len(qc.parameters))),
+                data=list(range(len(qc.parameters))),
                 feature_batch=np.zeros((1, len(qc.parameters))),
             )
 
+    def test_rejects_duplicate_data_indices(self, qiskit_data_circuit, make_custom_vqa):
+        qc, _, _ = qiskit_data_circuit
+        with pytest.raises(
+            ValueError,
+            match=exact_match("data names a parameter more than once: [0, 0]."),
+        ):
+            make_custom_vqa(qscript=qc, data=[0, -3], feature_batch=np.zeros((1, 2)))
+
     @pytest.mark.parametrize(
-        "bad_indices,match",
-        [
-            ([0, 0], "duplicate"),
-            ([5], "out of range"),
-            (
-                [3],
-                exact_match(
-                    "data_param_indices index 3 is out of range for a circuit "
-                    "with 3 parameters."
-                ),
-            ),
-            ([-1], "out of range"),
-        ],
+        "bad_indices,error",
+        [([3], IndexError), ([0.0], TypeError)],
+        ids=["out_of_range", "float"],
     )
     def test_rejects_bad_data_indices(
-        self, bad_indices, match, qiskit_data_circuit, make_custom_vqa
+        self, bad_indices, error, qiskit_data_circuit, make_custom_vqa
     ):
         qc, _, _ = qiskit_data_circuit
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises(error):
             make_custom_vqa(
                 qscript=qc,
-                data_param_indices=bad_indices,
+                data=bad_indices,
                 feature_batch=np.zeros((1, len(bad_indices))),
             )
+
+    def test_negative_data_index_counts_from_the_end(
+        self, qiskit_data_circuit, make_custom_vqa
+    ):
+        qc, _, _ = qiskit_data_circuit
+        program = make_custom_vqa(qscript=qc, data=[-1], feature_batch=np.zeros((1, 1)))
+        assert program._data_symbols == (list(qc.parameters)[-1],)
 
     def test_accepts_numpy_integer_data_indices(
         self, qiskit_data_circuit, make_custom_vqa
     ):
-        """numpy integer indices (np.arange / np.where outputs) are valid —
-        they must not be rejected by an ``isinstance(idx, int)`` check."""
         qc, _, _ = qiskit_data_circuit
         program = make_custom_vqa(
-            qscript=qc, data_param_indices=np.array([0]), feature_batch=np.zeros((1, 1))
+            qscript=qc, data=np.array([0]), feature_batch=np.zeros((1, 1))
         )
         assert len(program._data_symbols) == 1
 
-    def test_rejects_empty_data_param_indices(
+    def test_bool_data_index_counts_as_an_integer(
         self, qiskit_data_circuit, make_custom_vqa
     ):
-        """Empty list is its own error; separate so the feature_batch shape
-        is unambiguous and the assertion isn't coupled to validation order."""
         qc, _, _ = qiskit_data_circuit
-        with pytest.raises(ValueError, match="at least one index"):
-            make_custom_vqa(
-                qscript=qc, data_param_indices=[], feature_batch=np.zeros((1, 1))
-            )
+        program = make_custom_vqa(
+            qscript=qc, data=[True], feature_batch=np.zeros((1, 1))
+        )
+        assert program._data_symbols == (list(qc.parameters)[1],)
+
+    def test_empty_data_rejects_feature_columns(
+        self, qiskit_data_circuit, make_custom_vqa
+    ):
+        qc, _, _ = qiskit_data_circuit
+        with pytest.raises(ValueError, match="binds 0 data parameters"):
+            make_custom_vqa(qscript=qc, data=[], feature_batch=np.zeros((1, 1)))
+
+    def test_empty_data_with_zero_column_batch_trains_every_parameter(
+        self, qiskit_data_circuit, make_custom_vqa
+    ):
+        qc, _, _ = qiskit_data_circuit
+        program = make_custom_vqa(qscript=qc, data=[], feature_batch=np.zeros((3, 0)))
+        assert program._data_symbols == ()
+        assert program.n_params == len(qc.parameters)
 
     def test_pennylane_data_binding_partitions_synthesized_parameters(
         self, make_custom_vqa
@@ -1268,9 +1316,7 @@ class TestDataBindingConstruction:
         """Regression guard: a refactor of ``_prepare_pennylane_input`` that
         permuted the synthetic ``ParameterVector`` would silently bind the
         wrong parameter without changing the program's outward shape."""
-        program = make_custom_vqa(
-            data_param_indices=[0], feature_batch=np.array([[1.5]])
-        )
+        program = make_custom_vqa(data=[0], feature_batch=np.array([[1.5]]))
         assert [str(p) for p in program._data_symbols] == ["p0"]
         assert [str(p) for p in program._weight_symbols] == ["p1"]
         # The composed circuit retains both parameters; data substitution
@@ -1286,7 +1332,7 @@ class TestDataBindingConstruction:
     def test_pennylane_data_binding_respects_trainable_params_order(
         self, qp, make_custom_vqa
     ):
-        """``data_param_indices`` always refers to the trainable-param
+        """``data`` indices always refer to the trainable-param
         ordering, not the qscript's gate-construction order. With a
         permuted ``trainable_params``, index 0 still maps to ``p0``, but
         the underlying gate is the first entry of ``trainable_params``."""
@@ -1299,9 +1345,7 @@ class TestDataBindingConstruction:
         qs = qp.tape.QuantumScript(ops=ops, measurements=measurements)
         qs.trainable_params = [2, 0, 1]
 
-        program = make_custom_vqa(
-            qscript=qs, data_param_indices=[0], feature_batch=np.array([[1.5]])
-        )
+        program = make_custom_vqa(qscript=qs, data=[0], feature_batch=np.array([[1.5]]))
         assert [str(p) for p in program._data_symbols] == ["p0"]
         assert [str(p) for p in program._weight_symbols] == ["p1", "p2"]
 
@@ -1310,7 +1354,7 @@ class TestDataBindingConstruction:
         with pytest.raises(ValueError, match="binds 1 data parameters"):
             make_custom_vqa(
                 qscript=qc,
-                data_param_indices=data_idx,
+                data=data_idx,
                 feature_batch=np.zeros((4, 2)),  # only 1 data index declared
             )
 
@@ -1323,7 +1367,7 @@ class TestDataBindingConstruction:
         default_test_simulator.set_seed(1997)
         program = make_custom_vqa(
             qscript=qc,
-            data_param_indices=data_idx,
+            data=data_idx,
             feature_batch=feature_batch_4x1,
             backend=default_test_simulator,
         )
@@ -1366,7 +1410,7 @@ class TestDataBindingDryRun:
     ):
         qc, data_idx = data_circuit
         program = make_custom_vqa(
-            qscript=qc, data_param_indices=data_idx, feature_batch=feature_batch_4x1
+            qscript=qc, data=data_idx, feature_batch=feature_batch_4x1
         )
         reports = program.dry_run()
         data_stage = next(s for s in reports["cost"].stages if s.axis == "data_sample")
@@ -1380,7 +1424,7 @@ class TestDataBindingDryRun:
         equals ``n_samples × n_param_sets``."""
         qc, data_idx = data_circuit
         program = make_custom_vqa(
-            qscript=qc, data_param_indices=data_idx, feature_batch=feature_batch_4x1
+            qscript=qc, data=data_idx, feature_batch=feature_batch_4x1
         )
         reports = program.dry_run()
         expected = feature_batch_4x1.shape[0] * program.optimizer.n_param_sets
@@ -1395,7 +1439,7 @@ def test_data_binding_runs_end_to_end(
     default_test_simulator.set_seed(1997)
     program = make_custom_vqa(
         qscript=qc,
-        data_param_indices=data_idx,
+        data=data_idx,
         feature_batch=feature_batch_4x1,
         optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
         max_iterations=3,
@@ -1414,7 +1458,7 @@ def test_data_binding_pennylane_input_runs(default_test_simulator, make_custom_v
     synthesized parameter vector."""
     default_test_simulator.set_seed(1997)
     program = make_custom_vqa(
-        data_param_indices=[0],  # bind the first trainable param from data
+        data=[0],  # bind the first trainable param from data
         feature_batch=np.array([[0.1], [0.3], [0.5]]),
         optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
         max_iterations=2,

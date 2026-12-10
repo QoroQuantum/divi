@@ -6,6 +6,7 @@
 
 import hashlib
 import itertools
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -1360,3 +1361,15 @@ def test_rotates_sqd_rdms_back_to_the_workflow_fragment_basis():
         (expected_rdm1, expected_rdm2, expected_rdm1_alpha, expected_rdm1_beta),
     ):
         np.testing.assert_allclose(received, expected)
+
+
+def test_jax_notice_about_a_missing_cuda_jaxlib_is_dropped(caplog):
+    logger = logging.getLogger("jax._src.xla_bridge")
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        logger.warning(
+            "An NVIDIA GPU may be present on this machine, but a CUDA-enabled "
+            "jaxlib is not installed. Falling back to cpu."
+        )
+        logger.warning("Unrelated notice.")
+
+    assert [record.getMessage() for record in caplog.records] == ["Unrelated notice."]

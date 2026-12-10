@@ -25,6 +25,7 @@ from divi.backends._shot_allocation import (
 from divi.circuits._payloads import CircuitBatch, CircuitPayload, flatten_bound_payloads
 from divi.circuits._qasm_template import bind_first_row
 from divi.exceptions import IncrementalEvolutionUnavailableError, VJPUnavailableError
+from divi.qasm import count_clbits
 
 
 def normalise_circuit_batch(circuits: CircuitBatch) -> dict[str, str]:
@@ -373,6 +374,29 @@ class CircuitRunner(ABC):
             raise ValueError(
                 "shot_groups is incompatible with ham_ops: expectation-value "
                 "mode is analytical and ignores shot counts. Pass exactly one."
+            )
+
+    @staticmethod
+    def _reject_unmeasured(
+        ham_ops: str | None, labelled_circuits: Iterable[tuple[str, str]]
+    ) -> None:
+        """Raise when sampling a QASM circuit that declares no classical bits.
+
+        Each distinct circuit text is read once.
+        """
+        if ham_ops is not None:
+            return
+        measured: dict[str, bool] = {}
+        unmeasured = []
+        for label, qasm in labelled_circuits:
+            if qasm not in measured:
+                measured[qasm] = count_clbits(qasm) > 0
+            if not measured[qasm]:
+                unmeasured.append(label)
+        if unmeasured:
+            raise ValueError(
+                "Sampling returns measurement counts, but circuits "
+                f"{unmeasured} have no classical bits."
             )
 
     def _expand_shots(

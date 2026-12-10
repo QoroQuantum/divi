@@ -28,7 +28,9 @@ from tests.backends._circuit_runner_contracts import (
 )
 from tests.backends._helpers import (
     SHOT_GROUPS_WITH_HAM_OPS_MESSAGE,
+    UNMEASURED_QASM,
     VJP_COTANGENTS,
+    build_unmeasured_message,
     make_vjp_payload,
     padding_warning,
 )
@@ -300,6 +302,13 @@ class TestSampling:
             match=exact_match("submit_circuits requires at least one payload."),
         ):
             backend.submit_circuits({})
+
+    def test_rejects_circuits_without_classical_bits(self, resource, backend):
+        with pytest.raises(
+            ValueError, match=exact_match(build_unmeasured_message(["b"]))
+        ):
+            backend.submit_circuits({"a": _BELL_QASM, "b": UNMEASURED_QASM})
+        assert resource.payloads == []
 
 
 class TestExpectationValues:
@@ -1226,14 +1235,10 @@ class TestIBM:
         ibm_backend_factory.assert_called_once()
 
     def test_rejects_circuits_without_classical_bits(self, ibm_resource, ibm_backend):
-        unmeasured = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nh q[0];\n'
-        message = (
-            "IBM resources return measurement counts, but circuits ['c1'] have "
-            "no classical bits."
-        )
-
-        with pytest.raises(ValueError, match=exact_match(message)):
-            ibm_backend.submit_circuits({"c0": _BELL_QASM, "c1": unmeasured})
+        with pytest.raises(
+            ValueError, match=exact_match(build_unmeasured_message(["c1"]))
+        ):
+            ibm_backend.submit_circuits({"c0": _BELL_QASM, "c1": UNMEASURED_QASM})
         assert ibm_resource.payloads == []
 
     def test_deletes_each_job_once_read(self, ibm_resource, ibm_backend):

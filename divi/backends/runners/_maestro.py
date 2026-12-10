@@ -113,6 +113,14 @@ def _estimate_batch(
     return ExecutionResult(results=results, run_time=raw["time_taken"])
 
 
+def _build_memory_error(n_qubits: int, config: "MaestroConfig") -> MemoryError:
+    """Maestro running out of memory on ``n_qubits`` qubits under ``config``."""
+    return MemoryError(
+        f"Maestro ran out of memory simulating {n_qubits} qubits with "
+        f"simulation type {config.simulation_type.name}."
+    )
+
+
 _ADJOINT_LOCK = Lock()
 _ADJOINT_PROGRAMS: OrderedDict[
     tuple[str, tuple[str, ...]],
@@ -841,6 +849,7 @@ class MaestroSimulator(CircuitRunner):
         circuit_labels = list(circuits.keys())
         qasm_strings = list(circuits.values())
         self._reject_shot_groups_with_ham_ops(ham_ops, shot_groups)
+        self._reject_unmeasured(ham_ops, circuits.items())
         per_circuit_shots = self._expand_shots(shot_groups, len(qasm_strings))
         per_circuit_terms = (
             None
@@ -861,9 +870,13 @@ class MaestroSimulator(CircuitRunner):
 
         base_config = config._simulator_config()
         if per_circuit_terms is not None and noise_model is None:
-            return _estimate_batch(
-                circuit_labels, qasm_strings, per_circuit_terms, base_config
-            )
+            try:
+                return _estimate_batch(
+                    circuit_labels, qasm_strings, per_circuit_terms, base_config
+                )
+            except MemoryError as exc:
+                widest = max(count_qubits(qasm) for qasm in qasm_strings)
+                raise _build_memory_error(widest, config) from exc
 
         def _run(item):
             i, label, qasm = item
@@ -880,30 +893,35 @@ class MaestroSimulator(CircuitRunner):
                 if noise_seed is not None:
                     noisy_kwargs = noise_kwargs | {"noise_seed": noise_seed}
 
-            if per_circuit_terms is None:
-                shots = per_circuit_shots[i]
-                raw = (
-                    maestro.simple_execute(qasm, config=sim_config, shots=shots)
-                    if noise_model is None
-                    else maestro.full_noise_execute(
+            terms = None if per_circuit_terms is None else per_circuit_terms[i]
+            try:
+                if terms is None:
+                    shots = per_circuit_shots[i]
+                    raw = (
+                        maestro.simple_execute(qasm, config=sim_config, shots=shots)
+                        if noise_model is None
+                        else maestro.full_noise_execute(
+                            circuit,
+                            noise_model,
+                            config=sim_config,
+                            shots=shots,
+                            **noisy_kwargs,
+                        )
+                    )
+                else:
+                    raw = maestro.full_noise_estimate(
                         circuit,
-                        noise_model,
+                        observables=";".join(terms),
+                        noise_model=noise_model,
                         config=sim_config,
-                        shots=shots,
                         **noisy_kwargs,
                     )
-                )
+            except MemoryError as exc:
+                raise _build_memory_error(count_qubits(qasm), config) from exc
+
+            if terms is None:
                 counts = _fit_counts_width(raw["counts"], count_clbits(qasm))
                 return _result_entry(label, counts, raw, "counts")
-
-            terms = per_circuit_terms[i]
-            raw = maestro.full_noise_estimate(
-                circuit,
-                observables=";".join(terms),
-                noise_model=noise_model,
-                config=sim_config,
-                **noisy_kwargs,
-            )
             expvals = dict(zip(terms, raw["expectation_values"]))
             return _result_entry(label, expvals, raw, "expectation_values")
 

@@ -789,9 +789,10 @@ class QoroService(AsyncJobBackend):
                 expectation values, ``ham_ops`` and ``shot_groups`` are both
                 given, ``circuit_ham_map`` does not cover every circuit exactly
                 once, ``circuit_ham_map`` or ``shot_groups`` is given with
-                parametric payloads, or a config is aimed at the other kind of
-                target (``maestro_config`` on a QPU job, or ``device_config``
-                on a simulator job).
+                parametric payloads, a sampled circuit has no classical bits,
+                or a config is aimed at the other kind of target
+                (``maestro_config`` on a QPU job, or ``device_config`` on a
+                simulator job).
             ~divi.exceptions.CircuitTooWideError: If the API refuses a circuit
                 for exceeding the account's qubit limit.
             requests.exceptions.HTTPError: If any API request fails, including
@@ -852,9 +853,18 @@ class QoroService(AsyncJobBackend):
         )
         shots = job_config.shots if ham_ops is None and shot_groups is None else None
         simulator = isinstance(self._resolved_target(job_config), SimulatorCluster)
+        call_plan = build_call_plan(payloads, per_circuit, simulator=simulator)
+        self._reject_unmeasured(
+            ham_ops,
+            (
+                (label, payload.circuit)
+                for payload in payloads
+                for label, _ in payload.parameter_sets
+            ),
+        )
 
         return self._dispatch_job(
-            build_call_plan(payloads, per_circuit, simulator=simulator),
+            call_plan,
             job_config=job_config,
             maestro_config=maestro_config,
             device_config=device_config,

@@ -539,7 +539,7 @@ class QRMIBackend(CircuitRunner):
         Raises:
             ValueError: If no circuit is given, ``ham_ops`` is given for an IBM
                 resource or together with ``shot_groups``, ``ham_ops`` or
-                ``circuit_ham_map`` is malformed, or an IBM circuit has no
+                ``circuit_ham_map`` is malformed, or a sampled circuit has no
                 classical bits.
             QRMITaskFailedError: If the resource runs a task to a failure.
         """
@@ -558,6 +558,7 @@ class QRMIBackend(CircuitRunner):
         labels = list(circuits)
         qasm_strings = list(circuits.values())
         self._reject_shot_groups_with_ham_ops(ham_ops, shot_groups)
+        self._reject_unmeasured(ham_ops, circuits.items())
         shots = self._expand_shots(shot_groups, len(qasm_strings))
         terms = (
             None
@@ -746,13 +747,6 @@ class QRMIBackend(CircuitRunner):
     ) -> ExecutionResult:
         """Compile the circuits for the device and sample them, sent as QPY, in
         one job per shot count."""
-        if unmeasured := [
-            label for label, qasm in zip(labels, qasm_strings) if not count_clbits(qasm)
-        ]:
-            raise ValueError(
-                "IBM resources return measurement counts, but circuits "
-                f"{unmeasured} have no classical bits."
-            )
         compiled, sampler_options = self._compile_for_ibm(
             [QuantumCircuit.from_qasm_str(qasm) for qasm in qasm_strings]
         )

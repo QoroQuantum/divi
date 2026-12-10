@@ -106,7 +106,7 @@ The default :func:`~divi.circuits.zne.fold_global` is deterministic.
 
    # Per-gate folding with fractional scale factors
    zne_local = ZNE(
-       scale_factors=[1.0, 1.25, 1.5, 1.75, 2.0],
+       scale_factors=[1.0, 1.5, 2.0],
        folding_fn=fold_local,
    )
 

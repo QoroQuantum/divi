@@ -7,7 +7,6 @@ from __future__ import annotations
 import inspect
 import math
 from collections.abc import Mapping, Sequence
-from numbers import Integral
 from typing import TYPE_CHECKING, Any, cast
 from warnings import warn
 
@@ -21,18 +20,21 @@ from divi._optional import module_if_imported
 from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit, qiskit_to_meta
 from divi.hamiltonians._mixers import build_single_pauli_label
+from divi.hamiltonians._term_ops import ObservableLike
+from divi.pipeline.stages import LossReductionFn, SampleLossFn
+from divi.qprog import VariationalQuantumAlgorithm
+from divi.qprog.mixins import DataBindingMixin
 
 if TYPE_CHECKING:
     from pennylane.tape import QuantumScript
     from pennylane.workflow.qnode import QNode
 else:
     QNode = QuantumScript = Any
-from divi.pipeline.stages import LossReductionFn, SampleLossFn
-from divi.qprog import VariationalQuantumAlgorithm
-from divi.qprog.mixins import DataBindingMixin
 
 
-def _z_sum_observable(n_qubits: int, measured_wires: Sequence[int]) -> SparsePauliOp:
+def _build_z_sum_observable(
+    n_qubits: int, measured_wires: Sequence[int]
+) -> SparsePauliOp:
     """Sum of ``Z_i`` over the given wires, lifted to an ``n_qubits``-wire SPO."""
     return SparsePauliOp.from_list(
         [
@@ -50,25 +52,26 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
     single expectation-value measurement. A ``QNode`` is converted to a
     ``QuantumScript`` upfront, with its required (no-default) arguments taken
     as the trainable parameters. Qiskit measurements on selected qubits
-    convert to a sum-of-Z observable on those wires. Qiskit
-    ``ParameterExpression`` objects (e.g. ``2 * theta``) are preserved
-    natively through the Qiskit DAG.
+    convert to a sum-of-Z observable on those wires, unless ``observable`` is
+    given. Qiskit ``ParameterExpression`` objects (e.g. ``2 * theta``) are
+    preserved natively through the Qiskit DAG.
 
-    Optionally accepts a classical ``feature_batch`` plus
-    ``data_param_indices`` (indices into the circuit's parameter ordering)
-    to train in QNN style: the selected parameters are bound from each row
+    Optionally accepts a classical ``feature_batch`` plus ``data`` (a QNode
+    argument name, or indices into the circuit's parameter ordering) to
+    train in QNN style: the selected parameters are bound from each row
     of the batch via :class:`~divi.pipeline.stages.DataBindingStage`,
     per-sample expectation values are aggregated by ``loss_reduction``,
     and only the remaining parameters are exposed to the optimizer.
 
     Attributes:
         qscript: The input ``QuantumScript`` or ``QuantumCircuit``.
-        param_shape: Shape of a single parameter set.
+        param_shape: Shape of a single set of trainable weights.
         n_qubits (int): Number of qubits in the circuit.
         n_layers (int): Layer count (fixed to 1 for this wrapper).
         cost_hamiltonian: Observable being minimised, as a Qiskit
             ``SparsePauliOp``.
-        measured_wires: For Qiskit input, the distinct measured qubits, sorted.
+        measured_wires: For Qiskit input, the distinct measured qubits, sorted;
+            empty when ``observable`` is given or for PennyLane input.
         feature_batch (numpy.ndarray or None): Classical feature batch when
             data binding is active; otherwise ``None``.
         labels (numpy.ndarray or None): Supervised targets of shape
@@ -85,11 +88,11 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         self,
         qscript: QuantumScript | QNode | QuantumCircuit,
         *,
+        observable: ObservableLike | None = None,
         param_shape: tuple[int, ...] | int | npt.NDArray[np.integer] | None = None,
-        data_param_indices: Sequence[int] | npt.NDArray[np.integer] | None = None,
+        data: str | Sequence[int] | npt.NDArray[np.integer] | None = None,
         feature_batch: npt.ArrayLike | None = None,
         arg_shapes: Mapping[str, tuple[int, ...]] | None = None,
-        data_arg: str | None = None,
         labels: npt.ArrayLike | None = None,
         loss_fn: SampleLossFn = "squared_error",
         loss_reduction: LossReductionFn = "mean",
@@ -102,7 +105,8 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
             qscript: A parameterised ``QuantumScript`` or ``QNode`` with a
                 single expectation-value measurement, or a Qiskit
                 ``QuantumCircuit`` with computational-basis measurements
-                (mapped to a sum-of-Z observable on the measured wires).
+                (mapped to a sum-of-Z observable on the measured wires, unless
+                ``observable`` is given).
                 ``QNode`` inputs are converted to ``QuantumScript`` upfront;
                 the stored ``qscript`` attribute then holds the converted
                 ``QuantumScript``, not the original ``QNode``. A ``QNode``
@@ -116,32 +120,25 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
                 sample at a time, so index by the structural size
                 (``range(n_qubits)``), not the batch dimension
                 (``len(inputs[0])``).
-            param_shape: Shape of a single parameter set. If None, uses a
-                flat shape inferred from trainable parameters. Must be
-                ``None`` when ``data_param_indices`` is set — the optimizer
-                view is automatically flat over the remaining weight
-                parameters.
-            data_param_indices: Integer indices (into the circuit's flat
-                parameter ordering) marking which parameters are bound
-                from ``feature_batch`` rather than optimised. For Qiskit
-                input, indices reference ``list(qc.parameters)``; for
-                PennyLane input, indices reference the trainable-parameter
-                ordering used to synthesise the internal parameter vector.
-                Mutually required with ``feature_batch``.
+            observable: For a ``QuantumCircuit``, the observable to minimise
+                over all its qubits, in place of the circuit's measurements.
+            param_shape: Shape of a single set of trainable weights; one entry
+                may be ``-1`` to infer it. If None, the weights are flat.
+            data: The parameters bound from ``feature_batch`` rather than
+                optimised: the name of a QNode argument, or indices into the
+                circuit's flat parameter ordering (``list(qc.parameters)`` for
+                Qiskit input, the trainable-parameter ordering for PennyLane
+                input; negative indices count from the end). Inferred from a
+                ``@qml.batch_input`` decorator when omitted. Mutually required
+                with ``feature_batch``.
             feature_batch: Classical feature batch of shape
-                ``(n_samples, len(data_param_indices))``. Mutually
-                required with ``data_param_indices`` (or ``data_arg``).
+                ``(n_samples, n_data_params)``. Mutually required with ``data``.
             arg_shapes: For multi-argument or structured-shape **QNode**
                 inputs (e.g. ``circuit(inputs, weights)`` with
                 ``StronglyEntanglingLayers``), maps each array argument's name
-                to its shape so the QNode can be traced symbolically. The
-                ``data_arg``'s shape is filled in automatically from
+                to its shape so the QNode can be traced symbolically. The data
+                argument's shape is filled in automatically from
                 ``feature_batch``. Only valid for QNode inputs.
-            data_arg: Name of the QNode argument fed from ``feature_batch``
-                (the data axis), as an alternative to ``data_param_indices``
-                for multi-argument QNodes. The remaining arguments' parameters
-                are the trainable weights. Requires ``feature_batch`` and a
-                QNode input; mutually exclusive with ``data_param_indices``.
             labels: Optional supervised targets of shape ``(n_samples,)``,
                 aligned with ``feature_batch``'s rows. When given (data binding
                 must be active), each sample's prediction (the observable's
@@ -159,24 +156,24 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
                 values when unsupervised, or per-sample losses when ``labels``
                 is set) into the scalar loss the optimizer sees. ``"mean"``
                 (default), ``"sum"``, or a callable ``(n_samples,) -> float``.
-                Ignored when ``data_param_indices`` is unset.
+                Ignored without data binding.
             max_iterations: Maximum number of optimisation iterations.
             **kwargs: Additional keyword arguments passed to the parent
                 class, including backend and optimizer.
 
         Raises:
-            TypeError: If ``qscript`` is not a supported type.
-            ValueError: If the input has an invalid measurement, no
-                trainable parameters, or inconsistent data-binding args.
+            TypeError: If ``qscript`` is not a supported type, or a ``data``
+                index or ``param_shape`` entry is not an integer.
+            IndexError: If a ``data`` index is out of range.
+            ValueError: If the input has an invalid measurement or no trainable
+                weights, the data-binding arguments are inconsistent,
+                ``param_shape`` does not fit the weights, or ``observable`` is
+                given with a non-Qiskit input or a different qubit count.
         """
         super().__init__(**kwargs)
 
-        if data_arg is not None and data_param_indices is not None:
-            raise ValueError(
-                "Specify the data axis with either data_arg (by argument name) "
-                "or data_param_indices (by index), not both."
-            )
-        if isinstance(qscript, QuantumCircuit):
+        is_circuit = isinstance(qscript, QuantumCircuit)
+        if is_circuit:
             is_qnode = False
             is_quantum_script = False
         else:
@@ -185,17 +182,24 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
             is_quantum_script = qp is not None and isinstance(
                 qscript, qp.tape.QuantumScript
             )
-        if (arg_shapes is not None or data_arg is not None) and not is_qnode:
-            raise ValueError("arg_shapes and data_arg are only valid for QNode inputs.")
+        if (arg_shapes is not None or isinstance(data, str)) and not is_qnode:
+            raise ValueError(
+                "arg_shapes and a data argument name are only valid for QNode inputs."
+            )
+        if observable is not None and not is_circuit:
+            raise ValueError("observable is only valid for QuantumCircuit inputs.")
 
         if is_qnode:
             from divi.circuits._pennylane import _qnode_to_symbolic_qscript
 
             qnode = cast(QNode, qscript)
-            if data_arg is None and data_param_indices is None:
-                data_arg = self._infer_data_arg_from_batch_input(
-                    qnode, arg_shapes, feature_batch
-                )
+            n_features = (
+                np.atleast_2d(np.asarray(feature_batch)).shape[1]
+                if feature_batch is not None and (data is None or isinstance(data, str))
+                else None
+            )
+            if data is None:
+                data = self._infer_data_from_batch_input(qnode, arg_shapes, n_features)
 
             sig_args = list(inspect.signature(qnode.func).parameters)
             unknown = set(arg_shapes or {}) - set(sig_args)
@@ -204,24 +208,17 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
                     f"arg_shapes names {sorted(unknown)} that are not QNode "
                     f"arguments; expected a subset of {sig_args}."
                 )
-            if data_arg is not None and data_arg not in sig_args:
-                raise ValueError(
-                    f"data_arg {data_arg!r} is not a QNode argument; expected "
-                    f"one of {sig_args}."
-                )
-            shapes = dict(arg_shapes) if arg_shapes else {}
-            if data_arg is not None:
-                if feature_batch is None:
+            shapes = dict(arg_shapes or {})
+            if isinstance(data, str):
+                if data not in sig_args:
                     raise ValueError(
-                        "data_arg requires feature_batch; pass feature_batch "
-                        "(data_arg may have been inferred from an "
-                        "@qml.batch_input decorator)."
+                        f"data {data!r} is not a QNode argument; expected one "
+                        f"of {sig_args}."
                     )
-                n_features = np.atleast_2d(np.asarray(feature_batch)).shape[1]
-                shapes.setdefault(data_arg, (n_features,))
-            qscript = _qnode_to_symbolic_qscript(
-                qnode, arg_shapes=shapes if shapes else None
-            )
+                if n_features is None:
+                    raise ValueError("A data argument requires feature_batch.")
+                shapes.setdefault(data, (n_features,))
+            qscript = _qnode_to_symbolic_qscript(qnode, arg_shapes=shapes or None)
             is_quantum_script = True
 
         self.qscript = qscript
@@ -229,11 +226,11 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         self.max_iterations = max_iterations
         self.current_iteration = 0
         self.measured_wires: tuple[int, ...] = ()
-        # Qiskit input sets ``_composed_dag`` instead.
-        self._composed_circuit: QuantumCircuit
 
-        if isinstance(qscript, QuantumCircuit):
-            base_params = self._prepare_qiskit_input(qscript)
+        if is_circuit:
+            base_params = self._prepare_qiskit_input(
+                cast(QuantumCircuit, qscript), observable
+            )
         elif is_quantum_script:
             base_params = self._prepare_pennylane_input(cast(QuantumScript, qscript))
         else:
@@ -241,29 +238,23 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
                 "qscript must be a PennyLane QuantumScript, PennyLane "
                 "QNode, or a Qiskit QuantumCircuit."
             )
-
-        if not len(base_params):
-            raise ValueError("QuantumScript does not contain any trainable parameters.")
-
         self._base_params = base_params
 
-        if data_arg is not None:
-            # data_arg is QNode-only, so PennyLane is present by this point.
+        if isinstance(data, str):
             from divi.circuits._pennylane import _symbol_arg_name
 
-            data_param_indices = [
-                i
-                for i, p in enumerate(base_params)
-                if _symbol_arg_name(str(p)) == data_arg
+            name = data
+            data = [
+                i for i, p in enumerate(base_params) if _symbol_arg_name(str(p)) == name
             ]
-            if not data_param_indices:
+            if not data:
                 raise ValueError(
-                    f"data_arg {data_arg!r} contributed no trainable parameters; "
+                    f"data argument {name!r} contributed no trainable parameters; "
                     f"check the argument name and arg_shapes."
                 )
 
         self._configure_data_binding(
-            data_param_indices=data_param_indices,
+            data=data,
             feature_batch=feature_batch,
             loss_reduction=loss_reduction,
             param_shape=param_shape,
@@ -278,18 +269,19 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
             )
 
     @staticmethod
-    def _infer_data_arg_from_batch_input(
+    def _infer_data_from_batch_input(
         qnode: QNode,
         arg_shapes: Mapping[str, tuple[int, ...]] | None,
-        feature_batch: npt.ArrayLike | None,
+        n_features: int | None,
     ) -> str | None:
         """Read the data axis from a ``@qml.batch_input`` decorator, if present.
 
         ``argnum`` indexes gate parameters, so the argument feeding them is found
         by tracing the QNode with each candidate argument shaped like one
-        ``feature_batch`` row. Returns ``None`` when the QNode has no
-        batch_input transform. Raises if the batched parameters come from more
-        than one argument, since a single data axis is supported.
+        ``feature_batch`` row of ``n_features`` values. Returns ``None`` when
+        the QNode has no batch_input transform. Raises if the batched
+        parameters come from more than one argument, since a single data axis
+        is supported.
         """
         from divi.circuits._pennylane import (
             _batch_input_argnums,
@@ -299,13 +291,10 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         argnums = _batch_input_argnums(qnode)
         if not argnums:
             return None
-        if feature_batch is None:
+        if n_features is None:
             raise ValueError(
-                "data_arg requires feature_batch; pass feature_batch "
-                "(data_arg may have been inferred from an "
-                "@qml.batch_input decorator)."
+                "@qml.batch_input marks a data argument, which requires feature_batch."
             )
-        n_features = np.atleast_2d(np.asarray(feature_batch)).shape[1]
         candidates = [
             name
             for name, p in inspect.signature(qnode.func).parameters.items()
@@ -322,40 +311,45 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         if mixed:
             raise ValueError(
                 f"@qml.batch_input marks gate parameters from multiple "
-                f"arguments {sorted(mixed)}; pass data_arg explicitly (one "
+                f"arguments {sorted(mixed)}; pass data explicitly (one "
                 f"data axis is supported)."
             )
         raise ValueError(
             f"Could not trace which argument @qml.batch_input(argnum={argnums}) "
-            "batches; pass data_arg explicitly."
+            "batches; pass data explicitly."
         )
 
     @property
     def n_params_per_layer(self) -> int:
-        return int(np.prod(self._param_shape))
+        return math.prod(self._param_shape)
 
     @property
     def param_shape(self) -> tuple[int, ...]:
-        """Shape of a single parameter set."""
+        """Shape of a single set of trainable weights."""
         return self._param_shape
 
-    def _prepare_qiskit_input(self, qc: QuantumCircuit) -> np.ndarray:
+    def _prepare_qiskit_input(
+        self, qc: QuantumCircuit, observable: ObservableLike | None
+    ) -> np.ndarray:
         """Set state for a Qiskit ``QuantumCircuit`` input; return base parameters."""
-        meta = qiskit_to_meta(qc, precision=self._precision)
-        self.n_qubits = meta.n_qubits
-        self.measured_wires = tuple(sorted(set(meta.measured_wires)))
+        self.n_qubits = qc.num_qubits
+        if observable is not None:
+            self.cost_hamiltonian = observable
+        meta = qiskit_to_meta(
+            qc,
+            precision=self._precision,
+            observable=None if observable is None else self.cost_hamiltonian,
+        )
         self._composed_dag = meta.circuit_bodies[0][1]
-        self.cost_hamiltonian = _z_sum_observable(self.n_qubits, self.measured_wires)
+        if observable is None:
+            self.measured_wires = tuple(sorted(set(meta.measured_wires)))
+            self.cost_hamiltonian = _build_z_sum_observable(
+                self.n_qubits, self.measured_wires
+            )
         return np.array(meta.parameters, dtype=object)
 
     def _prepare_pennylane_input(self, qs: QuantumScript) -> np.ndarray:
-        """Set state for a PennyLane ``QuantumScript`` input; return base parameters.
-
-        Trainable operation parameters are made symbolic, then a single
-        :func:`~divi.circuits.qscript_to_meta` conversion yields the observable,
-        the composed circuit, and the Qiskit parameter vector — the conversion
-        is the sole authority for sympy→Qiskit, dedup, and ordering.
-        """
+        """Set state for a PennyLane ``QuantumScript`` input; return base parameters."""
         from divi.circuits._pennylane import (
             _symbolize_trainable_ops,
             _validate_expectation_measurement,
@@ -368,7 +362,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         meta = qscript_to_meta(_symbolize_trainable_ops(qs), precision=self._precision)
         observable = meta.observable
         if observable is None:
-            raise ValueError("Converted QuantumScript has no observable to optimize.")
+            raise ValueError("Converted QuantumScript has no observable to optimise.")
         self.cost_hamiltonian = observable[0]
         self._composed_circuit = dag_to_circuit(meta.circuit_bodies[0][1])
         return np.array(meta.parameters, dtype=object)
@@ -376,63 +370,45 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
     def _configure_data_binding(
         self,
         *,
-        data_param_indices: Sequence[int] | npt.NDArray[np.integer] | None,
+        data: Sequence[int] | npt.NDArray[np.integer] | None,
         feature_batch: npt.ArrayLike | None,
         loss_reduction: LossReductionFn,
         param_shape: tuple[int, ...] | int | npt.NDArray[np.integer] | None,
         labels: npt.ArrayLike | None,
         loss_fn: SampleLossFn,
     ) -> None:
-        """Validate the data-binding kwargs and populate the derived state.
-
-        Sets ``_param_shape`` and — when data binding is
-        active (``feature_batch is not None``) — the ``_data_symbols`` /
-        ``_weight_symbols`` partition and the optional ``labels`` /
-        ``_sample_loss_fn`` supervised state used by ``DataBindingStage``.
-        """
-        n_params = len(self._base_params)
-        self.labels = None
-        self._sample_loss_fn = None
-
-        if (data_param_indices is None) != (feature_batch is None):
+        """Split the parameters into data and weights and set the derived state."""
+        if (data is None) != (feature_batch is None):
             raise ValueError(
-                "data_param_indices and feature_batch must both be provided "
-                "or both be None."
+                "data and feature_batch must both be provided or both be None."
+            )
+        if labels is not None and feature_batch is None:
+            raise ValueError(
+                "labels require data binding; provide data and feature_batch."
             )
 
-        if data_param_indices is None or feature_batch is None:
-            if labels is not None:
-                raise ValueError(
-                    "labels require data binding; provide feature_batch with "
-                    "data_arg or data_param_indices."
-                )
-            # No data axis: nothing to supervise; __init__ warns if loss_fn is ignored.
-            self.labels, self._sample_loss_fn = self._resolve_supervision(
-                None, loss_fn, 0
+        n_params = len(self._base_params)
+        data_positions = [range(n_params)[i] for i in ([] if data is None else data)]
+        if len(set(data_positions)) != len(data_positions):
+            raise ValueError(
+                f"data names a parameter more than once: {data_positions}."
             )
-            self.feature_batch = None
+        data_set = set(data_positions)
+        weight_positions = [i for i in range(n_params) if i not in data_set]
+        if not weight_positions:
+            raise ValueError("qscript has no trainable weights for the optimizer.")
+        self._param_shape = (
+            np.empty(len(weight_positions))
+            .reshape(-1 if param_shape is None else param_shape)
+            .shape
+        )
+
+        if feature_batch is None:
             self.loss_reduction = loss_reduction
-            self._param_shape = self._resolve_param_shape(param_shape, n_params)
             return
 
-        if param_shape is not None:
-            raise ValueError(
-                "param_shape is not supported when data_param_indices is set; "
-                "the optimizer view is automatically flat over the remaining "
-                "weight parameters."
-            )
-
-        data_indices = self._validate_data_indices(data_param_indices, n_params)
-        data_set = set(data_indices)
-        weight_indices = [i for i in range(n_params) if i not in data_set]
-        if not weight_indices:
-            raise ValueError(
-                "data_param_indices marks every circuit parameter — no "
-                "trainable weights left for the optimizer."
-            )
-
-        self._data_symbols = tuple(self._base_params[i] for i in data_indices)
-        self._weight_symbols = tuple(self._base_params[i] for i in weight_indices)
+        self._data_symbols = tuple(self._base_params[i] for i in data_positions)
+        self._weight_symbols = tuple(self._base_params[i] for i in weight_positions)
         self.feature_batch = self._validate_feature_batch(
             feature_batch, len(self._data_symbols)
         )
@@ -440,68 +416,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         self.labels, self._sample_loss_fn = self._resolve_supervision(
             labels, loss_fn, self.feature_batch.shape[0]
         )
-        self._param_shape = (len(self._weight_symbols),)
-
-    @staticmethod
-    def _validate_data_indices(
-        data_param_indices: Sequence[int] | npt.NDArray[np.integer], n_params: int
-    ) -> list[int]:
-        raw = list(data_param_indices)
-        if not raw:
-            raise ValueError("data_param_indices must contain at least one index.")
-        indices: list[int] = []
-        for idx in raw:
-            # Accept numpy integers (np.arange / np.where outputs are natural
-            # inputs) but reject bools and non-integers; coerce to plain int.
-            if isinstance(idx, bool) or not isinstance(idx, (int, np.integer)):
-                raise TypeError(
-                    f"data_param_indices entries must be ints; got {idx!r}."
-                )
-            indices.append(int(idx))
-        if len(set(indices)) != len(indices):
-            raise ValueError(f"data_param_indices has duplicate entries: {indices}.")
-        for idx in indices:
-            if idx < 0 or idx >= n_params:
-                raise ValueError(
-                    f"data_param_indices index {idx} is out of range for a "
-                    f"circuit with {n_params} parameters."
-                )
-        return indices
-
-    def _resolve_param_shape(
-        self,
-        param_shape: tuple[int, ...] | int | npt.NDArray[np.integer] | None,
-        n_params: int,
-    ) -> tuple[int, ...]:
-        """Validate and normalize the parameter shape."""
-        if param_shape is None:
-            return (n_params,)
-
-        dims = np.atleast_1d(np.asarray(param_shape, dtype=object)).tolist()
-        for dim in dims:
-            if isinstance(dim, bool) or not isinstance(dim, Integral):
-                raise TypeError(f"param_shape entries must be ints; got {dim!r}.")
-        shape = tuple(int(dim) for dim in dims)
-
-        if any(dim <= 0 for dim in shape):
-            raise ValueError(f"param_shape entries must be positive, got {shape}.")
-
-        if math.prod(shape) != n_params:
-            raise ValueError(
-                f"param_shape does not match the number of trainable parameters. "
-                f"Expected product {n_params}, got {math.prod(shape)}."
-            )
-
-        return shape
 
     def _create_cost_circuit(self) -> MetaCircuit:
-        """Create the cost MetaCircuit for CustomVQA.
-
-        Uniform across input paths and data-binding mode:
-        ``_composed_circuit`` always carries the full operation-parametric
-        circuit, ``_base_params`` is the canonical parameter ordering, and
-        ``cost_hamiltonian`` is the observable. DataBindingStage, when
-        active, swaps the data parameters out into per-sample variants
-        downstream.
-        """
+        """Cost MetaCircuit over the circuit's own parameter order."""
         return self._cost_meta_circuit(self._base_params)

@@ -220,7 +220,7 @@ def data_bound_custom_vqa(backend, optimizer, labels=None, **kwargs) -> CustomVQ
     qc.measure(0, 0)
     return CustomVQA(
         qscript=qc,
-        data_param_indices=[list(qc.parameters).index(x)],
+        data=[list(qc.parameters).index(x)],
         feature_batch=np.array([[0.1], [0.3]]),
         labels=labels,
         backend=backend,

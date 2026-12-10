@@ -5,21 +5,21 @@
 """Tutorial: CustomVQA — bring your own circuit, from toy to QNN.
 
 CustomVQA wraps a PennyLane ``QuantumScript``/``QNode`` or a Qiskit
-``QuantumCircuit`` and optimizes its trainable parameters. This tutorial
+``QuantumCircuit`` and optimises its trainable parameters. This tutorial
 builds up to the workflows that actually exercise it:
 
 1. A PennyLane ``QNode`` with a non-trivial tensor-product observable.
 2. A Qiskit circuit with **data binding** (some parameters fed from a
-   classical feature batch, the rest trained) via ``data_param_indices``.
+   classical feature batch, the rest trained) via ``data`` indices.
 3. A **multi-argument QNN**: a PennyLane template feature map
    (``AngleEmbedding``) plus a ``StronglyEntanglingLayers`` ansatz, ingested
-   with ``arg_shapes`` + ``data_arg`` so the inputs bind from the batch and
-   only the weights are optimized.
+   with ``arg_shapes`` + ``data`` so the inputs bind from the batch and
+   only the weights are optimised.
 4. The same QNN with a **nonlinear** ``IQPEmbedding`` feature map, showing
    that templates whose gate angles are products of inputs ingest faithfully.
 
 Examples 3-4 mirror the structure of ``qml.qnn.TorchLayer`` +
-``qml.batch_input``: ``arg_shapes`` declares the weight shape and ``data_arg``
+``qml.batch_input``: ``arg_shapes`` declares the weight shape and ``data``
 names the batched input argument.
 """
 
@@ -36,7 +36,7 @@ N_QUBITS = 3
 
 
 def build_qnode():
-    """A QNode minimizing a two-qubit tensor-product observable ``Z⊗Z``.
+    """A QNode minimising a two-qubit tensor-product observable ``Z⊗Z``.
 
     Two ``RY`` rotations plus an entangler can drive ``<Z⊗Z>`` to its minimum
     of -1, so the optimizer has a clear gradient to follow.
@@ -114,11 +114,11 @@ if __name__ == "__main__":
     # Example 2: Qiskit circuit + data binding via integer indices.
     # `x` is bound from the feature batch (one feature per sample); `w0`, `w1`
     # are trained. best_params reports only the weights.
-    print("Example 2: Qiskit circuit with data binding (data_param_indices)")
+    print("Example 2: Qiskit circuit with data binding (data indices)")
     qc, x = build_qiskit_data_circuit()
     program2 = CustomVQA(
         qscript=qc,
-        data_param_indices=[list(qc.parameters).index(x)],
+        data=[list(qc.parameters).index(x)],
         feature_batch=feature_batch[:, :1],  # one data feature
         loss_reduction="mean",
         optimizer=optimizer,
@@ -132,8 +132,8 @@ if __name__ == "__main__":
     print(f"  Best weights (w0, w1): {program2.best_params}\n")
 
     # Example 3: multi-argument QNN — AngleEmbedding feature map + SEL ansatz.
-    # arg_shapes declares the (1, N_QUBITS, 3) weight tensor; data_arg names the
-    # batched input. Only the 9 SEL weights are optimized.
+    # arg_shapes declares the (1, N_QUBITS, 3) weight tensor; data names the
+    # batched input. Only the 9 SEL weights are optimised.
     print("Example 3: QNN with AngleEmbedding feature map + StronglyEntanglingLayers")
     angle_qnn = build_template_qnn(
         lambda inp: qp.AngleEmbedding(inp, wires=range(N_QUBITS), rotation="Y")
@@ -141,7 +141,7 @@ if __name__ == "__main__":
     program3 = CustomVQA(
         qscript=angle_qnn,
         arg_shapes={"weights": (1, N_QUBITS, 3)},
-        data_arg="inputs",
+        data="inputs",
         feature_batch=feature_batch,
         loss_reduction="mean",
         optimizer=optimizer,
@@ -166,7 +166,7 @@ if __name__ == "__main__":
     program4 = CustomVQA(
         qscript=iqp_qnn,
         arg_shapes={"weights": (1, N_QUBITS, 3)},
-        data_arg="inputs",
+        data="inputs",
         feature_batch=feature_batch,
         loss_reduction="mean",
         optimizer=optimizer,

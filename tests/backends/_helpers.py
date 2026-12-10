@@ -26,6 +26,16 @@ SHOT_GROUPS_WITH_HAM_OPS_MESSAGE = (
     "analytical and ignores shot counts. Pass exactly one."
 )
 
+UNMEASURED_QASM = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nh q[0];\n'
+
+
+def build_unmeasured_message(labels: list[str]) -> str:
+    """The error raised when sampling the unmeasured circuits ``labels``."""
+    return (
+        f"Sampling returns measurement counts, but circuits {labels} have no "
+        "classical bits."
+    )
+
 
 def padding_warning(short: str, padded: str) -> str:
     """The warning raised when ``short`` is padded to ``padded`` (first example)."""

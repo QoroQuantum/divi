@@ -33,12 +33,15 @@ from tests.backends._circuit_runner_contracts import (
     CONTRACT_TEST_SHOTS,
     QASM_DEPTH_2,
     QASM_DEPTH_3,
+    QASM_MINIMAL,
     QASM_X_ON_FIRST_QUBIT,
     SyncRunnerContractsBase,
 )
 from tests.backends._helpers import (
     SHOT_GROUPS_WITH_HAM_OPS_MESSAGE,
+    UNMEASURED_QASM,
     bind_row,
+    build_unmeasured_message,
     padding_warning,
     parametric_payload,
     uncovered_circuits_message,
@@ -48,6 +51,11 @@ _BELL_QASM = (
     'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\ncreg c[2];\n'
     "h q[0];\ncx q[0], q[1];\n"
     "measure q[0] -> c[0];\nmeasure q[1] -> c[1];\n"
+)
+
+
+_OUT_OF_MEMORY = (
+    "Maestro ran out of memory simulating 2 qubits with simulation type Statevector."
 )
 
 
@@ -427,6 +435,27 @@ class TestSamplingSubmission:
             "mps_sampling": "apply_measure",
         }
 
+    def test_unmeasured_circuit_raises_before_dispatch(self, mocker):
+        fake = _make_fake_maestro(mocker)
+        sim = _make_simulator(mocker, fake)
+
+        with pytest.raises(
+            ValueError, match=exact_match(build_unmeasured_message(["c1"]))
+        ):
+            sim.submit_circuits({"c0": QASM_DEPTH_2, "c1": UNMEASURED_QASM})
+        fake.simple_execute.assert_not_called()
+
+    def test_out_of_memory_names_the_qubit_count(self, mocker, make_maestro_simulator):
+        mocker.patch.object(
+            maestro_module.maestro, "simple_execute", side_effect=MemoryError
+        )
+        sim = make_maestro_simulator(
+            maestro_config=MaestroConfig(simulation_type="Statevector")
+        )
+
+        with pytest.raises(MemoryError, match=exact_match(_OUT_OF_MEMORY)):
+            sim.submit_circuits({"c0": QASM_DEPTH_2})
+
 
 class TestParallelExecution:
     """Multi-circuit submissions fan out across a per-instance thread pool
@@ -793,6 +822,23 @@ class TestExpvalSubmission:
         assert len(result.results) == 1
         assert result.results[0]["label"] == "c0"
         assert result.results[0]["results"] == {"ZI": 0.5, "IZ": -0.3}
+
+    def test_out_of_memory_names_the_widest_circuit(
+        self, mocker, make_maestro_simulator
+    ):
+        mocker.patch.object(
+            maestro_module.maestro, "batch_estimate", side_effect=MemoryError
+        )
+        sim = make_maestro_simulator(
+            maestro_config=MaestroConfig(simulation_type="Statevector")
+        )
+
+        with pytest.raises(MemoryError, match=exact_match(_OUT_OF_MEMORY)):
+            sim.submit_circuits(
+                {"c0": QASM_MINIMAL, "c1": QASM_DEPTH_2},
+                ham_ops="Z|ZI",
+                circuit_ham_map=[[0, 1], [1, 2]],
+            )
 
     def test_expval_makes_one_batch_estimate_call(self, mocker):
         """Noiseless expval mode estimates the whole batch in one batch_estimate call."""

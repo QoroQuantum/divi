@@ -4,10 +4,20 @@
 
 """Localised active-space sample-based quantum diagonalisation."""
 
+import logging
+
 from divi._optional import import_optional
 
 for _module_name in ("pyscf", "ffsim"):
     import_optional(_module_name, extra="chem", capability="LASSQD")
+
+
+def _drop_cuda_jaxlib_notice(record: logging.LogRecord) -> bool:
+    """Drop jax's notice that no CUDA-enabled jaxlib is installed."""
+    return "CUDA-enabled jaxlib is not installed" not in record.getMessage()
+
+
+logging.getLogger("jax._src.xla_bridge").addFilter(_drop_cuda_jaxlib_notice)
 
 from ._config import (  # noqa: E402
     CCSDPreparation,

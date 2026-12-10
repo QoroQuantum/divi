@@ -85,8 +85,9 @@ the optimizer sees a flat vector of those parameters; pass the optional
 matrices).
 
 ``CustomVQA`` also accepts a PennyLane ``QNode`` (its trainable arguments become
-the parameters) and a Qiskit ``QuantumCircuit`` (computational-basis
-measurements map to a sum-of-Z observable).
+the parameters) and a Qiskit ``QuantumCircuit``. A circuit's computational-basis
+measurements map to a sum-of-Z observable; pass ``observable``, over all its
+qubits, to minimise any other observable instead.
 
 .. note::
 
@@ -101,8 +102,8 @@ Data Binding (Quantum Neural Networks)
 For QML-style workflows, some parameters are *data* — bound from a classical
 feature batch every iteration — and only the rest are trained. For a
 multi-argument QNode (a feature map plus a trainable ansatz), declare the weight
-shapes with ``arg_shapes`` and name the data argument with ``data_arg`` (its
-shape is taken from ``feature_batch``). Only the weights reach the optimizer;
+shapes with ``arg_shapes`` and name the data argument with ``data`` (its shape
+is taken from ``feature_batch``). Only the weights reach the optimizer;
 the per-sample losses are aggregated by ``loss_reduction`` (``"mean"``,
 ``"sum"``, or a callable):
 
@@ -127,7 +128,7 @@ the per-sample losses are aggregated by ``loss_reduction`` (``"mean"``,
    program = CustomVQA(
        qscript=circuit,
        arg_shapes={"weights": (1, n_qubits, 3)},
-       data_arg="inputs",
+       data="inputs",
        feature_batch=feature_batch,
        optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
        backend=MaestroSimulator(),
@@ -138,10 +139,10 @@ the per-sample losses are aggregated by ``loss_reduction`` (``"mean"``,
 PennyLane templates — including nonlinear feature maps such as
 ``qp.IQPEmbedding`` — are supported. If the circuit is decorated with
 ``@qp.batch_input(argnum=...)``, the data argument is detected automatically
-and ``data_arg`` can be omitted. For a Qiskit circuit, mark data parameters by
-index with ``data_param_indices`` instead of ``arg_shapes``/``data_arg``. The
-indices refer to ``list(qc.parameters)``, which Qiskit sorts by parameter name,
-so look each index up rather than counting:
+and ``data`` can be omitted. For a Qiskit circuit, pass ``data`` as parameter
+indices instead of an argument name. The indices refer to
+``list(qc.parameters)``, which Qiskit sorts by parameter name, so look each
+index up rather than counting:
 
 .. code-block:: python
 
@@ -157,7 +158,7 @@ so look each index up rather than counting:
 
    program = CustomVQA(
        qscript=qc,
-       data_param_indices=[list(qc.parameters).index(x)],
+       data=[list(qc.parameters).index(x)],
        feature_batch=feature_batch[:, :1],
        optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
        backend=MaestroSimulator(),
@@ -175,9 +176,7 @@ so look each index up rather than counting:
    the structural size (``range(n_qubits)``) rather than the batch dimension
    (``len(inputs[0])``).
 
-Data binding and ``param_shape`` are mutually exclusive: when you mark data
-parameters, the optimizer's weight view is automatically flat over the
-remaining parameters.
+With data binding, ``param_shape`` shapes the remaining weights only.
 
 For **supervised** training, pass ``labels`` (shape ``(n_samples,)``) alongside
 the feature batch: each sample's expectation value is compared to its label via

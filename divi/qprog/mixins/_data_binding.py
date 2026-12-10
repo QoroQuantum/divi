@@ -152,16 +152,33 @@ class DataBindingMixin(_MixinBase):
         scores = self._scores(feature_batch, None)
         return float(np.mean(labels - scores))
 
+    def _store_label_pair(self) -> tuple[float, float] | None:
+        """Store and return the two distinct ``labels`` values in ascending
+        order, or ``None`` when there are not exactly two."""
+        values = np.unique(np.asarray(self.labels, dtype=np.float64))
+        pair = (float(values[0]), float(values[1])) if values.size == 2 else None
+        self._results["label_pair"] = pair
+        return pair
+
+    def _read_label_pair(self) -> tuple[float, float] | None:
+        """The stored training label pair, stored from ``labels`` if absent."""
+        if "label_pair" in self._results:
+            return self._results["label_pair"]
+        return None if self.labels is None else self._store_label_pair()
+
     def _finalize(self, perform_final_computation: bool) -> None:
         super()._finalize(perform_final_computation)
         # Fits the bias even when the final computation is skipped.
         if self._fit_bias and len(self._best_params):
             self._results["fitted_bias"] = self._fit_bias_at_best_params()
+        if self.labels is not None:
+            self._store_label_pair()
 
     def _save_subclass_state(self) -> dict[str, Any]:
         state = {**super()._save_subclass_state(), "fit_bias": self._fit_bias}
-        if "fitted_bias" in self._results:
-            state["fitted_bias"] = self._results["fitted_bias"]
+        for key in ("fitted_bias", "label_pair"):
+            if key in self._results:
+                state[key] = self._results[key]
         return state
 
     def _load_subclass_state(self, state: Mapping[str, Any]) -> None:
@@ -175,6 +192,9 @@ class DataBindingMixin(_MixinBase):
             )
         if "fitted_bias" in state:
             self._results["fitted_bias"] = state["fitted_bias"]
+        if "label_pair" in state:
+            pair = state["label_pair"]
+            self._results["label_pair"] = None if pair is None else tuple(pair)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -391,13 +411,10 @@ class DataBindingMixin(_MixinBase):
 
         Each row of ``features`` is bound into the composed circuit alongside the
         weights and the cost observable's expectation is estimated from shots —
-        the same score the loss optimises. By default the sign of that score is the
-        class label: ``+1`` for a non-negative score, ``-1`` otherwise. Pass
-        ``return_scores=True`` to get the continuous scores instead (e.g. for a
-        custom decision threshold or a regression-style output). The sign rule
-        suits ``-1``/``+1`` labels only; for ``0``/``1`` labels the scores are
-        mostly non-negative, so the sign is almost always ``+1``. Pass
-        ``return_scores=True`` and threshold at ``0.5`` instead.
+        the same score the loss optimises. With the default ``"squared_error"``
+        loss and two distinct training labels, the class is the label on the
+        score's side of their midpoint; otherwise it is ``+1`` for a score of at
+        least 0, else ``-1``.
 
         This works for any observable (the expectation is measured directly,
         with no computational-basis decoding), and shares the measurement
@@ -410,16 +427,15 @@ class DataBindingMixin(_MixinBase):
                 Defaults to ``self.best_params``.
             return_scores: When ``True``, return the continuous per-sample score
                 ``⟨H⟩`` (plus :attr:`fitted_bias` when
-                :attr:`fit_bias` is set) instead of the sign-thresholded label.
+                :attr:`fit_bias` is set) instead of the thresholded label.
                 The bias is always the one fitted at ``best_params``, even
                 when ``params`` is given.
 
         Returns:
-            numpy.ndarray: Shape ``(n_samples,)`` — class labels in
-                ``{-1.0, +1.0}`` by default, or continuous scores when
-                ``return_scores`` is ``True``. A row whose score is NaN has no
-                class: its label is NaN, and a ``UserWarning`` reports how many
-                rows are affected.
+            numpy.ndarray: Shape ``(n_samples,)`` — class labels, or continuous
+                scores when ``return_scores`` is ``True``. A row whose score is
+                NaN has no class: its label is NaN, and a ``UserWarning``
+                reports how many rows are affected.
 
         Raises:
             RuntimeError: If the program has no data axis, or if it has not
@@ -440,7 +456,13 @@ class DataBindingMixin(_MixinBase):
                 UserWarning,
                 stacklevel=find_outside_divi_stacklevel(),
             )
-        return np.where(undefined, np.nan, np.where(scores >= 0.0, 1.0, -1.0))
+        low, high, threshold = -1.0, 1.0, 0.0
+        if self._sample_loss_fn is resolve_sample_loss("squared_error") and (
+            pair := self._read_label_pair()
+        ):
+            low, high = pair
+            threshold = (low + high) / 2
+        return np.where(undefined, np.nan, np.where(scores >= threshold, high, low))
 
     def _scores(
         self, features: npt.ArrayLike, params: npt.NDArray[np.float64] | None

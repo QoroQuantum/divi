@@ -42,6 +42,10 @@ __all__ = [
 
 _NON_UNITARY_OP_NAMES = frozenset(("measure", "reset", "barrier"))
 
+#: The sum of absolute extrapolation weights, the worst-case factor by which
+#: per-point errors grow, above which ``ZNE`` warns.
+_MAX_ERROR_AMPLIFICATION = 20.0
+
 
 def _count_foldable_gates(
     dag: DAGCircuit,
@@ -432,7 +436,7 @@ class ZNE(QEMProtocol):
       fold at the *circuit* level.  Deterministic, good first choice for
       widely-spaced scales (e.g. ``[1, 3, 5]``).
     * :func:`fold_local` — per-gate folding with fractional-scale
-      support.  Use when you need scales close to 1 (``[1.0, 1.25, 1.5]``)
+      support.  Use when you need fractional scales (``[1.0, 1.5, 2.0]``)
       on deep circuits where global folding would explode the gate count,
       or when you want to skip specific gates during folding
       (``exclude={"cx"}``).  ``fold_global`` has no equivalent exclude
@@ -469,6 +473,10 @@ class ZNE(QEMProtocol):
         ValueError: If ``scale_factors`` is not a sequence of at least two
             unique, finite real numbers all ≥ 1, or ``extrapolator`` lacks an
             ``extrapolate`` method.
+
+    Warns:
+        UserWarning: If a built-in extrapolator amplifies per-point errors
+            past a fixed limit at these scale factors.
     """
 
     def __init__(
@@ -513,6 +521,17 @@ class ZNE(QEMProtocol):
         self._scale_factors = scale_factors
         self._folding_fn = folding_fn or fold_global
         self._extrapolator = extrapolator or RichardsonExtrapolator()
+
+        weights = self._build_extrapolation_weights(scale_factors)
+        if weights is not None:
+            amplification = float(np.abs(weights).sum())
+            if amplification > _MAX_ERROR_AMPLIFICATION:
+                warnings.warn(
+                    f"Extrapolating from scale_factors {scale_factors} amplifies "
+                    f"per-point errors by up to {amplification:.3g}x.",
+                    UserWarning,
+                    stacklevel=find_outside_divi_stacklevel(),
+                )
 
     @property
     def name(self) -> str:

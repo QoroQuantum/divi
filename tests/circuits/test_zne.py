@@ -7,6 +7,7 @@
 import copy
 import functools
 import random
+import warnings
 
 import numpy as np
 import pytest
@@ -749,6 +750,28 @@ class TestZNE:
             match=exact_match("LinearExtrapolator requires at least 2 data points."),
         ):
             zne._build_extrapolation_weights([1.0, 1.0])
+
+    def test_closely_spaced_scales_warn_that_errors_are_amplified(self):
+        scales = [1.0, 1.25, 1.5, 1.75, 2.0]
+
+        with pytest.warns(
+            UserWarning, match="amplifies per-point errors by up to 769x"
+        ):
+            ZNE(scales)
+
+    @pytest.mark.parametrize(
+        ("scales", "extrapolator"),
+        [
+            pytest.param([1.0, 3.0, 5.0], RichardsonExtrapolator(), id="richardson"),
+            pytest.param(
+                [1.0, 1.25, 1.5, 1.75, 2.0], LinearExtrapolator(), id="linear"
+            ),
+        ],
+    )
+    def test_well_conditioned_extrapolation_does_not_warn(self, scales, extrapolator):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ZNE(scales, extrapolator=extrapolator)
 
 
 @pytest.mark.parametrize(

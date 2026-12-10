@@ -24,12 +24,18 @@ from divi.hamiltonians.trotterization._base import (
 
 @dataclass(frozen=True)
 class ExactTrotterization(TrotterizationStrategy):
-    """Exact Trotterization strategy."""
+    """Exact Trotterization strategy.
+
+    Attributes:
+        keep_fraction: Share of the non-identity terms' L1 norm to keep, as the
+            fewest largest-magnitude terms that reach it; in (0, 1]. ``None``
+            keeps every term.
+        keep_top_n: Number of largest-magnitude terms to keep; at least 1.
+            ``None`` keeps every term. Excludes ``keep_fraction``.
+    """
 
     keep_fraction: float | None = None
-    """Fraction of the total coefficient magnitude to keep, as the L1 norm of the non-identity terms. The fewest largest-magnitude terms that reach it are kept. Must be in (0, 1]. If None, keep all terms."""
     keep_top_n: int | None = None
-    """Number of top terms to keep by coefficient magnitude. Must be >= 1. If None, keep all terms. Mutually exclusive with keep_fraction."""
 
     def __post_init__(self):
         if self.keep_fraction is not None and self.keep_top_n is not None:

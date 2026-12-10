@@ -65,13 +65,16 @@ from divi.exceptions import (
 from tests._helpers import exact_match
 from tests.backends._circuit_runner_contracts import (
     CONTRACT_TEST_SHOTS,
+    QASM_MINIMAL,
     QASM_X_ON_FIRST_QUBIT,
     AsyncRunnerContractsBase,
 )
 from tests.backends._helpers import (
+    UNMEASURED_QASM,
     VJP_COTANGENTS,
     build_qhist,
     build_qhist_envelope,
+    build_unmeasured_message,
     create_failed_job,
     http_response,
     make_execution_result,
@@ -962,7 +965,7 @@ class TestQoroServiceMock:
     def test_submit_circuits_single_chunk(self, submit_circuits_mock):
         """Test submitting circuits in a single chunk."""
         qoro_service_mock, mock_make_request = submit_circuits_mock
-        result = qoro_service_mock.submit_circuits({"circuit_1": "mock_qasm"})
+        result = qoro_service_mock.submit_circuits({"circuit_1": QASM_MINIMAL})
 
         assert isinstance(result, ExecutionResult)
         assert result.job_id == "mock_job_id"
@@ -987,7 +990,7 @@ class TestQoroServiceMock:
         _cap_circuits_per_request(mocker, 1)
 
         result = qoro_service_mock.submit_circuits(
-            {"circuit_1": "mock_qasm", "circuit_2": "mock_qasm"}
+            {"circuit_1": QASM_MINIMAL, "circuit_2": QASM_MINIMAL}
         )
 
         assert isinstance(result, ExecutionResult)
@@ -1007,7 +1010,7 @@ class TestQoroServiceMock:
         """Circuits without ham_ops run as an EXECUTE job under the given tag."""
         qoro_service_mock, mock_make_request = submit_circuits_mock
         qoro_service_mock.submit_circuits(
-            {"c1": "qasm"},
+            {"c1": QASM_MINIMAL},
             job_config=qoro_service_mock.job_config.override(tag="my_custom_tag"),
         )
 
@@ -1020,7 +1023,9 @@ class TestQoroServiceMock:
     def test_simulator_submission_sends_its_maestro_config(self, submit_circuits_mock):
         qoro_service_mock, mock_make_request = submit_circuits_mock
         maestro_config = MaestroConfig(max_bond_dimension=64)
-        qoro_service_mock.submit_circuits({"c1": "qasm"}, maestro_config=maestro_config)
+        qoro_service_mock.submit_circuits(
+            {"c1": QASM_MINIMAL}, maestro_config=maestro_config
+        )
 
         payload = _init_payload(mock_make_request)
         assert payload["maestro_config"] == maestro_config_to_payload(maestro_config)
@@ -1033,7 +1038,7 @@ class TestQoroServiceMock:
         qoro_service_mock, mock_make_request = submit_circuits_mock
         qoro_service_mock.maestro_config = MaestroConfig(max_bond_dimension=64)
         qoro_service_mock.submit_circuits(
-            {"c1": "qasm"},
+            {"c1": QASM_MINIMAL},
             device_config=DeviceConfig(
                 transpile_optimization_level=2, use_mitigation=True
             ),
@@ -1053,7 +1058,7 @@ class TestQoroServiceMock:
         service, mock_request = submit_circuits_mock
         service.device_config = DeviceConfig(transpile_optimization_level=2)
 
-        service.submit_circuits({"c1": "qasm"}, job_config=_QPU_JOB_CONFIG)
+        service.submit_circuits({"c1": QASM_MINIMAL}, job_config=_QPU_JOB_CONFIG)
         assert _init_payload(mock_request)["device_config"] == {
             "TRANSPILE_OPTIMIZATION_LEVEL": 2
         }
@@ -1064,7 +1069,7 @@ class TestQoroServiceMock:
         service, mock_request = submit_circuits_mock
         service.device_config = DeviceConfig(transpile_optimization_level=2)
 
-        service.submit_circuits({"c1": "qasm"})
+        service.submit_circuits({"c1": QASM_MINIMAL})
         assert "device_config" not in _init_payload(mock_request)
 
     def test_a_per_call_device_config_replaces_the_default(self, submit_circuits_mock):
@@ -1072,7 +1077,7 @@ class TestQoroServiceMock:
         service.device_config = DeviceConfig(transpile_optimization_level=2)
 
         service.submit_circuits(
-            {"c1": "qasm"},
+            {"c1": QASM_MINIMAL},
             device_config=DeviceConfig(use_mitigation=True),
             job_config=_QPU_JOB_CONFIG,
         )
@@ -1089,7 +1094,7 @@ class TestQoroServiceMock:
 
         with pytest.raises(requests.exceptions.HTTPError):
             service.submit_circuits(
-                {"c1": "qasm"},
+                {"c1": QASM_MINIMAL},
                 device_config=DeviceConfig(transpilation_level=2),
                 job_config=_QPU_JOB_CONFIG,
             )
@@ -1099,7 +1104,7 @@ class TestQoroServiceMock:
 
     def test_submission_without_configs_sends_neither(self, submit_circuits_mock):
         qoro_service_mock, mock_make_request = submit_circuits_mock
-        qoro_service_mock.submit_circuits({"c1": "qasm"})
+        qoro_service_mock.submit_circuits({"c1": QASM_MINIMAL})
 
         payload = _init_payload(mock_make_request)
         assert "maestro_config" not in payload
@@ -1124,7 +1129,7 @@ class TestQoroServiceMock:
     ):
         qoro_service_mock, mock_make_request = submit_circuits_mock
         with pytest.raises(ValueError, match=match):
-            qoro_service_mock.submit_circuits({"c1": "qasm"}, **submit_kwargs)
+            qoro_service_mock.submit_circuits({"c1": QASM_MINIMAL}, **submit_kwargs)
         mock_make_request.assert_not_called()
 
     # --- Tests for job_config / maestro_config setters ---
@@ -1255,7 +1260,7 @@ class TestQoroServiceMock:
         service, _ = submit_circuits_mock
         with pytest.raises(TypeError, match="from_simulator_config"):
             service.submit_circuits(
-                {"c1": "qasm"}, maestro_config=maestro.SimulatorConfig()
+                {"c1": QASM_MINIMAL}, maestro_config=maestro.SimulatorConfig()
             )
 
     def _submit_on(self, mocker, service, **submit_kwargs) -> dict:
@@ -1268,7 +1273,7 @@ class TestQoroServiceMock:
             "_make_request",
             side_effect=[mock_init_resp, mocker.MagicMock(status_code=HTTPStatus.OK)],
         )
-        service.submit_circuits({"c1": "qasm"}, **submit_kwargs)
+        service.submit_circuits({"c1": QASM_MINIMAL}, **submit_kwargs)
         return _init_payload(mock_req)
 
     def test_submit_uses_default_maestro_config(self, mocker, qoro_service_factory):
@@ -1291,7 +1296,7 @@ class TestQoroServiceMock:
     def test_submit_circuits_with_packing_override(self, submit_circuits_mock):
         """Test submitting circuits with circuit packing override."""
         qoro_service_mock, mock_make_request = submit_circuits_mock
-        circuits = {"circuit_1": "mock_qasm"}
+        circuits = {"circuit_1": QASM_MINIMAL}
         qoro_service_mock.submit_circuits(
             circuits,
             job_config=qoro_service_mock.job_config.override(use_circuit_packing=True),
@@ -1320,7 +1325,7 @@ class TestQoroServiceMock:
 
         # Override shots in submit_circuits
         service_with_default.submit_circuits(
-            {"circuit_1": "mock_qasm"},
+            {"circuit_1": QASM_MINIMAL},
             job_config=service_with_default.job_config.override(shots=2000),
         )
 
@@ -1369,7 +1374,7 @@ class TestQoroServiceMock:
         if cache is not None:
             cache()
 
-        service.submit_circuits({"c1": "qasm"}, job_config=JobConfig(**target))
+        service.submit_circuits({"c1": QASM_MINIMAL}, job_config=JobConfig(**target))
 
         init_payload = mock_make_request.call_args_list[0].kwargs["json"]
         assert init_payload[sent_key[0]] == sent_key[1]
@@ -1470,6 +1475,16 @@ class TestQoroServiceMock:
                 shot_groups=[[0, 1, 100]],
             )
 
+    def test_sampling_an_unmeasured_circuit_is_refused_before_any_request(
+        self, submit_circuits_mock
+    ):
+        service, mock_request = submit_circuits_mock
+        with pytest.raises(
+            ValueError, match=exact_match(build_unmeasured_message(["c2"]))
+        ):
+            service.submit_circuits({"c1": QASM_MINIMAL, "c2": UNMEASURED_QASM})
+        mock_request.assert_not_called()
+
     def test_submit_circuits_invalid_qasm_constraints_and_api_errors(
         self, mocker, qoro_service_factory
     ):
@@ -1491,7 +1506,7 @@ class TestQoroServiceMock:
         )
 
         with pytest.raises(requests.exceptions.HTTPError):
-            qoro_service_mock.submit_circuits({"c1": "qasm"})
+            qoro_service_mock.submit_circuits({"c1": QASM_MINIMAL})
 
         # Test 3: API error during add_circuits
         mocker.patch.object(
@@ -1504,7 +1519,7 @@ class TestQoroServiceMock:
         )
 
         with pytest.raises(requests.exceptions.HTTPError, match="API Error: 500"):
-            qoro_service_mock.submit_circuits({"c1": "qasm"})
+            qoro_service_mock.submit_circuits({"c1": QASM_MINIMAL})
 
     @pytest.mark.parametrize(
         ("gate", "target", "reason"),
@@ -1557,7 +1572,9 @@ class TestQoroServiceMock:
         )
 
         service.submit_circuits(
-            {"c": f"{_QASM_3Q_HEADER}rccx q[0],q[1],q[2];\n"},
+            {
+                "c": f"{_QASM_3Q_HEADER}creg c[3];\nrccx q[0],q[1],q[2];\nmeasure q -> c;\n"
+            },
             job_config=JobConfig(**_QPU_TARGET),
         )
 
@@ -1577,7 +1594,7 @@ class TestQoroServiceMock:
         )
 
         with pytest.raises(requests.exceptions.HTTPError, match="API Error: 500"):
-            service.submit_circuits({"c1": "qasm"})
+            service.submit_circuits({"c1": QASM_MINIMAL})
 
         assert make_request.call_args_list[-1].args == ("post", "job/job-9/cancel/")
 
@@ -1610,7 +1627,7 @@ class TestQoroServiceMock:
         )
 
         with pytest.raises(CircuitTooWideError, match=re.escape(message)) as exc:
-            service.submit_circuits({"c1": "qasm"})
+            service.submit_circuits({"c1": QASM_MINIMAL})
 
         assert exc.value.limit == limit
         assert exc.value.response.status_code == HTTPStatus.BAD_REQUEST
@@ -1632,7 +1649,7 @@ class TestQoroServiceMock:
         )
 
         with pytest.raises(KeyboardInterrupt):
-            service.submit_circuits({"c1": "qasm"})
+            service.submit_circuits({"c1": QASM_MINIMAL})
 
         assert make_request.call_args_list[-1].args == ("post", "job/job-9/cancel/")
 
@@ -1675,7 +1692,7 @@ class TestQoroServiceMock:
         )
 
         with pytest.raises(requests.exceptions.HTTPError) as exc:
-            service.submit_circuits({"c1": "qasm"})
+            service.submit_circuits({"c1": QASM_MINIMAL})
 
         assert type(exc.value) is requests.exceptions.HTTPError
 
@@ -3307,7 +3324,7 @@ def test_numpy_parameter_values_are_sent_as_plain_json(mocker, qoro_service_fact
 def test_packing_is_off_unless_asked_for(submit_circuits_mock, job_config):
     service, mock_request = submit_circuits_mock
 
-    service.submit_circuits({"c1": "qasm"}, job_config=job_config)
+    service.submit_circuits({"c1": QASM_MINIMAL}, job_config=job_config)
 
     assert _init_payload(mock_request) == {
         "tag": service.job_config.tag,

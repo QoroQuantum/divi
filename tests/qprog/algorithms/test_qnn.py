@@ -1248,6 +1248,76 @@ def test_predict_returns_nan_scores_without_warning(mocker, make_qnn):
     np.testing.assert_array_equal(returned, scores)
 
 
+_ZERO_ONE_LABELS = np.array([1.0, 0.0, 1.0, 0.0])
+
+
+def _make_zero_one_qnn(make_qnn, simulator):
+    simulator.set_seed(1997)
+    return make_qnn(
+        backend=simulator,
+        optimizer=MonteCarloOptimizer(population_size=4, n_best_sets=2),
+        max_iterations=2,
+        seed=1997,
+        labels=_ZERO_ONE_LABELS,
+    )
+
+
+def _run_checkpointed_zero_one_qnn(make_qnn, simulator, checkpoint_dir):
+    program = _make_zero_one_qnn(make_qnn, simulator)
+    program.run(
+        perform_final_computation=False,
+        checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir),
+    )
+    return program
+
+
+def _predict_on_scores(mocker, program, scores):
+    """``predict`` on rows whose scores are ``scores``."""
+    mocker.patch.object(program, "_scores", return_value=np.asarray(scores))
+    return program.predict(np.zeros((len(scores), 2)))
+
+
+def test_predict_returns_the_training_label_values(mocker, make_qnn):
+    program = _trained(make_qnn(labels=_ZERO_ONE_LABELS))
+
+    predicted = _predict_on_scores(mocker, program, [-0.2, 0.0, 0.5, 0.9])
+
+    np.testing.assert_array_equal(predicted, [0.0, 0.0, 1.0, 1.0])
+
+
+def test_predict_with_a_custom_loss_keeps_the_sign_rule(mocker, make_qnn):
+    program = _trained(make_qnn(labels=_ZERO_ONE_LABELS, loss_fn=_cube_error))
+
+    predicted = _predict_on_scores(mocker, program, [-0.2, 0.3])
+
+    np.testing.assert_array_equal(predicted, [-1.0, 1.0])
+
+
+def test_label_pair_survives_a_checkpoint(
+    mocker, make_qnn, default_test_simulator, tmp_path
+):
+    _run_checkpointed_zero_one_qnn(make_qnn, default_test_simulator, tmp_path)
+    restored = _make_zero_one_qnn(make_qnn, default_test_simulator)
+    restored._restore_completion(tmp_path)
+    restored.labels = _ZERO_ONE_LABELS + 5.0
+
+    predicted = _predict_on_scores(mocker, restored, [0.2, 0.8])
+
+    np.testing.assert_array_equal(predicted, [0.0, 1.0])
+
+
+def test_checkpoint_without_a_label_pair_reads_it_from_the_labels(
+    mocker, make_qnn, default_test_simulator, tmp_path
+):
+    _run_checkpointed_zero_one_qnn(make_qnn, default_test_simulator, tmp_path)
+    restored = _make_zero_one_qnn(make_qnn, default_test_simulator)
+    restore_iteration_checkpoint(restored, tmp_path, subdirectory="checkpoint_002")
+
+    predicted = _predict_on_scores(mocker, restored, [0.2, 0.8])
+
+    np.testing.assert_array_equal(predicted, [0.0, 1.0])
+
+
 @pytest.mark.parametrize(
     "params",
     [pytest.param(None, id="best_params"), pytest.param(_WEIGHTS[None, :], id="row")],
