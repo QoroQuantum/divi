@@ -169,7 +169,7 @@ Built-in graph problems include:
    * - :class:`~divi.qprog.problems.MinVertexCoverProblem`\ ``(graph)``
      - Finds the smallest set of vertices such that every edge is incident to at least one selected vertex.
    * - :class:`~divi.qprog.problems.MaxWeightCycleProblem`\ ``(graph)``
-     - Identifies a cycle with the maximum total edge weight in a weighted graph.
+     - Selects node-disjoint directed cycles maximising the product of their edge weights.
    * - :class:`~divi.qprog.problems.MaxWeightMatchingProblem`\ ``(graph)``
      - Finds a set of edges with maximum total weight where no two edges share a node.
 
@@ -180,6 +180,12 @@ the X mixer with penalty terms instead. ``MaxCutProblem`` ignores the flag.
 
 The first three also implement ``is_feasible`` and ``compute_energy``, so
 ``get_top_solutions(feasibility="filter")`` returns only feasible node sets.
+``MaxCutProblem.compute_energy`` is minus the cut weight, so on MaxCut
+``feasibility="filter"`` (or ``"repair"``) ranks every sample by cut weight, largest cut first.
+On ``MaxWeightCycleProblem``, ``"filter"`` keeps samples whose edges form
+node-disjoint cycles (the empty selection included) and ranks them by minus
+their summed log-weights; it has no repair, so ``"repair"`` behaves like
+``"filter"``. Its decoded solutions are edge indices into ``problem.metadata``.
 
 Each problem takes a ``networkx`` or ``rustworkx`` graph. A ``rustworkx`` node is
 identified by its node index: qubit ``i`` is the ``i``-th index in ascending

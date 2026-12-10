@@ -255,6 +255,10 @@ def loss_hamiltonian_spo(graph: DiGraphLike | GraphLike) -> SparsePauliOp:
         weight = _edge_weight(payload)
         if weight is None:
             raise KeyError(f"Edge {edge} does not contain weight data")
+        if not weight > 0:
+            raise ValueError(
+                f"Edge {edge} has weight {weight}; weights must be positive."
+            )
         terms.append(
             (build_single_pauli_label(n_qubits, wire, "Z"), float(np.log(weight)))
         )

@@ -334,6 +334,146 @@ def test_qaoa_filter_returns_only_independent_sets(
     assert energies == sorted(energies)
 
 
+@pytest.mark.parametrize(
+    "graph",
+    [
+        nx.Graph(
+            [
+                (0, 1, {"weight": 3.0}),
+                (1, 2, {"weight": -2.0}),
+                (2, 3),
+                (3, 0),
+                (2, 2, {"weight": 5.0}),
+            ]
+        ),
+        _string_label_graph(),
+        _rustworkx_graph(),
+        nx.petersen_graph(),
+    ],
+)
+def test_maxcut_compute_energy_is_minus_cut_weight(graph):
+    problem = MaxCutProblem(graph)
+    reference = _nx_view(graph)
+    labels = problem.wire_labels
+
+    for bitstring in _all_bitstrings(len(labels)):
+        side = [label for label, bit in zip(labels, bitstring) if bit == "1"]
+        assert problem.compute_energy(bitstring) == pytest.approx(
+            -nx.cut_size(reference, side, weight="weight")
+        )
+
+
+def test_maxcut_compute_energy_rejects_wrong_width():
+    with pytest.raises(ValueError, match=exact_match("Expected bitstrings of 4 bits.")):
+        MaxCutProblem(nx.path_graph(4)).compute_energy("010")
+
+
+def test_qaoa_filter_ranks_maxcut_samples_by_cut_weight(
+    default_test_simulator, default_optimizer
+):
+    graph = nx.erdos_renyi_graph(6, 0.6, seed=7)
+    qaoa = QAOA(
+        MaxCutProblem(graph),
+        n_layers=1,
+        optimizer=default_optimizer,
+        max_iterations=2,
+        backend=default_test_simulator,
+        seed=1997,
+    )
+    qaoa.run()
+
+    solutions = qaoa.get_top_solutions(
+        n=None, feasibility="filter", include_decoded=True
+    )
+
+    assert len(solutions) == len(qaoa.get_top_solutions(n=None))
+    for sol in solutions:
+        assert sol.energy == pytest.approx(-nx.cut_size(graph, sol.decoded))
+    energies = [sol.energy for sol in solutions]
+    assert energies == sorted(energies)
+
+
+def _cycle_test_digraph():
+    graph = nx.DiGraph()
+    graph.add_weighted_edges_from(
+        [
+            ("a", "b", 2.0),
+            ("b", "c", 3.0),
+            ("c", "a", 0.5),
+            ("b", "a", 4.0),
+            ("c", "d", 1.5),
+        ]
+    )
+    return graph
+
+
+def _cycle_reference(problem, wires):
+    """Direct cycle check and ``-Σ log w`` of the edges on ``wires``."""
+    edges = [problem.metadata[wire] for wire in wires]
+    chosen = nx.DiGraph(edges)
+    feasible = all(
+        chosen.in_degree(node) == chosen.out_degree(node) <= 1 for node in chosen
+    )
+    energy = -sum(np.log(problem.graph.edges[edge]["weight"]) for edge in edges)
+    return feasible, energy
+
+
+def test_max_weight_cycle_feasibility_and_energy_match_direct_definition():
+    problem = MaxWeightCycleProblem(_cycle_test_digraph())
+
+    for bitstring in _all_bitstrings(len(problem.wire_labels)):
+        feasible, energy = _cycle_reference(problem, problem.decode_fn(bitstring))
+        assert problem.is_feasible(bitstring) == feasible
+        assert problem.compute_energy(bitstring) == pytest.approx(energy)
+
+
+def test_max_weight_cycle_penalised_cost_vanishes_exactly_on_feasible_cycles():
+    """The unconstrained cost is the loss ``Σ log w + 2·compute_energy`` plus a
+    penalty that is zero exactly where ``is_feasible`` holds."""
+    graph = _cycle_test_digraph()
+    problem = MaxWeightCycleProblem(graph, use_constrained_mixer=False)
+    total = sum(np.log(w) for _, _, w in graph.edges(data="weight"))
+
+    for bitstring in _all_bitstrings(len(problem.wire_labels)):
+        cost = problem.evaluate_global_solution([int(bit) for bit in bitstring])
+        loss = total + 2 * problem.compute_energy(bitstring)
+        if problem.is_feasible(bitstring):
+            assert cost == pytest.approx(loss)
+        else:
+            assert cost > loss + 1
+
+
+def test_qaoa_filter_keeps_max_weight_cycles_ranked_by_log_weight(
+    default_test_simulator, default_optimizer
+):
+    problem = MaxWeightCycleProblem(_cycle_test_digraph(), use_constrained_mixer=False)
+    qaoa = QAOA(
+        problem,
+        n_layers=1,
+        optimizer=default_optimizer,
+        max_iterations=2,
+        backend=default_test_simulator,
+        seed=1997,
+    )
+    qaoa.run()
+
+    measured = qaoa.get_top_solutions(n=None)
+    assert any(not problem.is_feasible(sol.bitstring) for sol in measured)
+
+    solutions = qaoa.get_top_solutions(
+        n=None, feasibility="filter", include_decoded=True
+    )
+
+    assert solutions
+    for sol in solutions:
+        assert _cycle_reference(problem, sol.decoded) == (
+            True,
+            pytest.approx(sol.energy),
+        )
+    energies = [sol.energy for sol in solutions]
+    assert energies == sorted(energies)
+
+
 @pytest.mark.parametrize("use_constrained_mixer", [True, False])
 def test_maxcut_ignores_use_constrained_mixer(use_constrained_mixer):
     problem = MaxCutProblem(

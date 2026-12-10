@@ -18,6 +18,7 @@ import scipy.sparse as sps
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.hamiltonians import bit_driver, bit_flip_mixer, x_mixer
+from divi.hamiltonians._ising import _convert_bitstrings_to_array
 from divi.qprog.initial_states import (
     InitialState,
     OnesState,
@@ -28,11 +29,13 @@ from divi.qprog.initial_states import (
 from ._base import QAOAProblem, place_by_coupling
 from ._graph_hamiltonians import (
     _build_vertex_subset_cost,
+    _edge_weight,
     _node_ids,
     _qubit_edges,
     _qubit_graph,
     _read_edge_weight,
     _undirected_wire_edges,
+    _wire_edges,
     apply_bit_flip_mixer,
     max_weight_cycle_hamiltonians,
     maxcut_hamiltonians,
@@ -323,6 +326,16 @@ class MaxCutProblem(GraphProblemBase):
     _unconstrained_state_cls = SuperpositionState
     _supports_constrained_mixer = False
 
+    def compute_energy(self, bitstring: str) -> float:
+        """Minus the total weight of the cut edges, so larger cuts score lower."""
+        return self._compute_energies([bitstring])[0]
+
+    def _compute_energies(self, bitstrings: Sequence[str]) -> list[float]:
+        coeffs, z_masks = self._diagonal_terms
+        bits = _convert_bitstrings_to_array(bitstrings, z_masks.shape[1])
+        parities = (z_masks @ bits.T.astype(np.int64)) & 1
+        return (coeffs @ (1 - 2 * parities)).tolist()
+
 
 class _VertexSubsetProblem(GraphProblemBase):
     """Shared logic for problems that select a feasible subset of the nodes.
@@ -578,6 +591,9 @@ class MinVertexCoverProblem(_VertexSubsetProblem):
 class MaxWeightCycleProblem(GraphProblemBase):
     """Max weight cycle problem on a directed graph.
 
+    Selects node-disjoint directed cycles that maximise the product of their
+    edge weights, i.e. the sum of the log-weights; the empty selection counts.
+
     Args:
         graph: NetworkX DiGraph or RustworkX PyDiGraph with weighted edges. A
             RustworkX edge's weight is its numeric payload or the ``"weight"``
@@ -585,6 +601,10 @@ class MaxWeightCycleProblem(GraphProblemBase):
             index.
         use_constrained_mixer: Use the cycle mixer, which preserves valid cycles.
             Defaults to ``True``.
+
+    Raises:
+        ValueError: If an edge weight is not positive, or the graph has a
+            self-loop.
     """
 
     _resolver = staticmethod(max_weight_cycle_hamiltonians)  # type: ignore[assignment, bad-override]
@@ -595,6 +615,50 @@ class MaxWeightCycleProblem(GraphProblemBase):
     def _compute_wire_labels(self) -> tuple:
         """Edge-variable wires ``0..W-1``, one per edge of ``metadata``."""
         return tuple(range(len(self.metadata)))
+
+    def is_feasible(self, bitstring: str) -> bool:
+        """Whether every node has as many selected in-edges as out-edges, at most
+        one, so the selected edges form node-disjoint directed cycles."""
+        return bool(self._feasible_mask([bitstring])[0])
+
+    def _feasible_solution_keys(
+        self, bitstrings: Sequence[str]
+    ) -> list[Hashable | None]:
+        mask = self._feasible_mask(bitstrings)
+        return [bits if ok else None for bits, ok in zip(bitstrings, mask)]
+
+    def _feasible_mask(self, bitstrings: Sequence[str]) -> np.ndarray:
+        out_edges, in_edges = self._incidence
+        bits = _convert_bitstrings_to_array(bitstrings, out_edges.shape[1]).T
+        n_out, n_in = out_edges @ bits, in_edges @ bits
+        return ((n_out == n_in) & (n_out <= 1)).all(axis=0)
+
+    def compute_energy(self, bitstring: str) -> float:
+        """Minus the summed log-weights of the selected edges, so heavier cycles
+        score lower."""
+        return self._compute_energies([bitstring])[0]
+
+    def _compute_energies(self, bitstrings: Sequence[str]) -> list[float]:
+        bits = _convert_bitstrings_to_array(bitstrings, len(self._log_weights))
+        return (0.0 - bits @ self._log_weights).tolist()
+
+    @cached_property
+    def _log_weights(self) -> np.ndarray:
+        """Log-weight of each wire's edge."""
+        _, edges = _wire_edges(self.graph)
+        weights = (_edge_weight(payload) for _, _, payload in edges)
+        return np.log(np.fromiter(weights, dtype=np.float64, count=len(edges)))
+
+    @cached_property
+    def _incidence(self) -> tuple[np.ndarray, np.ndarray]:
+        """``(out_edges, in_edges)``: node-by-wire 0/1 matrices of edge tails and heads."""
+        ids, edges = _wire_edges(self.graph)
+        out_edges = np.zeros((len(ids), len(edges)), dtype=np.int64)
+        in_edges = np.zeros_like(out_edges)
+        for wire, (source, target, _) in enumerate(edges):
+            out_edges[source, wire] = 1
+            in_edges[target, wire] = 1
+        return out_edges, in_edges
 
 
 # Partitioning is most robust for cut-style objectives (e.g. MaxCut).

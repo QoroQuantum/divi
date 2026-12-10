@@ -212,8 +212,18 @@ def test_rx_max_weight_cycle_matches_its_nx_twin(
     )
 
     _assert_problems_match(rx_problem, nx_problem)
+    _assert_cycle_scoring_matches(rx_problem, nx_problem)
     assert rx_problem.metadata == nx_problem.metadata
     assert set(rx_problem.metadata.values()) == set(graph.edge_list())
+
+
+def _assert_cycle_scoring_matches(rx_problem, nx_problem):
+    for bits in itertools.product("01", repeat=len(nx_problem.wire_labels)):
+        bitstring = "".join(bits)
+        assert rx_problem.is_feasible(bitstring) == nx_problem.is_feasible(bitstring)
+        assert rx_problem.compute_energy(bitstring) == nx_problem.compute_energy(
+            bitstring
+        )
 
 
 def test_parallel_rx_digraph_edges_keep_the_last_weight():
@@ -224,7 +234,9 @@ def test_parallel_rx_digraph_edges_keep_the_last_weight():
     simple.add_weighted_edges_from([(0, 1, 5.0), (1, 2, 1.5), (2, 0, 1.2)])
     simple.add_edge(0, 1, weight=2.0)
 
-    _assert_problems_match(MaxWeightCycleProblem(multi), MaxWeightCycleProblem(simple))
+    rx_problem, nx_problem = MaxWeightCycleProblem(multi), MaxWeightCycleProblem(simple)
+    _assert_problems_match(rx_problem, nx_problem)
+    _assert_cycle_scoring_matches(rx_problem, nx_problem)
 
 
 def _directed_cycle(backend: str):
@@ -283,6 +295,24 @@ def test_max_weight_cycle_rejects_self_loops(backend):
         graph.add_edge(0, 0, weight=2.0)
 
     with pytest.raises(ValueError, match=exact_match("Graph contains self-loops")):
+        MaxWeightCycleProblem(graph)
+
+
+@pytest.mark.parametrize("weight", [0.0, -1.5, float("nan")])
+@pytest.mark.parametrize("backend", ["rx", "nx"])
+def test_max_weight_cycle_rejects_non_positive_weights(backend, weight):
+    graph = _directed_cycle(backend)
+    if backend == "rx":
+        graph.add_edge(0, 2, weight)
+    else:
+        graph.add_edge(0, 2, weight=weight)
+
+    with pytest.raises(
+        ValueError,
+        match=exact_match(
+            f"Edge (0, 2) has weight {weight}; weights must be positive."
+        ),
+    ):
         MaxWeightCycleProblem(graph)
 
 
