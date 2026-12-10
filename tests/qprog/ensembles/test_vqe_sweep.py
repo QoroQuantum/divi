@@ -389,6 +389,36 @@ class TestMoleculeTransformerGeneration:
         # The base must survive untouched — set_geom_ defaults to in-place.
         assert np.isclose(np.linalg.norm(pyscf_h2_molecule.atom_coords()[1]), 1.4)
 
+    def test_delta_is_in_angstrom_for_an_angstrom_pennylane_molecule(self, qp):
+        base = qp.qchem.Molecule(
+            ["H", "H"], np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]]), unit="angstrom"
+        )
+
+        variant = MoleculeTransformer(
+            base_molecule=base, bond_modifiers=[0.0, 0.2]
+        ).generate()[0.2]
+
+        bond_bohr = np.linalg.norm(variant.coordinates[1] - variant.coordinates[0])
+        assert bond_bohr * qp.qchem.molecule.BOHR_TO_ANG == pytest.approx(0.94)
+
+    def test_delta_is_in_angstrom_for_an_angstrom_pyscf_molecule(self, gto):
+        base = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", unit="Angstrom")
+
+        variant = MoleculeTransformer(
+            base_molecule=base, bond_modifiers=[0.0, 0.2]
+        ).generate()[0.2]
+
+        coords = variant.atom_coords(unit="Angstrom")
+        assert np.linalg.norm(coords[1] - coords[0]) == pytest.approx(0.94)
+
+    def test_delta_is_in_bohr_for_a_bohr_pyscf_molecule(self, pyscf_h2_molecule):
+        variant = MoleculeTransformer(
+            base_molecule=pyscf_h2_molecule, bond_modifiers=[0.0, 0.2]
+        ).generate()[0.2]
+
+        coords = variant.atom_coords()
+        assert np.linalg.norm(coords[1] - coords[0]) == pytest.approx(1.6)
+
     def test_angstrom_pyscf_molecule_keeps_its_unit(self, gto, recwarn):
         """Variants of an Angstrom molecule stay in Angstrom, without a PySCF warning."""
         base = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", unit="Angstrom")
@@ -681,6 +711,16 @@ class TestVQEHyperparameterSweep:
         for program in vqe_sweep.programs.values():
             _assert_common_program_settings(program, vqe_sweep_max_iterations)
             assert program.n_qubits == 4
+
+    def test_program_problem_holds_the_variant_geometry(self, vqe_sweep, h2_molecule):
+        vqe_sweep.create_programs()
+
+        program = vqe_sweep.programs[(vqe_sweep.ansatze[0].name, 0.9)]
+        coords = program.problem.molecule.coordinates
+        assert np.linalg.norm(coords[1] - coords[0]) == pytest.approx(
+            0.9
+            * np.linalg.norm(h2_molecule.coordinates[1] - h2_molecule.coordinates[0])
+        )
 
     def test_sweep_over_a_pyscf_transformer_builds_real_programs(
         self,

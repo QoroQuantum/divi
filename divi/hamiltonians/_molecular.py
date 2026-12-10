@@ -77,8 +77,9 @@ def split_pyscf_input(
     if mol.spin != 0 and not open_shell:
         raise NotImplementedError(
             "Only closed-shell (RHF) systems are supported here; got an "
-            f"open-shell molecule with spin={mol.spin}. LASSQD accepts "
-            "open-shell molecules."
+            f"open-shell molecule with spin={mol.spin}. For VQE use "
+            "MolecularProblem.from_casci with an ROHF mean field; LASSQD "
+            "accepts open-shell molecules."
         )
 
     if mean_field is not None:
@@ -104,13 +105,21 @@ def without_chkfile(mean_field: _MeanField) -> _MeanField:
 
 def pyscf_mole_at(mol: _PySCFMole, coordinates: np.ndarray) -> _PySCFMole:
     """A copy of ``mol`` at ``coordinates`` (Bohr), keeping ``mol``'s unit."""
+    return mol.set_geom_(
+        np.asarray(coordinates) / get_bohr_per_unit(mol), unit=mol.unit, inplace=False
+    )
+
+
+def get_bohr_per_unit(molecule: _PySCFMole | _PennyLaneMolecule) -> float:
+    """Bohr per length unit ``molecule`` was defined in."""
+    if is_pennylane_molecule(molecule):
+        from pennylane.qchem.molecule import BOHR_TO_ANG
+
+        return 1.0 / BOHR_TO_ANG if molecule.unit == "angstrom" else 1.0
     from pyscf.data.nist import BOHR
     from pyscf.gto.mole import is_au
 
-    to_unit = 1.0 if is_au(mol.unit) else BOHR
-    return mol.set_geom_(
-        np.asarray(coordinates) * to_unit, unit=mol.unit, inplace=False
-    )
+    return 1.0 if is_au(molecule.unit) else 1.0 / BOHR
 
 
 def _pyscf_integrals(

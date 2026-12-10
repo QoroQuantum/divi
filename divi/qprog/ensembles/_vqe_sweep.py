@@ -17,6 +17,7 @@ import numpy.typing as npt
 
 from divi.backends import CircuitRunner
 from divi.hamiltonians._molecular import (
+    get_bohr_per_unit,
     is_pennylane_molecule,
     is_pyscf_mean_field,
     is_pyscf_mole,
@@ -355,8 +356,8 @@ class MoleculeTransformer:
             - **Scale mode**: If all values are positive, they are used as scaling
             factors (e.g., 1.1 for a 10% increase).
             - **Delta mode**: If any value is zero or negative, all values are
-            treated as additive changes to the bond length, in Bohr — the unit
-            both PennyLane and PySCF store coordinates in.
+            treated as additive changes to the bond length, in the unit
+            ``base_molecule`` was defined in (Bohr or Angstrom).
         atom_connectivity: A sequence of atom index pairs specifying the bonds in the molecule.
             If not provided, a chain structure will be assumed
             e.g.: `[(0, 1), (1, 2), (2, 3), ...]`.
@@ -470,6 +471,7 @@ class MoleculeTransformer:
         variants = {}
         original_coords = _geometry_of(self.base_molecule)
         mode = self._mode
+        bohr_per_unit = get_bohr_per_unit(self.base_molecule)
 
         atom_connectivity = list(self.atom_connectivity or ())
         bonds_to_transform = list(self.bonds_to_transform or ())
@@ -481,7 +483,10 @@ class MoleculeTransformer:
                 transformed_coords = original_coords.copy()
             else:
                 transformed_z_matrix = _transform_bonds(
-                    z_matrix, bonds_to_transform, value, mode
+                    z_matrix,
+                    bonds_to_transform,
+                    value * bohr_per_unit if mode == "delta" else value,
+                    mode,
                 )
 
                 transformed_coords = _zmatrix_to_cartesian(transformed_z_matrix)

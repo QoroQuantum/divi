@@ -283,6 +283,18 @@ def test_from_casci_gives_the_pyscf_casci_energy(spin, counts):
     )
 
 
+def test_from_casci_of_an_rohf_doublet_gives_open_shell_counts_and_casci_energy():
+    mcscf = pytest.importorskip("pyscf.mcscf")
+    mean_field = run_mean_field("H 0 0 0; H 0 0 0.8; H 0 0 1.6", spin=1)
+
+    problem = MolecularProblem.from_casci(mean_field, 3, 3)
+
+    assert (problem.n_orbitals, problem.n_alpha, problem.n_beta) == (3, 2, 1)
+    assert _fci_energy(problem) == pytest.approx(
+        mcscf.CASCI(mean_field, 3, 3).kernel()[0], abs=1e-9
+    )
+
+
 def test_from_casci_builds_the_active_space_of_given_orbitals():
     mcscf = pytest.importorskip("pyscf.mcscf")
     avas = pytest.importorskip("pyscf.mcscf.avas")

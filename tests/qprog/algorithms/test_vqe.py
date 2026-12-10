@@ -754,6 +754,15 @@ def test_measure_rdms_needs_a_molecular_problem(
         vqe.measure_rdms(np.zeros(vqe.n_params))
 
 
+def test_vqe_problem_is_the_constructed_problem(
+    four_qubit_hamiltonian, dummy_simulator, default_optimizer
+):
+    problem = HamiltonianProblem(four_qubit_hamiltonian, n_electrons=2)
+    vqe = VQE(problem, backend=dummy_simulator, optimizer=default_optimizer)
+
+    assert vqe.problem is problem
+
+
 class TestObservableMeasuringContracts(ObservableMeasuringContractsBase):
     @pytest.fixture
     def make_program(self, four_qubit_hamiltonian, dummy_simulator, default_optimizer):

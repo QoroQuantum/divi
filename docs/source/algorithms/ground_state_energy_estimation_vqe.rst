@@ -143,6 +143,34 @@ in a :class:`~divi.qprog.problems.HamiltonianProblem`:
    ham = qubit_operator_to_spo(qop, n_qubits=4)
    problem = HamiltonianProblem(ham)
 
+Open-Shell Molecules
+^^^^^^^^^^^^^^^^^^^^
+
+For an open-shell molecule, pass a PySCF ROHF mean field to
+:meth:`~divi.qprog.problems.MolecularProblem.from_casci`:
+
+.. code-block:: python
+
+   from pyscf import gto, scf
+   from divi.backends import MaestroSimulator
+   from divi.qprog.algorithms import UCCSDAnsatz, VQE
+   from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
+   from divi.qprog.problems import MolecularProblem
+
+   h3 = gto.M(
+       atom="H 0 0 0; H 0 0 0.8; H 0 0 1.6", basis="sto-3g", spin=1, verbose=0
+   )
+   problem = MolecularProblem.from_casci(scf.ROHF(h3).run(), 3, 3)
+   vqe = VQE(
+       problem,
+       ansatz=UCCSDAnsatz(),
+       optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
+       max_iterations=20,
+       backend=MaestroSimulator(),
+   )
+   vqe.run()
+   print(f"Alpha, beta electrons: {problem.n_alpha}, {problem.n_beta}")
+
 Hamiltonian Input
 ^^^^^^^^^^^^^^^^^
 
@@ -425,7 +453,7 @@ Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to 
 
 - **atom_connectivity**: Tuples of atom indices that share a bond. Defaults to a chain, ``[(0, 1), (1, 2), ...]``.
 - **bonds_to_transform**: The subset of ``atom_connectivity`` to modify. Defaults to all bonds.
-- **bond_modifiers**: The changes to apply to the chosen bonds, one variant per value. If every value is strictly positive, the mode is ``scale`` and each value is a dimensionless multiplier of the original bond length. Otherwise the mode is ``delta`` and each value is added to the bond length in Bohr. Include the base molecule by providing ``1`` in ``scale`` mode or ``0`` in ``delta`` mode.
+- **bond_modifiers**: The changes to apply to the chosen bonds, one variant per value. If every value is strictly positive, the mode is ``scale`` and each value is a dimensionless multiplier of the original bond length. Otherwise the mode is ``delta`` and each value is added to the bond length in the unit the base molecule was defined in, Bohr or Angstrom. Include the base molecule by providing ``1`` in ``scale`` mode or ``0`` in ``delta`` mode.
 - **alignment_atoms**: Indices of reference atoms, such as an alkane's carbon chain. Each modified variant is rotated and translated onto the base molecule's pose with the `Kabsch algorithm <https://en.wikipedia.org/wiki/Kabsch_algorithm>`_ over these atoms, so variants share the base orientation. Energies do not depend on orientation. Without it, variants keep the orientation the Z-matrix rebuild gives them.
 
 .. dashboard-example: chemistry
@@ -469,8 +497,8 @@ Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to 
 
 - **Bond modifiers** — with the values above the sweep contracts all bonds by
   -0.4 and -0.25 Bohr, stretches them by 0.25 and 0.4 Bohr, and also runs the
-  base molecule unchanged (the ``0`` entry). Deltas are Bohr because that is
-  the unit both PennyLane and PySCF store coordinates in.
+  base molecule unchanged (the ``0`` entry). Deltas use the base molecule's
+  unit, here Bohr.
 - **Ansatz comparison** — passing two ansätze runs every bond-modifier point
   under both :class:`~divi.qprog.algorithms.HartreeFockAnsatz` and
   :class:`~divi.qprog.algorithms.UCCSDAnsatz`.
@@ -485,6 +513,13 @@ Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to 
 
    for (ansatz_name, modifier), program in vqe_sweep.programs.items():
        print(f"{ansatz_name} {modifier}: {program.best_loss:.6f} Ha")
+
+``program.problem.molecule`` is each variant's molecule:
+
+.. code-block:: python
+
+   for (ansatz_name, modifier), program in vqe_sweep.programs.items():
+       print(modifier, program.problem.molecule.atom_coords())
 
 Sweeping Over Arbitrary Problems
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

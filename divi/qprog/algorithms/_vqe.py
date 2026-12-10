@@ -104,7 +104,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self.max_iterations = max_iterations
         self.current_iteration = 0
 
-        self._problem = problem
+        self.problem = problem
         self.n_qubits = _require_qiskit_num_qubits(problem.hamiltonian.num_qubits)
         self.cost_hamiltonian = problem.hamiltonian
 
@@ -128,10 +128,10 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
     def _ansatz_reference(self) -> ElectronCounts | None:
         """The problem's electron and spin counts, for chemistry ansätze."""
-        if self._problem.n_electrons is None:
+        if self.problem.n_electrons is None:
             return None
         return ElectronCounts(
-            self._problem.n_electrons, self._problem.n_alpha, self._problem.n_beta
+            self.problem.n_electrons, self.problem.n_alpha, self.problem.n_beta
         )
 
     def _initialize_param_sets(self) -> npt.NDArray[np.float64]:
@@ -215,17 +215,17 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
             RuntimeError: If ``params`` is omitted before
                 :meth:`~divi.qprog.VariationalQuantumAlgorithm.run`.
         """
-        if not isinstance(self._problem, MolecularProblem):
+        if not isinstance(self.problem, MolecularProblem):
             raise TypeError(
                 "measure_rdms needs a MolecularProblem; got "
-                f"{type(self._problem).__name__}."
+                f"{type(self.problem).__name__}."
             )
         param_sets = np.atleast_2d(self._resolve_sample_params(params))
         if len(param_sets) != 1:
             raise ValueError(
                 f"measure_rdms takes one parameter vector; got {len(param_sets)} rows."
             )
-        n_orbitals = self._problem.n_orbitals
+        n_orbitals = self.problem.n_orbitals
         preprocessor = CircuitPreprocessor(
             "rdm",
             cadence=PipelineCadence.ONCE,

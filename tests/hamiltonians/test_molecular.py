@@ -150,7 +150,8 @@ def test_molecular_hamiltonian_from_pyscf_rejects_open_shell():
         NotImplementedError,
         match=exact_match(
             "Only closed-shell (RHF) systems are supported here; got an "
-            "open-shell molecule with spin=1. LASSQD accepts open-shell molecules."
+            "open-shell molecule with spin=1. For VQE use MolecularProblem.from_casci "
+            "with an ROHF mean field; LASSQD accepts open-shell molecules."
         ),
     ):
         molecular_hamiltonian_from_pyscf(mol)
