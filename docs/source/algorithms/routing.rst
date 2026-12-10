@@ -66,7 +66,7 @@ exactly once and returning to the start.
        backend=backend,
    )
    qaoa.run()
-   best = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
+   best = qaoa.get_top_solutions(n=1, include_decoded=True, feasibility="repair")[0]
    print(best.decoded)  # decoded city sequence, returning to start_city
 
 The ``start_city`` is fixed and excluded from the encoding, reducing the
@@ -83,8 +83,7 @@ tour length:
   and :class:`~divi.qprog.algorithms.PCE` accepts the problem.
   :func:`~divi.backends.characterization.characterize_and_validate` receives
   all of them, including the per-city penalty that the QAOA cost omits.
-- Binary: ``problem.constraints`` is empty, and the Hamiltonian omits the
-  constant of each city's visit penalty.
+- Binary: ``problem.constraints`` is empty.
 
 The Hamiltonians are built on first use. The constructor copies
 ``cost_matrix`` and raises ``ValueError`` for a non-finite cost, fewer than
@@ -197,7 +196,7 @@ With the one-hot encoding:
 The default ``penalty_weight`` is ``objective_weight`` times the sum of the
 nearest-neighbour tour cost from the depot and ``max(n_customers - 2, 1)`` times
 the largest cost entry for the one-hot encoding, and 4.0 for the binary
-encoding. ``capacity_penalty_weight`` applies to the binary encoding only.
+encoding. Neither encoding penalises capacity in the Hamiltonian.
 
 The constructor copies ``cost_matrix`` and ``demands`` and raises ``ValueError``
 for a non-finite cost or demand, a negative demand, a nonzero depot demand, a
@@ -251,8 +250,10 @@ Feasibility, Repair, and Energy
 
 Both classes provide feasibility and energy checks; for CVRP they also enforce
 vehicle capacity. Hungarian repair covers the one-hot encoding; binary routing
-repair is unsupported. For CVRP, ``"filter"`` ranking merges bitstrings that
-decode to the same routes. CVRP repair moves overflowing customers greedily and,
+repair is unsupported. ``"filter"`` and ``"repair"`` merge samples of the same
+solution: CVRP ignores vehicle order, and with a symmetric cost matrix a tour or
+route and its reverse are one solution. A TSP sample that is not a valid tour
+decodes to ``None``. CVRP repair moves overflowing customers greedily and,
 for at most ten customers, falls back to a search over capacity-feasible
 splits. The search keeps the compact assignment agreeing with the most input
 bits, then the lowest route cost.

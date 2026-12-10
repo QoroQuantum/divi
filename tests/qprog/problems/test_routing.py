@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from qiskit.quantum_info import SparsePauliOp
 
 import divi.qprog.problems._binary as binary_module
 import divi.qprog.problems._routing as routing_module
@@ -206,20 +207,18 @@ def _slot_values(x, bits_per_slot):
 
 
 def _binary_cvrp_reference_energy(
-    slot_vals, cost, demands, capacity, n_vehicles, max_steps, weight=4.0, depot=0
+    slot_vals, cost, n_vehicles, max_steps, weight=4.0, depot=0
 ):
     customers = [c for c in range(len(cost)) if c != depot]
     n_cust = len(customers)
     energy = weight * sum(
-        (np.count_nonzero(slot_vals == j) - 1) ** 2 - 1 for j in range(1, n_cust + 1)
+        (np.count_nonzero(slot_vals == j) - 1) ** 2 for j in range(1, n_cust + 1)
     )
     for v in range(n_vehicles):
         route = [
             customers[val - 1] if 1 <= val <= n_cust else None
             for val in slot_vals[v * max_steps : (v + 1) * max_steps]
         ]
-        load = sum(demands[node] for node in route if node is not None)
-        energy += weight * ((load - capacity) ** 2 - capacity**2)
         legs = [(depot, route[0]), (route[-1], depot), *zip(route, route[1:])]
         energy += sum(cost[a, b] for a, b in legs if a is not None and b is not None)
     return energy
@@ -239,6 +238,14 @@ def _tsp_assignment_bits(order):
     mat = np.zeros((m, m), dtype=int)
     mat[list(order), range(m)] = 1
     return mat.flatten()
+
+
+def build_seeded_tsp_qaoa(cost, probs, simulator, optimizer):
+    """A TSP QAOA program holding ``probs`` as its sampled distribution."""
+    qaoa = QAOA(TSPProblem(cost), n_layers=1, backend=simulator, optimizer=optimizer)
+    qaoa._results["best_probs"] = {0: probs}
+    qaoa._losses_history = [{0: -1.0}]
+    return qaoa
 
 
 class TestCreateTspQubo:
@@ -1074,27 +1081,24 @@ class TestTSPProblem:
             compute_tour_cost([start_city, *order, start_city], cost)
             for order in itertools.permutations(others)
         ]
-        np.testing.assert_allclose(
-            np.sort(energies[feasible]) + problem.penalty_weight * m,
-            np.sort(tour_costs),
-        )
+        np.testing.assert_allclose(np.sort(energies[feasible]), np.sort(tour_costs))
 
-    def test_reduced_and_full_formulations_differ_by_a_constant_on_tours(
-        self, four_city_cost
-    ):
+    def test_reduced_and_full_formulations_agree_on_tours(self, four_city_cost):
         problem = TSPProblem(four_city_cost)
         bits = enumerate_one_hot_per_block_states(3, 3)
         tours = bits[[problem.is_feasible("".join(map(str, b))) for b in bits]]
         reduced = compute_diagonal_energies(problem, tours)
         full = problem.relaxed_energy(tours.T.astype(float))
-        np.testing.assert_allclose(reduced - full, -problem.penalty_weight * 3)
+        np.testing.assert_allclose(reduced, full)
 
     def test_qaoa_cost_has_only_the_reduced_penalty_terms(self):
         problem = TSPProblem(_M5_COST)
         args = (_M5_COST, 0, problem.penalty_weight, 1.0)
         reduced = qubo_to_ising(create_tsp_qubo(*args))
         full = qubo_to_ising(create_tsp_qubo(*args, reduced=False))
-        assert problem.cost_hamiltonian == reduced.cost_hamiltonian
+        n_qubits = problem.cost_hamiltonian.num_qubits
+        difference = (problem.cost_hamiltonian - reduced.cost_hamiltonian).simplify()
+        assert difference == SparsePauliOp("I" * n_qubits, problem.penalty_weight * 4)
         assert count_zz_terms(problem.cost_hamiltonian) < count_zz_terms(
             full.cost_hamiltonian
         )
@@ -1103,18 +1107,13 @@ class TestTSPProblem:
 class TestTSPFeasibilityRanking:
     @pytest.fixture
     def qaoa(self, four_city_cost, dummy_simulator, default_optimizer):
-        qaoa = QAOA(
-            TSPProblem(four_city_cost),
-            n_layers=1,
-            backend=dummy_simulator,
-            optimizer=default_optimizer,
-        )
         valid = build_tour_bits([0, 1, 3, 2, 0])
-        qaoa._results["best_probs"] = {
-            0: {valid: 0.4, drop_first_one(valid): 0.3, "0" * 9: 0.2, "1" * 9: 0.1}
-        }
-        qaoa._losses_history = [{0: -1.0}]
-        return qaoa
+        return build_seeded_tsp_qaoa(
+            four_city_cost,
+            {valid: 0.4, drop_first_one(valid): 0.3, "0" * 9: 0.2, "1" * 9: 0.1},
+            dummy_simulator,
+            default_optimizer,
+        )
 
     def test_filter_keeps_only_the_sampled_tour(self, qaoa, four_city_cost):
         (entry,) = qaoa.get_top_solutions(feasibility="filter", include_decoded=True)
@@ -1129,6 +1128,32 @@ class TestTSPFeasibilityRanking:
         for entry in top:
             assert qaoa.problem.is_feasible(entry.bitstring)
             assert entry.energy == compute_tour_cost(entry.decoded, four_city_cost)
+
+    @pytest.mark.parametrize("symmetric", [True, False])
+    def test_a_tour_and_its_reverse_merge_only_for_symmetric_costs(
+        self, four_city_cost, dummy_simulator, default_optimizer, symmetric
+    ):
+        cost = np.array(four_city_cost, dtype=float)
+        if not symmetric:
+            cost[0, 1] += 1.0
+        qaoa = build_seeded_tsp_qaoa(
+            cost,
+            {
+                build_tour_bits([0, 1, 3, 2, 0]): 0.3,
+                build_tour_bits([0, 2, 3, 1, 0]): 0.2,
+            },
+            dummy_simulator,
+            default_optimizer,
+        )
+
+        top = qaoa.get_top_solutions(feasibility="filter", include_decoded=True)
+
+        if symmetric:
+            assert [(e.decoded, e.prob) for e in top] == [
+                ([0, 1, 3, 2, 0], pytest.approx(0.5))
+            ]
+        else:
+            assert len(top) == 2
 
 
 class TestTSPLazyHamiltonians:
@@ -1633,6 +1658,12 @@ class TestTSPProblemBinary:
         # 0->1: 10, 1->2: 35, 2->3: 30, 3->0: 20  => 95
         assert problem.compute_energy(bs) == 95.0
 
+    def test_penalised_energy_of_a_tour_is_its_cost(self, four_city_cost):
+        problem = TSPProblem(four_city_cost, start_city=0, encoding="binary")
+        bs = "10" + "01" + "11"  # tour 0-1-2-3-0
+        values = np.array([[int(b)] for b in bs], dtype=float)
+        assert problem.relaxed_energy(values) == pytest.approx([95.0])
+
     def test_infeasible_returns_none(self, four_city_cost):
         problem = TSPProblem(four_city_cost, start_city=0, encoding="binary")
         # Slot value 0 = "empty" — not allowed in a TSP tour of length n_cust.
@@ -1669,13 +1700,10 @@ class TestTSPProblemBinary:
         hubo_tsp, cfg = create_tsp_hubo_binary(cost, **kwargs)
         hubo_cvrp, _ = create_cvrp_hubo_binary(
             cost,
-            np.zeros(5),
-            1.0,
             1,
             depot=kwargs.get("start_city", 0),
             penalty_weight=penalty_weight,
             objective_weight=kwargs.get("objective_weight", 1.0),
-            capacity_penalty_weight=0.0,
             max_steps=4,
         )
         n_out_of_range = (
@@ -1695,15 +1723,7 @@ class TestTSPProblemBinary:
             [[0, 1, 2, 3], [1, 0, 4, 5], [2, 4, 0, 6], [3, 5, 6, 0]], dtype=float
         )
         hubo_tsp, _ = create_tsp_hubo_binary(cost, start_city=0)
-        hubo_cvrp, _ = create_cvrp_hubo_binary(
-            cost,
-            demands=np.zeros(4, dtype=np.float64),
-            capacity=1.0,
-            n_vehicles=1,
-            depot=0,
-            capacity_penalty_weight=0.0,
-            max_steps=3,
-        )
+        hubo_cvrp, _ = create_cvrp_hubo_binary(cost, n_vehicles=1, depot=0, max_steps=3)
         assert hubo_tsp == hubo_cvrp
 
 
@@ -1779,19 +1799,19 @@ class TestCreateCvrpQubo:
         assert offsets == {0.0}
 
 
-def _build_cvrp_qubo(cost, _demands):
+def _build_cvrp_qubo(cost):
     return create_cvrp_qubo(cost, n_vehicles=2)
 
 
-def _build_cvrp_hubo(cost, demands):
-    return create_cvrp_hubo_binary(cost, demands, 10.0, n_vehicles=2)
+def _build_cvrp_hubo(cost):
+    return create_cvrp_hubo_binary(cost, n_vehicles=2)
 
 
-def _build_tsp_qubo(cost, _demands):
+def _build_tsp_qubo(cost):
     return create_tsp_qubo(cost, start_city=0)
 
 
-def _build_tsp_hubo(cost, _demands):
+def _build_tsp_hubo(cost):
     return create_tsp_hubo_binary(cost)
 
 
@@ -1810,13 +1830,7 @@ _NON_SQUARE = np.array([[0, 1, 2], [1, 0, 3.0]])
 )
 def test_routing_builders_reject_non_square_cost(builder, cost):
     with pytest.raises(ValueError, match="must be square"):
-        builder(cost, np.zeros(len(cost)))
-
-
-@pytest.mark.parametrize("n_demands", [2, 5], ids=["short", "long"])
-def test_cvrp_hubo_builder_rejects_demand_length_mismatch(n_demands):
-    with pytest.raises(ValueError, match="demands length"):
-        _build_cvrp_hubo(CVRP_COST, np.zeros(n_demands))
+        builder(cost)
 
 
 @pytest.mark.parametrize("encoding", ["one_hot", "binary"])
@@ -2223,16 +2237,24 @@ class TestCVRPProblem:
         repaired, _, _ = problem.repair_infeasible_bitstring(over_capacity)
         assert problem.is_feasible(repaired) is True
 
-    def test_solution_key_is_the_decoded_routes(self):
-        problem = CVRPProblem(
-            CVRP_COST, demands=CVRP_DEMANDS, capacity=10.0, n_vehicles=2
-        )
+    @pytest.mark.parametrize("symmetric", [True, False])
+    def test_solution_key_ignores_vehicle_order_and_symmetric_direction(
+        self, symmetric
+    ):
+        cost = CVRP_COST.copy()
+        if not symmetric:
+            cost[1, 2] += 1.0
+        problem = CVRPProblem(cost, demands=CVRP_DEMANDS, capacity=10.0, n_vehicles=2)
         compact = _cvrp_one_hot_bits([(0, 0, 0), (0, 1, 1), (1, 0, 2)])
         gapped = _cvrp_one_hot_bits([(0, 0, 0), (0, 2, 1), (1, 0, 2)])
+        swapped = _cvrp_one_hot_bits([(1, 0, 0), (1, 1, 1), (0, 0, 2)])
+        reversed_route = _cvrp_one_hot_bits([(0, 0, 1), (0, 1, 0), (1, 0, 2)])
         other = _cvrp_one_hot_bits([(0, 0, 0), (1, 0, 1), (1, 1, 2)])
-        assert problem._solution_key(compact) == ((0, 1, 2, 0), (0, 3, 0))
-        assert problem._solution_key(gapped) == problem._solution_key(compact)
-        assert problem._solution_key(other) != problem._solution_key(compact)
+        key = problem._solution_key(compact)
+        assert problem._solution_key(gapped) == key
+        assert problem._solution_key(swapped) == key
+        assert (problem._solution_key(reversed_route) == key) is symmetric
+        assert problem._solution_key(other) != key
 
     def test_filter_ranking_merges_bitstrings_with_the_same_routes(
         self, dummy_simulator, default_optimizer
@@ -2548,13 +2570,11 @@ def test_cvrp_hubo_energy_matches_penalised_route_cost_on_every_bitstring():
     cost = np.array(
         [[0, 2, 3, 4], [5, 0, 1, 6], [7, 8, 0, 9], [10, 11, 12, 0]], dtype=float
     )
-    demands = np.array([0, 0, 0.5, 2])
-    hubo, cfg = create_cvrp_hubo_binary(cost, demands, 3.0, 2, max_steps=2)
+    hubo, cfg = create_cvrp_hubo_binary(cost, 2, penalty_weight=3.0, max_steps=2)
     assert cfg.n_qubits == 8
     slot_vals = _slot_values(_all_bitstrings(cfg.n_qubits), cfg.bits_per_slot)
     expected = [
-        _binary_cvrp_reference_energy(row, cost, demands, 3.0, 2, 2)
-        for row in slot_vals
+        _binary_cvrp_reference_energy(row, cost, 2, 2, weight=3.0) for row in slot_vals
     ]
     np.testing.assert_allclose(_hubo_energies(hubo, cfg.n_qubits), expected, atol=1e-9)
 
@@ -2575,13 +2595,19 @@ def _expected_ising(kind, encoding, **kwargs):
     if kind == "tsp":
         builder = create_tsp_qubo if encoding == "one_hot" else create_tsp_hubo_binary
         poly = builder(CVRP_COST, **kwargs)
-    elif encoding == "one_hot":
-        kwargs.pop("capacity_penalty_weight", None)
-        kwargs.pop("demands", None)
-        poly = create_cvrp_qubo(CVRP_COST, _CVRP_ARGS["n_vehicles"], **kwargs)
     else:
-        poly = create_cvrp_hubo_binary(CVRP_COST, **{**_CVRP_ARGS, **kwargs})
-    return qubo_to_ising(poly if encoding == "one_hot" else poly[0])
+        kwargs.pop("demands", None)
+        builder = create_cvrp_qubo if encoding == "one_hot" else create_cvrp_hubo_binary
+        poly = builder(CVRP_COST, _CVRP_ARGS["n_vehicles"], **kwargs)
+    ising = qubo_to_ising(poly if encoding == "one_hot" else poly[0])
+    if kind != "tsp" or encoding != "one_hot":
+        return ising
+    hamiltonian = ising.cost_hamiltonian
+    offset = kwargs["penalty_weight"] * (len(CVRP_COST) - 1)
+    return SimpleNamespace(
+        cost_hamiltonian=hamiltonian
+        + SparsePauliOp("I" * hamiltonian.num_qubits, offset)
+    )
 
 
 def _assert_same_ising(problem, expected, *, exact=True):
@@ -2599,15 +2625,9 @@ _ENCODINGS = pytest.mark.parametrize("encoding", ["one_hot", "binary"])
 def _construction_extras(kind, custom):
     if kind == "tsp":
         return dict(start_city=1 if custom else 0)
-    return (
-        dict(
-            depot=1,
-            demands=_DEPOT_ONE_CVRP["demands"],
-            capacity_penalty_weight=2.0,
-        )
-        if custom
-        else dict(depot=0, capacity_penalty_weight=4.0)
-    )
+    if custom:
+        return dict(depot=1, demands=_DEPOT_ONE_CVRP["demands"])
+    return dict(depot=0)
 
 
 @_KINDS
@@ -2628,7 +2648,7 @@ def test_problem_builds_ising_from_construction_arguments(kind, encoding, custom
     _assert_same_ising(
         problem,
         _expected_ising(kind, expected_encoding, **weights, **extra),
-        exact=not (kind == "tsp" and expected_encoding == "binary"),
+        exact=kind == "cvrp",
     )
 
 

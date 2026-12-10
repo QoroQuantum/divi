@@ -193,6 +193,12 @@ def compute_tour_cost(
     return float(total)
 
 
+def _orient_route(route: Sequence[int], symmetric: bool) -> tuple[int, ...]:
+    """``route`` as a tuple, in its lexicographically smaller direction when the
+    costs are symmetric."""
+    return min(tuple(route), tuple(reversed(route))) if symmetric else tuple(route)
+
+
 def repair_tsp_solution(
     bitstring: str,
     n_cities: int,
@@ -817,13 +823,10 @@ def compute_binary_block_config(
 
 def create_cvrp_hubo_binary(
     cost_matrix: npt.NDArray[np.floating],
-    demands: npt.NDArray[np.floating],
-    capacity: float,
     n_vehicles: int,
     depot: int = 0,
     penalty_weight: float = 4.0,
     objective_weight: float = 1.0,
-    capacity_penalty_weight: float = 4.0,
     max_steps: int | None = None,
 ) -> tuple[dict[tuple[int, ...], float], BinaryBlockConfig]:
     """Generate a HUBO (Higher-Order Binary Optimisation) for CVRP with binary encoding.
@@ -838,21 +841,20 @@ def create_cvrp_hubo_binary(
     Constraints:
     - **Customer visit**: each customer j in 1..N appears exactly once
       across all slots.
-    - **Capacity**: each vehicle's route total demand ≤ capacity.
     - **Objective**: minimise total travel distance.
+
+    Capacity is not penalised; it is enforced when checking and filtering
+    solutions.
 
     Note: This produces a HUBO (terms up to degree ``bits_per_slot``)
     which requires quadratization before use in standard QAOA.
 
     Args:
         cost_matrix: Distance matrix, shape ``(n_nodes, n_nodes)``.
-        demands: Node demands, shape ``(n_nodes,)``. Depot demand = 0.
-        capacity: Vehicle capacity.
         n_vehicles: Number of vehicles.
         depot: Depot node index.
         penalty_weight: Customer-visit constraint penalty.
         objective_weight: Objective weight.
-        capacity_penalty_weight: Capacity penalty.
         max_steps: Max route steps per vehicle (default: n_customers).
 
     Returns:
@@ -862,7 +864,7 @@ def create_cvrp_hubo_binary(
     Raises:
         ValueError: If inputs are inconsistent.
     """
-    n_nodes = _check_routing_inputs(cost_matrix, demands)
+    n_nodes = _check_routing_inputs(cost_matrix)
     customers = [c for c in range(n_nodes) if c != depot]
     n_cust = len(customers)
 
@@ -928,6 +930,7 @@ def create_cvrp_hubo_binary(
     # --- Customer visit constraints ---
     # For each customer j: (sum_s I(s == j) - 1)^2
     # = sum_s I(s==j) * sum_s' I(s'==j) - 2 * sum_s I(s==j) + 1
+    _add((), penalty_weight * n_cust)
     for cust_idx in range(n_cust):
         cust_val = cust_idx + 1  # binary value (0 is "empty")
 
@@ -1016,52 +1019,6 @@ def create_cvrp_hubo_binary(
                                 objective_weight * weight * coeff_i * coeff_j,
                             )
 
-    # --- Capacity constraints ---
-    # For each vehicle v: (sum_{t,j} demand_j * I(slot(v,t)==j) - C)^2
-    # Simplified: capacity_penalty_weight * (sum - C)^2
-    # We only add the quadratic expansion terms (linear + cross)
-    for v in range(n_vehicles):
-        # Collect all demand-weighted indicator terms for this vehicle
-        demand_terms: list[tuple[dict[frozenset[int], float], float]] = []
-        for t in range(config.max_steps):
-            s = compute_vehicle_slot(v, t)
-            for ci in range(n_cust):
-                ci_val = ci + 1
-                d = demands[customers[ci]]
-                if abs(d) < 1e-15:
-                    continue
-                ind = expand_indicator_terms(s, ci_val)
-                demand_terms.append((ind, d))
-
-        # -2C * sum of demand_j * I(slot==j)
-        for ind, d in demand_terms:
-            for vars_set, coeff in ind.items():
-                _add(
-                    tuple(sorted(vars_set)),
-                    capacity_penalty_weight * d * (-2.0 * capacity) * coeff,
-                )
-
-        # (sum demand_j * I(slot==j))^2
-        # = sum_i d_i^2 * I_i + 2 * sum_{i<j} d_i * d_j * I_i * I_j
-        for i, (ind_i, d_i) in enumerate(demand_terms):
-            # Diagonal: d_i^2 * I_i (since I_i^2 = I_i)
-            for vars_set, coeff in ind_i.items():
-                _add(
-                    tuple(sorted(vars_set)),
-                    capacity_penalty_weight * d_i * d_i * coeff,
-                )
-            # Cross terms
-            for j_idx in range(i + 1, len(demand_terms)):
-                ind_j, d_j = demand_terms[j_idx]
-                for (vars_i, coeff_i), (vars_j, coeff_j) in product(
-                    ind_i.items(), ind_j.items()
-                ):
-                    combined = vars_i | vars_j
-                    _add(
-                        tuple(sorted(combined)),
-                        2.0 * capacity_penalty_weight * d_i * d_j * coeff_i * coeff_j,
-                    )
-
     return hubo, config
 
 
@@ -1100,13 +1057,10 @@ def create_tsp_hubo_binary(
     n_cust = n_nodes - 1
     hubo, config = create_cvrp_hubo_binary(
         cost_matrix=cost_matrix,
-        demands=np.zeros(n_nodes, dtype=np.float64),
-        capacity=1.0,  # any value; demands=0 makes capacity terms vacuous.
         n_vehicles=1,
         depot=start_city,
         penalty_weight=penalty_weight,
         objective_weight=objective_weight,
-        capacity_penalty_weight=0.0,
         max_steps=n_cust,
     )
 
@@ -1868,8 +1822,12 @@ class TSPProblem(BinaryOptimizationProblem):
       enforces. Qubit count: ``(n-1)²``.
     * ``"binary"`` — log-encoded slot bits with Hadamard initialisation and a
       transverse-field mixer. Qubit count: ``(n-1) · ⌈log₂(n)⌉``. No linear
-      constraints; the Hamiltonian omits the constant of each city's visit
-      penalty.
+      constraints.
+
+    A sample that encodes no valid tour decodes to ``None``; pass
+    ``feasibility="filter"`` or ``"repair"`` to ``get_top_solutions`` for tours
+    only. With a symmetric ``cost_matrix``, a tour and its reverse are one
+    solution.
 
     The Hamiltonians are built on first use, and the constructor copies
     ``cost_matrix``.
@@ -1924,6 +1882,7 @@ class TSPProblem(BinaryOptimizationProblem):
         _check_node_index("start_city", start_city, n)
         start_city = int(start_city)
         self._cost_matrix = cost_matrix
+        self._symmetric = bool(np.allclose(cost_matrix, cost_matrix.T))
         self._start_city = start_city
         self._n_cities = n
         self._encoding = encoding
@@ -1987,7 +1946,13 @@ class TSPProblem(BinaryOptimizationProblem):
         """Reduced-penalty Hamiltonian for ``"one_hot"``, the full one for ``"binary"``."""
         if self._encoding == "binary":
             return super().cost_hamiltonian
-        return self._reduced_ising.cost_hamiltonian
+        return self._reduced_cost_hamiltonian
+
+    @cached_property
+    def _reduced_cost_hamiltonian(self) -> SparsePauliOp:
+        m = self._n_cities - 1
+        offset = SparsePauliOp("I" * m * m, np.array([self._penalty_weight * m]))
+        return (self._reduced_ising.cost_hamiltonian + offset).simplify(atol=0)
 
     @property
     def mixer_hamiltonian(self) -> SparsePauliOp:
@@ -2019,6 +1984,13 @@ class TSPProblem(BinaryOptimizationProblem):
     @property
     def decode_fn(self) -> Callable[[str], Any]:
         return self._decode_tour
+
+    def _solution_key(self, bitstring: str) -> Hashable:
+        """The tour, in either direction when the costs are symmetric."""
+        tour = self._decode_tour(bitstring)
+        if tour is None:
+            return bitstring
+        return _orient_route(tour, self._symmetric)
 
     @property
     def feasible_dimension(self) -> int:
@@ -2178,7 +2150,11 @@ class CVRPProblem(_RoutingProblemBase):
       enforced by :meth:`is_feasible` and the ``"filter"`` and ``"repair"``
       rankings. Qubit count: ``V * n_customers²``.
     * ``"binary"`` — compact binary (HUBO) with Hadamard + X mixer,
-      reducing qubit count from O(N) to O(log N) per slot.
+      reducing qubit count from O(N) to O(log N) per slot. Capacity is
+      enforced by :meth:`is_feasible` and the ``"filter"`` ranking.
+
+    Solutions that differ only in vehicle order, or in a route's direction
+    when ``cost_matrix`` is symmetric, are one solution.
 
     The constructor copies ``cost_matrix`` and ``demands``.
 
@@ -2199,8 +2175,6 @@ class CVRPProblem(_RoutingProblemBase):
             4.0. The one-hot default needs non-negative costs and a positive
             ``objective_weight``.
         objective_weight: Objective weight. Defaults to 1.0.
-        capacity_penalty_weight: Capacity penalty strength (``"binary"``
-            encoding only; ``"one_hot"`` ignores it). Defaults to 4.0.
         max_steps: Maximum route length per vehicle (``"binary"`` encoding
             only). ``None`` (default) uses ``n_customers``. Qubit count and
             HUBO term count both scale with ``n_vehicles * max_steps``;
@@ -2227,7 +2201,6 @@ class CVRPProblem(_RoutingProblemBase):
         encoding: Literal["one_hot", "binary"] = "one_hot",
         penalty_weight: float | None = None,
         objective_weight: float = 1.0,
-        capacity_penalty_weight: float = 4.0,
         max_steps: int | None = None,
     ):
         cost_matrix = np.array(cost_matrix, dtype=np.float64)
@@ -2243,6 +2216,7 @@ class CVRPProblem(_RoutingProblemBase):
             raise ValueError("penalty_weight must be finite and positive.")
         n_vehicles, depot = int(n_vehicles), int(depot)
         self._cost_matrix = cost_matrix
+        self._symmetric = bool(np.allclose(cost_matrix, cost_matrix.T))
         self._demands = demands
         self._capacity = capacity
         self._n_vehicles = n_vehicles
@@ -2257,13 +2231,10 @@ class CVRPProblem(_RoutingProblemBase):
         if encoding == "binary":
             hubo, self._binary_config = create_cvrp_hubo_binary(
                 self._cost_matrix,
-                demands=demands,
-                capacity=capacity,
                 n_vehicles=n_vehicles,
                 depot=depot,
                 penalty_weight=penalty_weight,
                 objective_weight=objective_weight,
-                capacity_penalty_weight=capacity_penalty_weight,
                 max_steps=max_steps,
             )
             self._set_hamiltonian_spec(
@@ -2354,10 +2325,18 @@ class CVRPProblem(_RoutingProblemBase):
         )
 
     def _solution_key(self, bitstring: str) -> Hashable:
+        """The non-empty routes, in any vehicle order, each in either direction
+        when the costs are symmetric."""
         routes = self.decode_fn(bitstring)
         if routes is None:
             return bitstring
-        return tuple(tuple(route) for route in routes)
+        return tuple(
+            sorted(
+                _orient_route(route, self._symmetric)
+                for route in routes
+                if len(route) > 2
+            )
+        )
 
     def compute_energy(self, bitstring: str) -> float | None:
         if self._encoding == "binary" and self._binary_config is not None:
