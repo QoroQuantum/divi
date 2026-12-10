@@ -430,10 +430,10 @@ def test_max_weight_cycle_feasibility_and_energy_match_direct_definition():
 
 
 def test_max_weight_cycle_penalised_cost_vanishes_exactly_on_feasible_cycles():
-    """The unconstrained cost is the loss ``Σ log w + 2·compute_energy`` plus a
+    """The cost is the loss ``Σ log w + 2·compute_energy`` plus a
     penalty that is zero exactly where ``is_feasible`` holds."""
     graph = _cycle_test_digraph()
-    problem = MaxWeightCycleProblem(graph, use_constrained_mixer=False)
+    problem = MaxWeightCycleProblem(graph)
     total = sum(np.log(w) for _, _, w in graph.edges(data="weight"))
 
     for bitstring in _all_bitstrings(len(problem.wire_labels)):
@@ -448,7 +448,7 @@ def test_max_weight_cycle_penalised_cost_vanishes_exactly_on_feasible_cycles():
 def test_qaoa_filter_keeps_max_weight_cycles_ranked_by_log_weight(
     default_test_simulator, default_optimizer
 ):
-    problem = MaxWeightCycleProblem(_cycle_test_digraph(), use_constrained_mixer=False)
+    problem = MaxWeightCycleProblem(_cycle_test_digraph())
     qaoa = QAOA(
         problem,
         n_layers=1,
@@ -477,14 +477,21 @@ def test_qaoa_filter_keeps_max_weight_cycles_ranked_by_log_weight(
 
 
 @pytest.mark.parametrize("use_constrained_mixer", [True, False])
-def test_maxcut_ignores_use_constrained_mixer(use_constrained_mixer):
-    problem = MaxCutProblem(
-        nx.cycle_graph(4), use_constrained_mixer=use_constrained_mixer
-    )
+@pytest.mark.parametrize(
+    "problem_cls,graph_factory",
+    [
+        (MaxCutProblem, lambda: nx.cycle_graph(4)),
+        (MaxWeightCycleProblem, _cycle_test_digraph),
+    ],
+)
+def test_problems_without_constrained_mixer_ignore_the_flag(
+    problem_cls, graph_factory, use_constrained_mixer
+):
+    problem = problem_cls(graph_factory(), use_constrained_mixer=use_constrained_mixer)
+    default = problem_cls(graph_factory())
 
-    assert (
-        problem.mixer_hamiltonian == MaxCutProblem(nx.cycle_graph(4)).mixer_hamiltonian
-    )
+    assert problem.mixer_hamiltonian == default.mixer_hamiltonian
+    assert problem.cost_hamiltonian == default.cost_hamiltonian
     assert isinstance(problem.recommended_initial_state, SuperpositionState)
 
 

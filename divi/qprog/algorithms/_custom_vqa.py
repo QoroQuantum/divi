@@ -8,7 +8,6 @@ import inspect
 import math
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
-from warnings import warn
 
 import numpy as np
 import numpy.typing as npt
@@ -17,7 +16,6 @@ from qiskit.converters import dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi._optional import module_if_imported
-from divi._warnings import find_outside_divi_stacklevel
 from divi.circuits import MetaCircuit, qiskit_to_meta
 from divi.hamiltonians._mixers import build_single_pauli_label
 from divi.hamiltonians._term_ops import ObservableLike
@@ -129,16 +127,19 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
                 circuit's flat parameter ordering (``list(qc.parameters)`` for
                 Qiskit input, the trainable-parameter ordering for PennyLane
                 input; negative indices count from the end). Inferred from a
-                ``@qml.batch_input`` decorator when omitted. Mutually required
-                with ``feature_batch``.
+                ``@qml.batch_input`` decorator when ``feature_batch`` is given
+                and ``data`` is omitted. Without ``feature_batch`` the program
+                is built for :meth:`~divi.qprog.mixins.DataBindingMixin.predict` only.
             feature_batch: Classical feature batch of shape
-                ``(n_samples, n_data_params)``. Mutually required with ``data``.
+                ``(n_samples, n_data_params)``. Requires ``data``; optional
+                for a program used only for :meth:`~divi.qprog.mixins.DataBindingMixin.predict`.
             arg_shapes: For multi-argument or structured-shape **QNode**
                 inputs (e.g. ``circuit(inputs, weights)`` with
                 ``StronglyEntanglingLayers``), maps each array argument's name
                 to its shape so the QNode can be traced symbolically. The data
                 argument's shape is filled in automatically from
-                ``feature_batch``. Only valid for QNode inputs.
+                ``feature_batch``; without one it must be given here. Only
+                valid for QNode inputs.
             labels: Optional supervised targets of shape ``(n_samples,)``,
                 aligned with ``feature_batch``'s rows. When given (data binding
                 must be active), each sample's prediction (the observable's
@@ -215,9 +216,13 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
                         f"data {data!r} is not a QNode argument; expected one "
                         f"of {sig_args}."
                     )
-                if n_features is None:
-                    raise ValueError("A data argument requires feature_batch.")
-                shapes.setdefault(data, (n_features,))
+                if data not in shapes:
+                    if n_features is None:
+                        raise ValueError(
+                            f"A data argument without feature_batch requires "
+                            f"arg_shapes[{data!r}]."
+                        )
+                    shapes[data] = (n_features,)
             qscript = _qnode_to_symbolic_qscript(qnode, arg_shapes=shapes or None)
             is_quantum_script = True
 
@@ -261,12 +266,7 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
             labels=labels,
             loss_fn=loss_fn,
         )
-        if labels is None and loss_fn != "squared_error":
-            warn(
-                self._LOSS_FN_IGNORED_MSG,
-                UserWarning,
-                stacklevel=find_outside_divi_stacklevel(),
-            )
+        self._warn_if_loss_fn_ignored(labels, loss_fn)
 
     @staticmethod
     def _infer_data_from_batch_input(
@@ -378,10 +378,8 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
         loss_fn: SampleLossFn,
     ) -> None:
         """Split the parameters into data and weights and set the derived state."""
-        if (data is None) != (feature_batch is None):
-            raise ValueError(
-                "data and feature_batch must both be provided or both be None."
-            )
+        if data is None and feature_batch is not None:
+            raise ValueError("feature_batch requires data.")
         if labels is not None and feature_batch is None:
             raise ValueError(
                 "labels require data binding; provide data and feature_batch."
@@ -403,16 +401,18 @@ class CustomVQA(DataBindingMixin, VariationalQuantumAlgorithm):
             .shape
         )
 
-        if feature_batch is None:
+        if data is None:
             self.loss_reduction = loss_reduction
             return
 
         self._data_symbols = tuple(self._base_params[i] for i in data_positions)
         self._weight_symbols = tuple(self._base_params[i] for i in weight_positions)
+        self._set_loss_reduction(loss_reduction)
+        if feature_batch is None:
+            return
         self.feature_batch = self._validate_feature_batch(
             feature_batch, len(self._data_symbols)
         )
-        self._set_loss_reduction(loss_reduction)
         self.labels, self._sample_loss_fn = self._resolve_supervision(
             labels, loss_fn, self.feature_batch.shape[0]
         )

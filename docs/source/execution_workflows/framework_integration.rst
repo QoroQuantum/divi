@@ -166,6 +166,11 @@ index up rather than counting:
    )
    program.run(perform_final_computation=False)
 
+``feature_batch`` is optional. Given ``data`` alone, the program can
+``predict`` with trained weights but cannot ``run()``. For a QNode this needs
+the data argument's shape in ``arg_shapes``; ``labels`` always need a
+``feature_batch``.
+
 .. note::
    **Structural arguments** — qubit or layer counts used only for control flow
    (the ``n_qubits`` in ``range(n_qubits)`` above, loop bounds, and similar) —

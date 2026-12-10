@@ -634,14 +634,15 @@ class MaxWeightCycleProblem(GraphProblemBase):
 
     Selects node-disjoint directed cycles that maximise the product of their
     edge weights, i.e. the sum of the log-weights; the empty selection counts.
+    The cost is the log-weight loss plus flow penalties weighted so that the
+    ground state is a valid cycle selection.
 
     Args:
         graph: NetworkX DiGraph or RustworkX PyDiGraph with weighted edges. A
             RustworkX edge's weight is its numeric payload or the ``"weight"``
             entry of its dict payload, and ``metadata`` names edges by node
             index.
-        use_constrained_mixer: Use the cycle mixer, which preserves valid cycles.
-            Defaults to ``True``.
+        use_constrained_mixer: Ignored; there is no constrained mixer.
         config: Not supported; a non-``None`` value raises ``ValueError``.
 
     Raises:
@@ -651,8 +652,8 @@ class MaxWeightCycleProblem(GraphProblemBase):
     """
 
     _resolver = staticmethod(max_weight_cycle_hamiltonians)  # type: ignore[assignment, bad-override]
-    _constrained_state_cls = SuperpositionState
     _unconstrained_state_cls = SuperpositionState
+    _supports_constrained_mixer = False
     _supports_partitioning = False
 
     def _compute_wire_labels(self) -> tuple:

@@ -134,6 +134,68 @@ class TestBinaryOptimizationProblem:
         qubo_problem_sparse = BinaryOptimizationProblem(sps.csc_matrix(test_array))
         assert qubo_problem_sparse.canonical_problem.terms == expected_terms
 
+    def test_penalty_overflow_raises(self):
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Objective plus penalty_weight * penalty overflows at term (0, 1); "
+                "reduce penalty_weight or rescale the coefficients."
+            ),
+        ):
+            BinaryOptimizationProblem(
+                {(0,): 1.0, (1,): 1.0, (0, 1): 1e308},
+                penalty={(0, 1): 1e308},
+                penalty_weight=10,
+            )
+
+    @pytest.mark.parametrize("method", ["compute_energy", "is_feasible"])
+    @pytest.mark.parametrize("bitstring", ["0a", "02", "/0"])
+    def test_non_binary_bitstring_raises(self, method, bitstring):
+        problem = BinaryOptimizationProblem(np.diag([1.0, 2.0]), penalty={(0, 1): 1.0})
+        with pytest.raises(
+            ValueError, match=exact_match("Bitstrings must contain only '0' and '1'.")
+        ):
+            getattr(problem, method)(bitstring)
+
+    def test_wrong_length_bitstring_raises_length_error(self):
+        problem = BinaryOptimizationProblem(np.diag([1.0, 2.0]))
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                "Expected an assignment of 2 bits, one per decision variable, got 3."
+            ),
+        ):
+            problem.compute_energy("010")
+
+    def test_complete_assignment_is_identity_without_constraints(self):
+        problem = BinaryOptimizationProblem(np.diag([1.0, 2.0, 3.0]))
+        assert problem.complete_assignment("101") == "101"
+        assert problem.decision_variables == (0, 1, 2)
+
+    @pytest.mark.parametrize(
+        "assignment, message",
+        [
+            (
+                "01",
+                "Expected an assignment of 3 bits, one per decision variable, got 2.",
+            ),
+            (
+                "0101",
+                "Expected an assignment of 3 bits, one per decision variable, got 4.",
+            ),
+            ("01a", "Bitstrings must contain only '0' and '1'."),
+            ("012", "Bitstrings must contain only '0' and '1'."),
+        ],
+    )
+    def test_complete_assignment_rejects_invalid_input(self, assignment, message):
+        problem = BinaryOptimizationProblem(np.diag([1.0, 2.0, 3.0]))
+        with pytest.raises(ValueError, match=exact_match(message)):
+            problem.complete_assignment(assignment)
+
+    def test_decision_variables_follow_canonical_order(self):
+        problem = BinaryOptimizationProblem({("b",): 1.0, ("a",): 2.0})
+        assert problem.decision_variables == ("a", "b")
+
     def test_penalty_component_builds_weighted_full_problem(self):
         problem = BinaryOptimizationProblem(
             {(0,): -1.0},

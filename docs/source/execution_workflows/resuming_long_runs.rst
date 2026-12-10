@@ -98,6 +98,28 @@ To save checkpoints less frequently, set the ``checkpoint_interval`` parameter:
        )
    )
 
+Limiting Stored Checkpoints
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Every checkpoint is kept by default. Set ``keep_last_n`` to keep only the newest N complete checkpoints:
+
+.. invisible-code-block: python
+
+   shutil.rmtree(checkpoint_dir)
+   vqe = VQE(problem, ansatz=HartreeFockAnsatz(), n_layers=2,
+             max_iterations=10, optimizer=MonteCarloOptimizer(), backend=MaestroSimulator())
+
+.. code-block:: python
+
+   vqe.run(
+       checkpoint_config=CheckpointConfig(
+           checkpoint_dir=checkpoint_dir,
+           keep_last_n=3
+       )
+   )
+
+Older checkpoints are removed each time a new one is written. The limit applies to each checkpoint folder separately: per depth for ``IterativeQAOA``, and per child program and round for ensembles, whose completed rounds keep their own newest N checkpoints. A failure while removing old checkpoints is logged as a warning and does not stop the run.
+
 Auto-Generated Checkpoint Directories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -152,12 +174,12 @@ To resume from a checkpoint, use the ``load_state()`` class method:
 
 **Important**: When loading from a checkpoint, you must provide all the original constructor arguments (problem definition, ansatz, etc.) because checkpoints only store **runtime state**, not the problem configuration. ``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint and must not be passed.
 
-The loaded program keeps checkpointing into ``checkpoint_dir`` when ``run()`` or ``sample_solution()`` is called without a ``checkpoint_config``, so a resumed run extends the original directory.
+The loaded program keeps checkpointing into ``checkpoint_dir`` when ``run()`` or ``sample_solution()`` is called without a ``checkpoint_config``, so a resumed run extends the original directory. It also keeps the checkpoint's ``checkpoint_interval`` and ``keep_last_n``; a ``checkpoint_config`` passed to ``run()`` replaces them. A checkpoint written before these settings were saved resumes with the defaults, every iteration and no limit.
 
 Loading Specific Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-By default, ``load_state()`` loads the latest checkpoint whose files are both present. A checkpoint left incomplete by an interrupted write is skipped rather than treated as the latest, so the last good checkpoint stays reachable. To load a specific checkpoint:
+By default, ``load_state()`` loads the latest checkpoint whose files are both present. A checkpoint left incomplete by an interrupted write is skipped rather than treated as the latest, so the last good checkpoint stays reachable, and the resumed run overwrites it when it checkpoints that iteration. An iteration removed by ``keep_last_n`` can no longer be loaded. To load a specific checkpoint:
 
 .. skip: next
 
@@ -279,7 +301,7 @@ Get the path to the latest valid checkpoint, or ``None`` when there is none:
 Cleaning Up Old Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Remove old checkpoints, keeping only the most recent N:
+Remove old checkpoints, keeping only the most recent N complete ones. A checkpoint missing a state file is not counted; it is removed only when older than the oldest checkpoint kept, and one newer than the newest complete checkpoint is left in place:
 
 .. skip: next
 

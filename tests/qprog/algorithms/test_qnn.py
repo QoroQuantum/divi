@@ -491,6 +491,41 @@ class TestConstructionValidation:
         with pytest.raises(ValueError, match="fit_bias requires labels"):
             make_qnn(fit_bias=True)
 
+    def test_labels_require_a_feature_batch(self, make_qnn):
+        with pytest.raises(ValueError, match="labels require a feature_batch"):
+            make_qnn(feature_batch=None, labels=[0.0, 1.0])
+
+    def test_loss_fn_checks_apply_without_a_feature_batch(self, make_qnn):
+        with pytest.raises(ValueError, match="fit_bias requires loss_fn"):
+            make_qnn(
+                feature_batch=None,
+                fit_bias=True,
+                loss_fn=lambda pred, label: abs(pred - label),
+            )
+
+    @pytest.mark.parametrize("call", ["dry_run", "run"])
+    def test_program_without_a_feature_batch_cannot_run(self, make_qnn, mocker, call):
+        program = make_qnn(feature_batch=None)
+        submit = mocker.spy(program.backend, "submit_circuits")
+
+        with pytest.raises(ValueError, match="feature_batch is None"):
+            getattr(program, call)()
+        submit.assert_not_called()
+
+    def test_run_rejects_fit_bias_when_labels_are_missing(
+        self, make_qnn, feature_batch_2x2
+    ):
+        program = make_qnn(feature_batch=None, fit_bias=True)
+        program.feature_batch = feature_batch_2x2
+
+        with pytest.raises(ValueError, match="fit_bias requires labels"):
+            program.dry_run()
+
+    def test_inference_only_construction_does_not_warn_about_loss_fn(self, make_qnn):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            make_qnn(feature_batch=None, loss_fn=_cube_error)
+
     @pytest.mark.parametrize(
         "overrides",
         [
@@ -1251,19 +1286,29 @@ def test_predict_returns_nan_scores_without_warning(mocker, make_qnn):
 _ZERO_ONE_LABELS = np.array([1.0, 0.0, 1.0, 0.0])
 
 
-def _make_zero_one_qnn(make_qnn, simulator):
+def _make_zero_one_qnn(make_qnn, simulator, **overrides):
     simulator.set_seed(1997)
     return make_qnn(
-        backend=simulator,
-        optimizer=MonteCarloOptimizer(population_size=4, n_best_sets=2),
-        max_iterations=2,
-        seed=1997,
-        labels=_ZERO_ONE_LABELS,
+        **{
+            "backend": simulator,
+            "optimizer": MonteCarloOptimizer(population_size=4, n_best_sets=2),
+            "max_iterations": 2,
+            "seed": 1997,
+            "labels": _ZERO_ONE_LABELS,
+            **overrides,
+        }
     )
 
 
-def _run_checkpointed_zero_one_qnn(make_qnn, simulator, checkpoint_dir):
-    program = _make_zero_one_qnn(make_qnn, simulator)
+def _make_inference_qnn(make_qnn, simulator, **overrides):
+    """A QNN built without training data, as when loading a trained one."""
+    return _make_zero_one_qnn(
+        make_qnn, simulator, feature_batch=None, labels=None, **overrides
+    )
+
+
+def _run_checkpointed_zero_one_qnn(make_qnn, simulator, checkpoint_dir, **overrides):
+    program = _make_zero_one_qnn(make_qnn, simulator, **overrides)
     program.run(
         perform_final_computation=False,
         checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir),
@@ -1306,16 +1351,50 @@ def test_label_pair_survives_a_checkpoint(
     np.testing.assert_array_equal(predicted, [0.0, 1.0])
 
 
-def test_checkpoint_without_a_label_pair_reads_it_from_the_labels(
+def test_iteration_checkpoint_carries_the_label_pair(
     mocker, make_qnn, default_test_simulator, tmp_path
 ):
     _run_checkpointed_zero_one_qnn(make_qnn, default_test_simulator, tmp_path)
-    restored = _make_zero_one_qnn(make_qnn, default_test_simulator)
+    restored = _make_inference_qnn(make_qnn, default_test_simulator)
     restore_iteration_checkpoint(restored, tmp_path, subdirectory="checkpoint_002")
 
     predicted = _predict_on_scores(mocker, restored, [0.2, 0.8])
 
     np.testing.assert_array_equal(predicted, [0.0, 1.0])
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("fit_bias", [False, True], ids=["default", "fit_bias"])
+def test_inference_only_load_predicts_the_trained_classes(
+    make_qnn, default_test_simulator, feature_batch_2x2, tmp_path, fit_bias
+):
+    trained = _run_checkpointed_zero_one_qnn(
+        make_qnn, default_test_simulator, tmp_path, fit_bias=fit_bias
+    )
+    default_test_simulator.set_seed(1997)
+    expected = trained.predict(feature_batch_2x2)
+
+    loaded = _make_inference_qnn(make_qnn, default_test_simulator, fit_bias=fit_bias)
+    loaded._restore_completion(tmp_path)
+    default_test_simulator.set_seed(1997)
+
+    assert loaded.feature_batch is None
+    assert set(expected) <= {0.0, 1.0}
+    np.testing.assert_array_equal(loaded.predict(feature_batch_2x2), expected)
+
+
+@pytest.mark.e2e
+def test_fitted_bias_of_an_iteration_checkpoint_needs_the_training_data(
+    make_qnn, default_test_simulator, tmp_path
+):
+    _run_checkpointed_zero_one_qnn(
+        make_qnn, default_test_simulator, tmp_path, fit_bias=True
+    )
+    loaded = _make_inference_qnn(make_qnn, default_test_simulator, fit_bias=True)
+    restore_iteration_checkpoint(loaded, tmp_path, subdirectory="checkpoint_002")
+
+    with pytest.raises(RuntimeError, match="pass feature_batch and labels"):
+        loaded.fitted_bias
 
 
 @pytest.mark.parametrize(

@@ -74,7 +74,7 @@ class DataBindingMixin(_MixinBase):
     coordinate.
     """
 
-    # Emitted by QNN/CustomVQA when a supervised loss_fn is set without labels.
+    # Warning text for a non-default loss_fn given without labels.
     _LOSS_FN_IGNORED_MSG = (
         "loss_fn was provided but labels is None, so loss_fn is ignored. Pass "
         "labels (with a feature_batch) to train a supervised loss."
@@ -129,7 +129,7 @@ class DataBindingMixin(_MixinBase):
         ``run()`` fits it when it finishes. A program restored from an
         iteration checkpoint, which does not store it, fits it on first read:
         one scoring pass over the ``feature_batch`` and ``labels`` it holds at
-        that moment.
+        that moment, so both must be set.
 
         Raises:
             RuntimeError: If the program was not constructed with
@@ -148,15 +148,35 @@ class DataBindingMixin(_MixinBase):
     def _fit_bias_at_best_params(self) -> float:
         feature_batch, labels = self.feature_batch, self.labels
         if feature_batch is None or labels is None:
-            raise RuntimeError("Fitting a bias requires a feature_batch and labels.")
+            raise RuntimeError(
+                "The bias of a mid-run checkpoint is fitted from the training "
+                "data, so pass feature_batch and labels to fit it."
+            )
         scores = self._scores(feature_batch, None)
         return float(np.mean(labels - scores))
 
+    def _warn_if_loss_fn_ignored(
+        self, labels: npt.ArrayLike | None, loss_fn: SampleLossFn
+    ) -> None:
+        """Warn when a non-default ``loss_fn`` is given without ``labels``, except
+        for an inference-only load of a data-bound program."""
+        inference_only = bool(self._data_symbols) and self.feature_batch is None
+        if labels is None and loss_fn != "squared_error" and not inference_only:
+            warnings.warn(
+                self._LOSS_FN_IGNORED_MSG,
+                UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
+            )
+
     def _store_label_pair(self) -> tuple[float, float] | None:
         """Store and return the two distinct ``labels`` values in ascending
-        order, or ``None`` when there are not exactly two."""
-        values = np.unique(np.asarray(self.labels, dtype=np.float64))
-        pair = (float(values[0]), float(values[1])) if values.size == 2 else None
+        order when the per-sample loss is squared error and there are exactly
+        two; otherwise store ``None``."""
+        pair = None
+        if self._sample_loss_fn is resolve_sample_loss("squared_error"):
+            values = np.unique(np.asarray(self.labels, dtype=np.float64))
+            if values.size == 2:
+                pair = (float(values[0]), float(values[1]))
         self._results["label_pair"] = pair
         return pair
 
@@ -175,10 +195,14 @@ class DataBindingMixin(_MixinBase):
             self._store_label_pair()
 
     def _save_subclass_state(self) -> dict[str, Any]:
-        state = {**super()._save_subclass_state(), "fit_bias": self._fit_bias}
-        for key in ("fitted_bias", "label_pair"):
-            if key in self._results:
-                state[key] = self._results[key]
+        state = {
+            **super()._save_subclass_state(),
+            "fit_bias": self._fit_bias,
+        }
+        if "fitted_bias" in self._results:
+            state["fitted_bias"] = self._results["fitted_bias"]
+        if self.labels is not None or "label_pair" in self._results:
+            state["label_pair"] = self._read_label_pair()
         return state
 
     def _load_subclass_state(self, state: Mapping[str, Any]) -> None:
@@ -277,8 +301,8 @@ class DataBindingMixin(_MixinBase):
         ``(n_samples,)`` label array and the resolved per-sample loss callable,
         raising if the label count does not match the sample count.
 
-        Does not warn about an ignored ``loss_fn``: each constructor emits that
-        warning itself so its ``stacklevel`` points at the user's call.
+        Does not warn about an ignored ``loss_fn``; see
+        :meth:`_warn_if_loss_fn_ignored`.
         """
         if labels is None:
             return None, None
@@ -334,6 +358,8 @@ class DataBindingMixin(_MixinBase):
                     "supervised. Rebuild the program for an unsupervised loss "
                     "rather than clearing labels."
                 )
+            if self._fit_bias:
+                raise ValueError("fit_bias requires labels.")
             return
         if not supervised:
             n_labels = np.asarray(labels).reshape(-1).shape[0]
@@ -457,9 +483,7 @@ class DataBindingMixin(_MixinBase):
                 stacklevel=find_outside_divi_stacklevel(),
             )
         low, high, threshold = -1.0, 1.0, 0.0
-        if self._sample_loss_fn is resolve_sample_loss("squared_error") and (
-            pair := self._read_label_pair()
-        ):
+        if pair := self._read_label_pair():
             low, high = pair
             threshold = (low + high) / 2
         return np.where(undefined, np.nan, np.where(scores >= threshold, high, low))
@@ -470,8 +494,8 @@ class DataBindingMixin(_MixinBase):
         """Per-row ``⟨H⟩``, without any fitted bias."""
         if not self._data_symbols:
             raise RuntimeError(
-                "predict() requires a data axis, but this program was created "
-                "without a feature_batch."
+                "predict() requires a data axis, but this program binds no data "
+                "parameters."
             )
         feature_arr = np.atleast_2d(np.asarray(features, dtype=np.float64))
         n_data = len(self._data_symbols)

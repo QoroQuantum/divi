@@ -227,3 +227,5 @@ class VQAIterationCheckpoint(VQACheckpoint):
     the optimizer whose own state file continues training."""
 
     optimizer_type: str = Field(validation_alias="_serialized_optimizer_type")
+    checkpoint_interval: int = Field(default=1, ge=1)
+    keep_last_n: int | None = Field(default=None, ge=1)

@@ -311,9 +311,18 @@ def test_completion_zeroes_the_penalty_for_every_feasible_decision(constraints):
     for bits in itertools.product((0, 1), repeat=3):
         if all(c.is_satisfied(dict(enumerate(bits))) for c in constraints):
             assignment = "".join(map(str, bits))
-            completed = "".join(map(str, problem._complete_bits(assignment)))
+            completed = problem.complete_assignment(assignment)
             assert penalty_at(problem, completed) == pytest.approx(0.0, abs=1e-9)
             assert problem.is_feasible(assignment)
+
+
+def test_complete_assignment_appends_slack_after_the_decision_bits():
+    problem = _constrained(LinearConstraint([1, 1, 1], "<=", 2))
+    completed = problem.complete_assignment("110")
+    assert len(completed) == problem.canonical_problem.n_vars > 3
+    assert completed.startswith("110")
+    assert problem.decision_variables == (0, 1, 2)
+    assert penalty_at(problem, completed) == pytest.approx(0.0, abs=1e-9)
 
 
 @pytest.mark.parametrize("name", ["slack____0", "slack_divi__0"])
@@ -595,7 +604,7 @@ def test_constraints_add_to_user_penalty(user_penalty, offset, scale):
 def test_completed_bitstring_zeroes_the_penalty(problem, constraint, decision, decoded):
     problem = BinaryOptimizationProblem(problem, constraints=[constraint])
     assignment = "".join(str(bit) for bit in decision.values())
-    completed = "".join(map(str, problem._complete_bits(assignment)))
+    completed = problem.complete_assignment(assignment)
     assert penalty_at(problem, completed) == pytest.approx(0.0, abs=1e-9)
     assert problem.is_feasible(assignment)
     np.testing.assert_equal(problem.decode_fn(assignment), decoded)

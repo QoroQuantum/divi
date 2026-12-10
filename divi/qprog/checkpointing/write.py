@@ -75,16 +75,26 @@ def write_program_completion(
 
 
 def cleanup_old_checkpoints(main_dir: Path | str, keep_last_n: int) -> None:
-    """Remove old checkpoints, keeping only the most recent N.
+    """Remove checkpoints older than the newest ``keep_last_n`` complete ones.
+
+    Incomplete checkpoints are not counted; they are removed only when older
+    than the oldest checkpoint kept. Incomplete ones newer than the newest
+    complete checkpoint are left alone.
 
     Args:
         main_dir (Path | str): Main checkpoint directory.
-        keep_last_n (int): Number of most recent checkpoints to keep.
+        keep_last_n (int): Number of most recent complete checkpoints to keep.
 
     Raises:
         ValueError: If keep_last_n is less than 1.
     """
     if keep_last_n < 1:
         raise ValueError("keep_last_n must be at least 1")
-    for checkpoint_info in list_checkpoints(main_dir)[:-keep_last_n]:
-        shutil.rmtree(checkpoint_info.path)
+    checkpoints = list_checkpoints(main_dir)
+    valid = [info for info in checkpoints if info.is_valid]
+    if len(valid) < keep_last_n:
+        return
+    oldest_kept = valid[-keep_last_n].iteration
+    for info in checkpoints:
+        if info.iteration < oldest_kept:
+            shutil.rmtree(info.path)

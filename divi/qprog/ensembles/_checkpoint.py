@@ -38,6 +38,8 @@ class _RoundCheckpoint(BaseModel):
     version: Literal["1.0"] = "1.0"
     ensemble_type: str = Field(min_length=1)
     round_index: int = Field(ge=1)
+    checkpoint_interval: int = Field(default=1, ge=1)
+    keep_last_n: int | None = Field(default=None, ge=1)
     ensemble_state: dict[str, Any]
 
 

@@ -1449,7 +1449,7 @@ class TestTSPPartitioning:
         assert sorted(tour[:-1]) == list(range(8))
         assert entry.energy == compute_tour_cost(tour, _TWO_BOWTIES)
         assert problem.evaluate_global_solution(solution) == entry.energy
-        assert len(entry.bitstring) == len(problem._decision_vars)
+        assert len(entry.bitstring) == len(problem.decision_variables)
         assert problem.decode_fn(entry.bitstring) == tour
         assert problem.is_feasible(entry.bitstring)
         assert problem.compute_energy(entry.bitstring) == entry.energy

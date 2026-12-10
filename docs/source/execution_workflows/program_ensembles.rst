@@ -210,10 +210,13 @@ call ``run()``:
    resumed.restore_state(checkpoint_dir)
    resumed.run(max_rounds=8)
 
-The resumed ``run()`` reuses the restored checkpoint directory automatically.
-Pass ``checkpoint_config`` again only to change settings such as the child
-checkpoint interval. ``max_rounds`` remains a cumulative round limit: restoring
-after round 3 and running with ``max_rounds=8`` permits rounds 4 through 8.
+The resumed ``run()`` reuses the restored checkpoint directory, child checkpoint
+interval and ``keep_last_n`` automatically. Passing ``checkpoint_config``
+replaces the restored interval and ``keep_last_n`` as a whole, not field by
+field, so a config that omits ``keep_last_n`` turns pruning off; a config
+without a directory keeps the restored one. ``max_rounds`` remains a cumulative
+round limit: restoring after round 3 and running with ``max_rounds=8`` permits
+rounds 4 through 8.
 
 If a round was interrupted, Divi reconstructs its complete program manifest
 before restoring any child, and a structural mismatch in program order, ID, or

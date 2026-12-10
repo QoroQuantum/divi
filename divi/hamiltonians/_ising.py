@@ -29,7 +29,8 @@ def _convert_bitstrings_to_array(
 
     Raises:
         TypeError: If a bitstring is not a string.
-        ValueError: If a bitstring is not ``width`` bits long.
+        ValueError: If a bitstring is not ``width`` bits long or contains a
+            character other than ``'0'`` and ``'1'``.
     """
     try:
         text = "".join(bitstrings)
@@ -42,7 +43,10 @@ def _convert_bitstrings_to_array(
     if set(map(len, bitstrings)) - {width}:
         raise ValueError(f"Expected bitstrings of {width} bits.")
     digits = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
-    return (digits - ord("0")).reshape(len(bitstrings), width)
+    bits = (digits - ord("0")).reshape(len(bitstrings), width)
+    if bits.max(initial=0) > 1:
+        raise ValueError("Bitstrings must contain only '0' and '1'.")
+    return bits
 
 
 def _convert_array_to_bitstrings(bits: npt.ArrayLike) -> list[str]:

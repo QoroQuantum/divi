@@ -524,7 +524,7 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self.problem = problem
         self.encoding = encoding
         self._polynomial: BinaryPolynomialProblem = problem.canonical_problem
-        self.n_vars = len(problem._decision_vars)
+        self.n_vars = len(problem.decision_variables)
         """Number of decision variables, constraint slack excluded."""
         self._n_encoded_vars = self._polynomial.n_vars
 

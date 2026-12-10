@@ -1049,7 +1049,7 @@ class TestPortfolioPartitioning:
         assert energy == pytest.approx(optimum)
         assert prob == 0.75
         assert problem.decode_fn(bitstring) == decoded
-        assert len(bitstring) == len(problem._decision_vars)
+        assert len(bitstring) == len(problem.decision_variables)
 
     ESG = np.array([90.0, 90.0, 40.0, 40.0, 90.0, 40.0, 40.0])
     INFEASIBLE_CANDIDATE = (0.0, [0, 0, 1, 1, 0, 1, 0], 1.0)
@@ -1128,7 +1128,7 @@ class TestPortfolioPartitioning:
         best = ensemble.aggregate_results()
 
         np.testing.assert_array_equal(problem.decode_fn(best.bitstring), best.decoded)
-        assert len(best.bitstring) == len(problem._decision_vars)
+        assert len(best.bitstring) == len(problem.decision_variables)
         units = best.decoded * 3
         np.testing.assert_allclose(units, np.rint(units))
         assert units.sum() == pytest.approx(3)

@@ -198,8 +198,7 @@ def penalty_at(problem, bitstring: str) -> float:
 
 def completed_penalty(problem, assignment: str) -> float:
     """Penalty of an assignment with the slack that completes it."""
-    bits = problem._complete_bits(assignment)
-    return penalty_at(problem, "".join(map(str, bits)))
+    return penalty_at(problem, problem.complete_assignment(assignment))
 
 
 def n_slack(problem, n_decision: int) -> int:

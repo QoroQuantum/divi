@@ -1035,15 +1035,120 @@ class TestDataBindingConstruction:
         with pytest.raises(ValueError, match="only valid for QNode"):
             make_custom_vqa(arg_shapes={"w": (2,)})
 
-    def test_data_argument_without_feature_batch_raises(
+    def test_data_argument_without_feature_batch_needs_its_shape(
         self, angle_bel_qnode, make_custom_vqa
     ):
-        with pytest.raises(ValueError, match="A data argument requires feature_batch"):
+        with pytest.raises(ValueError, match=r"requires arg_shapes\['inputs'\]"):
             make_custom_vqa(
                 qscript=angle_bel_qnode,
                 arg_shapes={"weights": (1, 2)},
                 data="inputs",
             )
+
+    @pytest.mark.e2e
+    def test_qiskit_data_without_feature_batch_predicts(
+        self, data_circuit, feature_batch_4x1, default_test_simulator, make_custom_vqa
+    ):
+        qc, data_idx = data_circuit
+        with_batch = make_custom_vqa(
+            qscript=qc,
+            data=data_idx,
+            feature_batch=feature_batch_4x1,
+            backend=default_test_simulator,
+        )
+        without_batch = make_custom_vqa(
+            qscript=qc, data=data_idx, backend=default_test_simulator
+        )
+        params = np.array([0.3, 0.7])
+
+        assert without_batch.feature_batch is None
+        assert without_batch.param_shape == with_batch.param_shape
+        np.testing.assert_allclose(
+            without_batch.predict(feature_batch_4x1, params=params, return_scores=True),
+            with_batch.predict(feature_batch_4x1, params=params, return_scores=True),
+            atol=1e-9,
+        )
+
+    @pytest.mark.e2e
+    def test_checkpoint_loads_without_feature_batch_and_predicts(
+        self,
+        data_circuit,
+        feature_batch_4x1,
+        default_test_simulator,
+        make_custom_vqa,
+        tmp_path,
+    ):
+        qc, data_idx = data_circuit
+        trained = make_custom_vqa(
+            qscript=qc,
+            data=data_idx,
+            feature_batch=feature_batch_4x1,
+            labels=[0.0, 1.0, 0.0, 1.0],
+            backend=default_test_simulator,
+            optimizer=MonteCarloOptimizer(population_size=5, n_best_sets=2),
+            max_iterations=2,
+        )
+        trained.run(checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path))
+        default_test_simulator.set_seed(1997)
+        expected = trained.predict(feature_batch_4x1)
+
+        loaded = CustomVQA.load_state(
+            tmp_path, backend=default_test_simulator, qscript=qc, data=data_idx
+        )
+        default_test_simulator.set_seed(1997)
+
+        assert loaded.feature_batch is None
+        np.testing.assert_array_equal(loaded.predict(feature_batch_4x1), expected)
+
+    @pytest.mark.e2e
+    def test_qnode_data_without_feature_batch_predicts_from_arg_shapes(
+        self, angle_bel_qnode, default_test_simulator, make_custom_vqa
+    ):
+        arg_shapes = {"inputs": (2,), "weights": (1, 2)}
+        features = np.array([[0.1, 0.2], [0.7, 0.8]])
+        trained = make_custom_vqa(
+            qscript=angle_bel_qnode,
+            arg_shapes=arg_shapes,
+            data="inputs",
+            feature_batch=features,
+            backend=default_test_simulator,
+        )
+        loaded = make_custom_vqa(
+            qscript=angle_bel_qnode,
+            arg_shapes=arg_shapes,
+            data="inputs",
+            backend=default_test_simulator,
+        )
+        params = np.array([0.4, 1.1])
+
+        assert loaded.param_shape == trained.param_shape
+        np.testing.assert_allclose(
+            loaded.predict(features, params=params, return_scores=True),
+            trained.predict(features, params=params, return_scores=True),
+            atol=1e-9,
+        )
+
+    def test_data_without_feature_batch_cannot_run(self, data_circuit, make_custom_vqa):
+        qc, data_idx = data_circuit
+        program = make_custom_vqa(qscript=qc, data=data_idx)
+
+        with pytest.raises(ValueError, match="feature_batch is None"):
+            program.dry_run()
+
+    def test_data_without_feature_batch_does_not_warn_about_loss_fn(
+        self, data_circuit, make_custom_vqa
+    ):
+        qc, data_idx = data_circuit
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            make_custom_vqa(
+                qscript=qc, data=data_idx, loss_fn=lambda p, y: (p - y) ** 2
+            )
+
+    def test_labels_without_feature_batch_rejected(self, data_circuit, make_custom_vqa):
+        qc, data_idx = data_circuit
+        with pytest.raises(ValueError, match="labels require data binding"):
+            make_custom_vqa(qscript=qc, data=data_idx, labels=[1.0, -1.0])
 
     def test_batch_input_without_feature_batch_raises(self, qp, make_custom_vqa):
         @qp.batch_input(argnum=0)
@@ -1210,19 +1315,10 @@ class TestDataBindingConstruction:
         stage_types = _cost_stage_types(program)
         assert DataBindingStage not in stage_types
 
-    @pytest.mark.parametrize(
-        "data,feature_batch",
-        [
-            ([0], None),
-            (None, np.zeros((1, 1))),
-        ],
-    )
-    def test_requires_both_or_neither(
-        self, data, feature_batch, qiskit_data_circuit, make_custom_vqa
-    ):
+    def test_feature_batch_requires_data(self, qiskit_data_circuit, make_custom_vqa):
         qc, _, _ = qiskit_data_circuit
-        with pytest.raises(ValueError, match="data and feature_batch must both"):
-            make_custom_vqa(qscript=qc, data=data, feature_batch=feature_batch)
+        with pytest.raises(ValueError, match="feature_batch requires data"):
+            make_custom_vqa(qscript=qc, feature_batch=np.zeros((1, 1)))
 
     def test_param_shape_reshapes_the_weights(
         self, qiskit_data_circuit, make_custom_vqa

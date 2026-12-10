@@ -173,6 +173,13 @@ class TestCheckpointConfig:
         with pytest.raises(ValueError, match="checkpoint_interval must be positive"):
             CheckpointConfig(checkpoint_dir=tmp_path, checkpoint_interval=interval)
 
+    def test_non_positive_keep_last_n_is_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="keep_last_n must be positive"):
+            CheckpointConfig(checkpoint_dir=tmp_path, keep_last_n=0)
+
+    def test_timestamped_dir_takes_keep_last_n(self):
+        assert CheckpointConfig.with_timestamped_dir(keep_last_n=3).keep_last_n == 3
+
     @pytest.mark.parametrize(
         "checkpoint_dir, checkpoint_interval, cases",
         [
@@ -272,6 +279,34 @@ class TestListCheckpoints:
         main_dir = tmp_path / "checkpoints"
         for i in range(1, 6):
             make_checkpoint(main_dir, i)
+
+        cleanup_old_checkpoints(main_dir, keep_last_n=keep_last_n)
+
+        assert [c.iteration for c in list_checkpoints(main_dir)] == expected
+
+    @pytest.mark.parametrize(
+        "complete_by_iteration, keep_last_n, expected",
+        [
+            ({1: True, 2: False, 3: True, 4: True}, 2, [3, 4]),
+            ({1: True, 2: True, 3: False, 4: False}, 1, [2, 3, 4]),
+            ({1: True, 2: False, 3: False}, 1, [1, 2, 3]),
+            ({1: False, 2: True, 3: True, 4: False}, 2, [2, 3, 4]),
+            ({1: True, 2: True}, 3, [1, 2]),
+        ],
+        ids=[
+            "older_incomplete_removed",
+            "newer_incomplete_kept",
+            "only_valid_kept",
+            "oldest_incomplete_removed_newer_kept",
+            "fewer_valid_than_limit",
+        ],
+    )
+    def test_cleanup_counts_only_complete_checkpoints(
+        self, tmp_path, complete_by_iteration, keep_last_n, expected
+    ):
+        main_dir = tmp_path / "checkpoints"
+        for iteration, complete in complete_by_iteration.items():
+            make_checkpoint(main_dir, iteration, complete=complete)
 
         cleanup_old_checkpoints(main_dir, keep_last_n=keep_last_n)
 

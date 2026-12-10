@@ -4,6 +4,7 @@
 
 import contextlib
 import json
+import logging
 import warnings
 from functools import partial
 from pathlib import Path
@@ -39,7 +40,10 @@ from divi.qprog.checkpointing import (
     CheckpointCorruptedError,
     list_checkpoints,
 )
-from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
+from divi.qprog.checkpointing.names import (
+    PROGRAM_COMPLETION_FILE,
+    PROGRAM_STATE_FILE,
+)
 from divi.qprog.mixins import SolutionEntry, SolutionSamplingMixin
 from divi.qprog.optimizers import (
     CheckpointableOptimizer,
@@ -2283,6 +2287,186 @@ class TestCheckpointing:
             ValueError, match=r"after iteration 1 \(iterations \[2, 3\]\)"
         ):
             loaded.run(perform_final_computation=False)
+
+    def test_resume_rewrites_an_incomplete_last_checkpoint(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        """A write interrupted at the last iteration leaves that checkpoint
+        incomplete; resuming from the one before overwrites it."""
+        sample_program.optimizer.optimize = mocker.Mock(
+            side_effect=self._create_mock_optimize(sample_program, n_iterations=3)
+        )
+        sample_program.run(
+            max_iterations=3,
+            checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path),
+            perform_final_computation=False,
+        )
+        (tmp_path / PROGRAM_COMPLETION_FILE).unlink()
+        (tmp_path / "checkpoint_003" / PROGRAM_STATE_FILE).unlink()
+        loaded = SampleVQAProgram.load_state(
+            tmp_path, backend=mock_backend, circ_count=0, run_time=0.0
+        )
+        loaded.optimizer.optimize = mocker.Mock(
+            side_effect=self._create_mock_optimize(loaded, n_iterations=2)
+        )
+
+        loaded.run(max_iterations=4, perform_final_computation=False)
+
+        assert loaded.current_iteration == 4
+        assert [
+            (info.iteration, info.is_valid) for info in list_checkpoints(tmp_path)
+        ] == [
+            (1, True),
+            (2, True),
+            (3, True),
+            (4, True),
+        ]
+
+    def _run_more(self, program, mocker, iterations, **run_kwargs):
+        """Run ``iterations`` further iterations with a mocked optimizer."""
+        program.optimizer.optimize = mocker.Mock(
+            side_effect=self._create_mock_optimize(program, n_iterations=iterations)
+        )
+        program.run(
+            max_iterations=program.current_iteration + iterations,
+            perform_final_computation=False,
+            **run_kwargs,
+        )
+
+    def _load_unfinished(self, tmp_path, backend):
+        (tmp_path / PROGRAM_COMPLETION_FILE).unlink(missing_ok=True)
+        return SampleVQAProgram.load_state(
+            tmp_path, backend=backend, circ_count=0, run_time=0.0
+        )
+
+    def _checkpoint_then_load(
+        self, program, tmp_path, mocker, backend, config, iterations
+    ):
+        """Run ``iterations`` under ``config`` and load the result."""
+        self._run_more(program, mocker, iterations, checkpoint_config=config)
+        return self._load_unfinished(tmp_path, backend)
+
+    def _continue_run(self, loaded, mocker, tmp_path, iterations, **run_kwargs):
+        self._run_more(loaded, mocker, iterations, **run_kwargs)
+        return [info.iteration for info in list_checkpoints(tmp_path)]
+
+    def test_keep_last_n_leaves_the_newest_checkpoints(
+        self, sample_program, tmp_path, mocker
+    ):
+        self._run_more(
+            sample_program,
+            mocker,
+            4,
+            checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path, keep_last_n=2),
+        )
+
+        assert [info.iteration for info in list_checkpoints(tmp_path)] == [3, 4]
+
+    def test_a_failing_prune_is_logged_and_the_run_completes(
+        self, sample_program, tmp_path, mocker, caplog
+    ):
+        mocker.patch(
+            "divi.qprog.checkpointing.write.shutil.rmtree", side_effect=OSError("busy")
+        )
+
+        with caplog.at_level(logging.WARNING):
+            self._run_more(
+                sample_program,
+                mocker,
+                3,
+                checkpoint_config=CheckpointConfig(
+                    checkpoint_dir=tmp_path, keep_last_n=1
+                ),
+            )
+
+        assert sample_program.current_iteration == 3
+        assert "Could not prune old checkpoints" in caplog.text
+        assert [info.iteration for info in list_checkpoints(tmp_path)] == [1, 2, 3]
+
+    def test_resume_keeps_the_checkpoint_interval(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        loaded = self._checkpoint_then_load(
+            sample_program,
+            tmp_path,
+            mocker,
+            mock_backend,
+            CheckpointConfig(checkpoint_dir=tmp_path, checkpoint_interval=2),
+            iterations=4,
+        )
+
+        assert self._continue_run(loaded, mocker, tmp_path, iterations=2) == [2, 4, 6]
+
+    def test_resume_keeps_keep_last_n(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        loaded = self._checkpoint_then_load(
+            sample_program,
+            tmp_path,
+            mocker,
+            mock_backend,
+            CheckpointConfig(checkpoint_dir=tmp_path, keep_last_n=3),
+            iterations=4,
+        )
+
+        assert self._continue_run(loaded, mocker, tmp_path, iterations=2) == [4, 5, 6]
+
+    def test_an_explicit_run_config_overrides_the_saved_settings(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        loaded = self._checkpoint_then_load(
+            sample_program,
+            tmp_path,
+            mocker,
+            mock_backend,
+            CheckpointConfig(
+                checkpoint_dir=tmp_path, checkpoint_interval=2, keep_last_n=2
+            ),
+            iterations=4,
+        )
+
+        assert self._continue_run(
+            loaded,
+            mocker,
+            tmp_path,
+            iterations=2,
+            checkpoint_config=CheckpointConfig(tmp_path),
+        ) == [2, 4, 5, 6]
+
+    def test_a_checkpoint_without_saved_settings_checkpoints_every_iteration(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        self._run_more(
+            sample_program,
+            mocker,
+            2,
+            checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path),
+        )
+        for state_file in tmp_path.glob(f"checkpoint_*/{PROGRAM_STATE_FILE}"):
+            state = json.loads(state_file.read_text())
+            del state["checkpoint_interval"], state["keep_last_n"]
+            state_file.write_text(json.dumps(state))
+        loaded = self._load_unfinished(tmp_path, mock_backend)
+
+        assert self._continue_run(loaded, mocker, tmp_path, iterations=2) == [
+            1,
+            2,
+            3,
+            4,
+        ]
+
+    def test_save_state_records_the_settings_it_was_given(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        self._run_more(sample_program, mocker, 2)
+        sample_program.save_state(
+            CheckpointConfig(
+                checkpoint_dir=tmp_path, checkpoint_interval=2, keep_last_n=1
+            )
+        )
+        loaded = self._load_unfinished(tmp_path, mock_backend)
+
+        assert self._continue_run(loaded, mocker, tmp_path, iterations=4) == [6]
 
     def test_newer_checkpoint_supersedes_the_completion(
         self, sample_program, tmp_path, mocker

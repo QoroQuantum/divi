@@ -312,7 +312,18 @@ Reloading a Trained QNN
 Training with a ``checkpoint_config`` stores the weights, optimizer state, seed
 and iteration budget. :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state`
 rebuilds the program from them and takes the remaining constructor arguments
-again, including ``feature_batch`` and, under ``fit_bias=True``, ``labels``.
+again. Inference needs neither ``feature_batch`` nor ``labels``: pass only
+``n_qubits``, ``feature_map``, ``ansatz`` (and ``observable`` and ``n_layers`` if
+you set them) and call ``predict``. ``fit_bias`` must still be passed to
+``load_state`` and match the training run. With the default squared-error loss,
+the classes of a two-label problem come from the label values stored in the
+checkpoint; with any other loss, ``predict`` returns ±1 by the sign of the
+score. A program built without a ``feature_batch`` cannot ``run()`` or
+``dry_run()``.
+
+To resume training, pass ``feature_batch`` again, with the training ``labels``
+and loss arguments if the run was supervised. A checkpoint written mid-run does not store the fitted bias, so
+reading ``fitted_bias`` from one needs ``feature_batch`` and ``labels`` too.
 The optimizer must be a
 :class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
 :doc:`../execution_workflows/resuming_long_runs` for checkpoints in general.
@@ -321,9 +332,9 @@ The optimizer must be a
 
 .. code-block:: python
 
-   # qnn_arguments: the constructor arguments used for training, data included.
+   # qnn_arguments: the constructor arguments used for training, minus the data.
    reloaded = QNN.load_state(checkpoint_dir, backend=backend, **qnn_arguments)
-   scores = reloaded.predict(X_train, return_scores=True)
+   classes = reloaded.predict(X_new)
 
 Next Steps
 ----------

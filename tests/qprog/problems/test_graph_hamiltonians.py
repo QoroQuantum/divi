@@ -23,7 +23,6 @@ from divi.qprog.problems import (
     MinVertexCoverProblem,
 )
 from divi.qprog.problems._graph_hamiltonians import (
-    cycle_mixer_spo,
     edges_to_wires,
     loss_hamiltonian_spo,
     max_weight_cycle_hamiltonians,
@@ -33,7 +32,6 @@ from divi.qprog.problems._graph_hamiltonians import (
     wires_to_edges,
 )
 from tests.hamiltonians._helpers import (
-    add_transition,
     assert_diagonal_scores,
     assert_transitions,
     basis_bits,
@@ -299,47 +297,10 @@ def test_loss_hamiltonian_scores_the_log_weight_of_each_selected_edge(name, fact
     assert_diagonal_scores(loss_hamiltonian_spo(g), score, offset=0.0)
 
 
-@pytest.mark.parametrize("name,factory", _DIGRAPHS, ids=_DIGRAPH_IDS)
-def test_cycle_mixer_swaps_an_edge_for_its_two_hop_detour(name, factory):
-    """The mixer moves between equal-flow configurations: it exchanges a chosen
-    edge ``(i,j)`` for the pair ``(i,k), (k,j)`` whenever that detour exists,
-    leaving every other wire untouched."""
-    g = factory()
-    wire = edges_to_wires(g)
-    n_qubits = g.number_of_edges()
-    edges = set(g.edges())
-
-    expected: dict[tuple[int, int], float] = {}
-    for left, right in g.edges():
-        for middle in g.nodes():
-            if middle in (left, right):
-                continue
-            if (left, middle) not in edges or (middle, right) not in edges:
-                continue
-            direct = wire[(left, right)]
-            first, second = wire[(left, middle)], wire[(middle, right)]
-            for state in range(2**n_qubits):
-                bits = basis_bits(state, n_qubits)
-                if bits[direct] == 1 and bits[first] == 0 and bits[second] == 0:
-                    detour = state ^ (1 << direct) ^ (1 << first) ^ (1 << second)
-                    add_transition(expected, detour, state)
-                    add_transition(expected, state, detour)
-
-    assert_transitions(cycle_mixer_spo(g), expected)
-
-
-def test_cycle_mixer_without_two_hop_detours_is_zero_on_every_edge_wire():
-    mixer = cycle_mixer_spo(nx.DiGraph([(0, 1), (1, 2)]))
-
-    assert mixer.num_qubits == 2
-    np.testing.assert_array_equal(mixer.coeffs, 0.0)
-
-
 @pytest.mark.parametrize(
     "builder",
     [
         loss_hamiltonian_spo,
-        cycle_mixer_spo,
         out_flow_constraint_spo,
         net_flow_constraint_spo,
     ],
@@ -433,7 +394,7 @@ def test_wires_to_edges_consistent_with_max_weight_cycle_for_unsorted_rx():
     rx_graph.add_nodes_from([0, 1, 2])
     rx_graph.add_edges_from(unsorted_edges)
 
-    _, _, mapping = max_weight_cycle_hamiltonians(rx_graph, constrained=True)
+    _, _, mapping = max_weight_cycle_hamiltonians(rx_graph)
     assert mapping == wires_to_edges(rx_graph)
 
 
@@ -445,24 +406,14 @@ def test_rustworkx_pydigraph_matches_nx_for_max_weight_cycle():
     rx_graph.add_nodes_from(list(nx_graph.nodes()))
     rx_graph.add_edges_from([(u, v, w) for u, v, w in nx_graph.edges(data="weight")])
 
-    for constrained in (True, False):
-        nx_cost, nx_mixer, nx_map = max_weight_cycle_hamiltonians(
-            nx_graph, constrained=constrained
-        )
-        rx_cost, rx_mixer, rx_map = max_weight_cycle_hamiltonians(
-            rx_graph, constrained=constrained
-        )
-        assert _spo_equal(rx_cost, nx_cost), (
-            f"cost SPO mismatch constrained={constrained}"
-        )
-        assert _spo_equal(rx_mixer, nx_mixer), (
-            f"mixer SPO mismatch constrained={constrained}"
-        )
-        assert rx_map == nx_map, f"wire→edge map mismatch constrained={constrained}"
+    nx_cost, nx_mixer, nx_map = max_weight_cycle_hamiltonians(nx_graph)
+    rx_cost, rx_mixer, rx_map = max_weight_cycle_hamiltonians(rx_graph)
+    assert _spo_equal(rx_cost, nx_cost), "cost SPO mismatch"
+    assert _spo_equal(rx_mixer, nx_mixer), "mixer SPO mismatch"
+    assert rx_map == nx_map, "wire→edge map mismatch"
 
 
-@pytest.mark.parametrize("constrained", [True, False])
-def test_max_weight_cycle_problem_reads_rustworkx_dict_payload_weights(constrained):
+def test_max_weight_cycle_problem_reads_rustworkx_dict_payload_weights():
     nx_graph = _three_node_tournament()
     rx_graph = rx.PyDiGraph()
     rx_graph.add_nodes_from(list(nx_graph.nodes()))
@@ -470,32 +421,41 @@ def test_max_weight_cycle_problem_reads_rustworkx_dict_payload_weights(constrain
         [(u, v, {"weight": w}) for u, v, w in nx_graph.edges(data="weight")]
     )
 
-    nx_problem = MaxWeightCycleProblem(nx_graph, use_constrained_mixer=constrained)
-    rx_problem = MaxWeightCycleProblem(rx_graph, use_constrained_mixer=constrained)
+    nx_problem = MaxWeightCycleProblem(nx_graph)
+    rx_problem = MaxWeightCycleProblem(rx_graph)
 
     assert _spo_equal(rx_problem.cost_hamiltonian, nx_problem.cost_hamiltonian)
 
 
-@pytest.mark.parametrize("constrained", [True, False])
 @pytest.mark.parametrize("name,factory", _DIGRAPHS, ids=_DIGRAPH_IDS)
-def test_max_weight_cycle_composite(name, factory, constrained):
-    """Composite check: the cost and mixer SPOs returned by
-    :func:`max_weight_cycle_hamiltonians` reduce to the documented building
-    blocks (``loss + 3·net_flow + 3·out_flow`` for the unconstrained variant,
-    bare ``loss`` for the constrained variant)."""
+def test_max_weight_cycle_composite(name, factory):
+    """The cost is ``loss + lambda * (net_flow + out_flow)`` with
+    ``lambda = P / 4 + 1``, ``P`` the sum of the positive log-weights, under an
+    X mixer over all wires."""
     g = factory()
-    cost, mixer, mapping = max_weight_cycle_hamiltonians(g, constrained=constrained)
+    cost, mixer, mapping = max_weight_cycle_hamiltonians(g)
 
     assert mapping == wires_to_edges(g)
 
-    loss = loss_hamiltonian_spo(g)
-    if constrained:
-        assert _spo_equal(cost, loss)
-        assert _spo_equal(mixer, cycle_mixer_spo(g))
-    else:
-        expected_cost = (
-            loss + 3.0 * net_flow_constraint_spo(g) + 3.0 * out_flow_constraint_spo(g)
-        )
-        assert _spo_equal(cost, expected_cost)
-        # Unconstrained variant uses an X mixer over all wires.
-        assert_transitions(mixer, single_flip_transitions(g.number_of_edges()))
+    log_weights = [np.log(w) for _, _, w in g.edges(data="weight")]
+    penalty_weight = sum(max(w, 0.0) for w in log_weights) / 4 + 1
+    expected_cost = loss_hamiltonian_spo(g) + penalty_weight * (
+        net_flow_constraint_spo(g) + out_flow_constraint_spo(g)
+    )
+    assert _spo_equal(cost, expected_cost)
+    assert_transitions(mixer, single_flip_transitions(g.number_of_edges()))
+
+
+def test_max_weight_cycle_ground_state_is_feasible_for_heavy_weights():
+    """The penalty outweighs the heaviest possible gain from an infeasible
+    selection, so the minimum-energy basis state is a valid cycle selection."""
+    graph = nx.DiGraph()
+    graph.add_weighted_edges_from([(i, i + 1, 100.0) for i in range(5)])
+    problem = MaxWeightCycleProblem(graph)
+
+    diagonal = problem.cost_hamiltonian.to_matrix(sparse=True).diagonal().real
+    ground = int(np.argmin(diagonal))
+    bits = "".join(str(bit) for bit in basis_bits(ground, graph.number_of_edges()))
+
+    assert problem.is_feasible(bits)
+    assert bits == "0" * graph.number_of_edges()

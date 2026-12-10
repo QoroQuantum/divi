@@ -45,7 +45,11 @@ from divi.qprog.checkpointing.names import (
     get_checkpoint_subdir_path,
 )
 from divi.qprog.checkpointing.read import _locate_checkpoint, load_checkpoint_model
-from divi.qprog.checkpointing.write import atomic_write, write_program_completion
+from divi.qprog.checkpointing.write import (
+    atomic_write,
+    cleanup_old_checkpoints,
+    write_program_completion,
+)
 from divi.qprog.mixins import ObservableMeasuringMixin, SolutionSamplingMixin
 from divi.qprog.optimizers import (
     CheckpointableOptimizer,
@@ -651,6 +655,10 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     def save_state(self, checkpoint_config: CheckpointConfig) -> Path:
         """Save the program state to a checkpoint directory.
 
+        Records the configuration's ``checkpoint_interval`` and
+        ``keep_last_n``, and prunes older checkpoints when ``keep_last_n`` is
+        set.
+
         Args:
             checkpoint_config: Configuration whose ``checkpoint_dir`` receives
                 the iteration's checkpoint subdirectory.
@@ -679,10 +687,20 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         self._require_checkpointable_optimizer().save_state(checkpoint_path)
 
         # 2. Save Program State (Pydantic pulls data via validation_aliases)
-        state = VQAIterationCheckpoint.from_program(self)
+        state = VQAIterationCheckpoint.from_program(self).model_copy(
+            update={
+                "checkpoint_interval": checkpoint_config.checkpoint_interval,
+                "keep_last_n": checkpoint_config.keep_last_n,
+            }
+        )
 
         state_file = checkpoint_path / PROGRAM_STATE_FILE
         atomic_write(state_file, state.model_dump_json())
+        if checkpoint_config.keep_last_n is not None:
+            try:
+                cleanup_old_checkpoints(main_dir, checkpoint_config.keep_last_n)
+            except OSError as e:
+                logger.warning("Could not prune old checkpoints in %s: %s", main_dir, e)
         # A newer iteration supersedes the finished run's results.
         (main_dir / PROGRAM_COMPLETION_FILE).unlink(missing_ok=True)
 
@@ -729,9 +747,13 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         return optimizer_class.load_state(checkpoint_path)
 
     def _continue_in(
-        self, checkpoint_dir: Path | str, subdirectory: str | None
+        self,
+        checkpoint_dir: Path | str,
+        subdirectory: str | None,
+        state: VQAIterationCheckpoint,
     ) -> None:
-        """Keep checkpointing into ``checkpoint_dir`` and, when the latest
+        """Keep checkpointing into ``checkpoint_dir`` with the checkpoint's
+        interval and ``keep_last_n`` and, when the latest
         checkpoint was restored, apply the completion file over it.
 
         The completion file holds the program as ``run()`` left it, including
@@ -740,7 +762,11 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         ``subdirectory`` is an earlier state, so the completion does not apply.
         """
         checkpoint_dir = Path(checkpoint_dir)
-        self._checkpoint_config = CheckpointConfig(checkpoint_dir=checkpoint_dir)
+        self._checkpoint_config = CheckpointConfig(
+            checkpoint_dir=checkpoint_dir,
+            checkpoint_interval=state.checkpoint_interval,
+            keep_last_n=state.keep_last_n,
+        )
         if (
             subdirectory is None
             and (checkpoint_dir / PROGRAM_COMPLETION_FILE).is_file()
@@ -792,8 +818,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         Restores the latest iteration checkpoint (or ``subdirectory``) and, for
         the latest, the ``program_completion.json`` of a finished run on top of
-        it. The loaded program keeps checkpointing into ``checkpoint_dir``
-        when ``run()`` or ``sample_solution()`` is called without a config.
+        it. The loaded program keeps checkpointing into ``checkpoint_dir``,
+        with the checkpoint's interval and ``keep_last_n``, when ``run()`` or
+        ``sample_solution()`` is called without a config.
 
         Args:
             checkpoint_dir: The directory the run checkpointed into.
@@ -828,7 +855,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         optimizer = cls._load_checkpoint_optimizer(checkpoint_path, state)
         program = cls(backend=backend, optimizer=optimizer, seed=state.seed, **kwargs)
         state.restore(program)
-        program._continue_in(checkpoint_dir, subdirectory)
+        program._continue_in(checkpoint_dir, subdirectory, state)
         return program
 
     def get_expected_param_shape(self) -> tuple[int, int]:
@@ -1317,14 +1344,15 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     def _reject_used_checkpoint_dir(
         checkpoint_dir: Path | str | None, iteration: int
     ) -> None:
-        """Refuse a directory holding checkpoints past ``iteration``: another
-        run's, or the later ones of the run this program was loaded from."""
+        """Refuse a directory holding valid checkpoints past ``iteration``:
+        another run's, or the later ones of the run this program was loaded from.
+        An incomplete checkpoint is ignored; the run rewrites it."""
         if checkpoint_dir is None:
             return
         later = [
             info.iteration
             for info in list_checkpoints(checkpoint_dir)
-            if info.iteration > iteration
+            if info.is_valid and info.iteration > iteration
         ]
         if later and iteration == 0:
             raise ValueError(

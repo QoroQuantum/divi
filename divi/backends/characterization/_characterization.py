@@ -848,7 +848,7 @@ def _complete_reference_states(
             f"{inferred_n} represented variables."
         )
     expected_n = n_qubits or inferred_n
-    n_decision = len(problem._decision_vars)
+    n_decision = len(problem.decision_variables)
 
     if len(reference_states) == 0:
         raise ValueError(
@@ -861,7 +861,7 @@ def _complete_reference_states(
                 f"reference_states[{index}] must be a non-empty binary bitstring."
             )
         if expected_n == inferred_n and len(state) == n_decision < inferred_n:
-            state = "".join(map(str, problem._complete_bits(state)))
+            state = problem.complete_assignment(state)
         if len(state) != expected_n:
             raise ValueError(
                 f"reference_states[{index}] has {len(state)} bits; expected "

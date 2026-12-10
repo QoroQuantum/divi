@@ -174,10 +174,12 @@ Built-in graph problems include:
    * - :class:`~divi.qprog.problems.MaxWeightMatchingProblem`\ ``(graph)``
      - Finds a set of edges with maximum total weight where no two edges share a node.
 
-``MaxCliqueProblem``, ``MaxIndependentSetProblem``, ``MinVertexCoverProblem`` and
-``MaxWeightCycleProblem`` take ``use_constrained_mixer`` (default ``True``),
-which selects the problem's constrained mixer and initial state. ``False`` uses
-the X mixer with penalty terms instead. ``MaxCutProblem`` ignores the flag.
+``MaxCliqueProblem``, ``MaxIndependentSetProblem`` and ``MinVertexCoverProblem`` take
+``use_constrained_mixer`` (default ``True``), which selects the problem's constrained
+mixer and initial state. ``False`` uses the X mixer with penalty terms instead.
+``MaxCutProblem`` and ``MaxWeightCycleProblem`` ignore the flag;
+``MaxWeightCycleProblem`` always uses the X mixer, with its log-weight loss plus
+flow penalties weighted so that the ground state is a valid cycle selection.
 
 The first three also implement ``is_feasible`` and ``compute_energy``, so
 ``get_top_solutions(feasibility="filter")`` returns only feasible node sets.

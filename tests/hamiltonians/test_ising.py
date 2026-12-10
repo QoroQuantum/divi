@@ -547,6 +547,14 @@ class TestQuboToIsing:
         with pytest.raises(ValueError, match="Expected bitstrings of 2 bits"):
             encoding.decode(["01", "0"])
 
+    @pytest.mark.parametrize("bitstring", ["0a", "02", "/1"])
+    def test_decode_rejects_a_non_binary_bitstring(self, bitstring):
+        encoding = qubo_to_ising({(0, 1): 1.0}).encoding
+        with pytest.raises(
+            ValueError, match="Bitstrings must contain only '0' and '1'"
+        ):
+            encoding.decode([bitstring])
+
     @pytest.mark.parametrize(
         "hamiltonian_builder, kwargs",
         [

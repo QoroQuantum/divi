@@ -55,8 +55,10 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
         ansatz: Trainable variational layer
             (:class:`~divi.qprog.algorithms.Ansatz`).
         n_layers (int): Number of ansatz layers.
-        feature_batch (numpy.ndarray): Shape ``(n_samples, n_data_params)``
-            classical feature batch fed into the feature map every step.
+        feature_batch (numpy.ndarray or None): Shape
+            ``(n_samples, n_data_params)`` classical feature batch fed into
+            the feature map every step; ``None`` for a program built only for
+            inference.
         labels (numpy.ndarray or None): Shape ``(n_samples,)`` supervised
             targets when training a supervised loss; ``None`` for the
             unsupervised objective.
@@ -74,7 +76,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
         n_qubits: int,
         feature_map: FeatureMap,
         ansatz: Ansatz,
-        feature_batch: npt.ArrayLike,
+        feature_batch: npt.ArrayLike | None = None,
         *,
         observable: SparsePauliOp | None = None,
         n_layers: int = 1,
@@ -94,7 +96,9 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
             ansatz: Trainable variational block applied after the feature map.
             feature_batch: Classical feature batch of shape
                 ``(n_samples, n_data_params)``, where ``n_data_params``
-                equals ``feature_map.n_params(n_qubits)``.
+                equals ``feature_map.n_params(n_qubits)``. Optional for a
+                program used only for :meth:`~divi.qprog.mixins.DataBindingMixin.predict`; ``run()`` and
+                ``dry_run()`` need it.
             observable: Cost observable as a ``SparsePauliOp``. Must act on
                 ``n_qubits`` qubits. Defaults to the all-qubit parity
                 operator ``Z ⊗ Z ⊗ … ⊗ Z``, which gives a single readout in
@@ -121,7 +125,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
             fit_bias: Predict ``⟨H⟩ + b`` (``⟨H⟩`` including the observable's
                 constant term), with ``b`` set in closed form to its
                 squared-error optimum rather than optimised, and exposed as
-                ``fitted_bias``. Requires ``labels``
+                ``fitted_bias``. Training requires ``labels``
                 for at least 2 samples, ``loss_fn="squared_error"`` and a
                 ``"mean"`` or ``"sum"`` reduction. Defaults to ``False``.
             max_iterations: Maximum number of optimisation iterations.
@@ -165,28 +169,28 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
         self._n_data_params = feature_map.n_params(n_qubits)
         self._n_weight_params = ansatz.n_params_per_layer(n_qubits) * n_layers
 
-        self.feature_batch = self._validate_feature_batch(
-            feature_batch, self._n_data_params
-        )
+        if feature_batch is None:
+            if labels is not None:
+                raise ValueError("labels require a feature_batch.")
+        else:
+            self.feature_batch = self._validate_feature_batch(
+                feature_batch, self._n_data_params
+            )
         self._set_loss_reduction(loss_reduction)
-        self.labels, self._sample_loss_fn = self._resolve_supervision(
-            labels, loss_fn, self.feature_batch.shape[0]
-        )
-        if labels is None and loss_fn != "squared_error":
-            warn(
-                self._LOSS_FN_IGNORED_MSG,
-                UserWarning,
-                stacklevel=find_outside_divi_stacklevel(),
+        if self.feature_batch is not None:
+            self.labels, self._sample_loss_fn = self._resolve_supervision(
+                labels, loss_fn, self.feature_batch.shape[0]
             )
 
         if fit_bias:
-            if self.labels is None:
-                raise ValueError("fit_bias requires labels.")
-            if self.labels.shape[0] < 2:
-                raise ValueError(
-                    "fit_bias requires at least 2 samples; with one, the bias "
-                    "absorbs the whole error and the loss is always 0."
-                )
+            if self.feature_batch is not None:
+                if self.labels is None:
+                    raise ValueError("fit_bias requires labels.")
+                if self.labels.shape[0] < 2:
+                    raise ValueError(
+                        "fit_bias requires at least 2 samples; with one, the bias "
+                        "absorbs the whole error and the loss is always 0."
+                    )
             if loss_fn != "squared_error" or loss_reduction not in ("mean", "sum"):
                 raise ValueError(
                     "fit_bias requires loss_fn='squared_error' and "
@@ -244,6 +248,7 @@ class QNN(LayeredAnsatzMixin, DataBindingMixin, VariationalQuantumAlgorithm):
 
         self._data_symbols = data_params
         self._weight_symbols = weight_params
+        self._warn_if_loss_fn_ignored(labels, loss_fn)
 
         self.cost_hamiltonian = observable
 

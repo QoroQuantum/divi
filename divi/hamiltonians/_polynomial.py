@@ -8,8 +8,9 @@ Handles HUBO/QUBO inputs, normalises them to :class:`BinaryPolynomialProblem`,
 and provides compiled evaluators for it.
 """
 
+import math
 import numbers
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from typing import Any
 
@@ -111,6 +112,25 @@ def _build_default_variable_order(
     return tuple(sorted(variables, key=repr))
 
 
+def _format_term_label(term: Iterable[Hashable]) -> str:
+    """Label a polynomial term for messages: its sorted variable tuple, or
+    ``"constant term"`` for the empty term."""
+    variables = set(term)
+    if not variables:
+        return "constant term"
+    return f"term {_build_default_variable_order(variables)!r}"
+
+
+def _require_finite_coefficients(terms: Mapping[frozenset, float]) -> None:
+    """Raise ``ValueError`` naming the first NaN or infinite coefficient."""
+    if all(map(math.isfinite, terms.values())):
+        return
+    term, coeff = next((k, c) for k, c in terms.items() if not math.isfinite(c))
+    raise ValueError(
+        f"Coefficient of {_format_term_label(term)} must be finite, got {coeff}."
+    )
+
+
 def _normalize_hubo_term_key(term: Any) -> HUBOTerm:
     """Validate and normalise a HUBO term key to a tuple."""
     if isinstance(term, tuple):
@@ -136,14 +156,15 @@ def hubo_to_binary_polynomial(hubo: HUBOProblemTypes) -> dimod.BinaryPolynomial:
 
     Raises:
         ValueError: If a ``BinaryPolynomial`` is not binary, a term key is not
-            a tuple or frozenset or repeats a variable, or the input type is
-            unsupported.
+            a tuple or frozenset or repeats a variable, a coefficient is NaN or
+            infinite, or the input type is unsupported.
     """
     if isinstance(hubo, dimod.BinaryPolynomial):
         if hubo.vartype != dimod.Vartype.BINARY:
             raise ValueError(
                 f"BinaryPolynomial must have vartype='BINARY', got {hubo.vartype}"
             )
+        _require_finite_coefficients(hubo)
         return hubo
 
     if isinstance(hubo, Mapping):
@@ -152,6 +173,7 @@ def hubo_to_binary_polynomial(hubo: HUBOProblemTypes) -> dimod.BinaryPolynomial:
             term = _normalize_hubo_term_key(raw_term)
             key = frozenset(term)
             poly_terms[key] = poly_terms.get(key, 0.0) + float(coeff)
+        _require_finite_coefficients(poly_terms)
         return dimod.BinaryPolynomial(poly_terms, dimod.Vartype.BINARY)
 
     raise ValueError(f"Unsupported HUBO type: {type(hubo)}")
@@ -161,8 +183,9 @@ def qubo_to_binary_polynomial(qubo: QUBOProblemTypes) -> dimod.BinaryPolynomial:
     """Convert supported QUBO inputs to a binary polynomial.
 
     Raises:
-        ValueError: If a ``BinaryQuadraticModel`` is not binary, or the input
-            fails the checks of :func:`qubo_to_matrix`.
+        ValueError: If a ``BinaryQuadraticModel`` is not binary, a coefficient
+            is NaN or infinite, or the input fails the checks of
+            :func:`qubo_to_matrix`.
     """
     if isinstance(qubo, dimod.BinaryQuadraticModel):
         if qubo.vartype != dimod.Vartype.BINARY:
@@ -177,6 +200,7 @@ def qubo_to_binary_polynomial(qubo: QUBOProblemTypes) -> dimod.BinaryPolynomial:
             poly_terms[key] = poly_terms.get(key, 0.0) + float(coeff)
         if qubo.offset != 0:
             poly_terms[frozenset()] = float(qubo.offset)
+        _require_finite_coefficients(poly_terms)
         return dimod.BinaryPolynomial(poly_terms, dimod.Vartype.BINARY)
 
     matrix = qubo_to_matrix(qubo)
@@ -194,6 +218,12 @@ def qubo_to_binary_polynomial(qubo: QUBOProblemTypes) -> dimod.BinaryPolynomial:
     for idx in range(n_vars):
         poly_terms.setdefault(frozenset({idx}), 0.0)
 
+    # A coefficient sums at most two entries, so half the float range cannot overflow.
+    if not (
+        np.isfinite(values).all()
+        and np.abs(values).max(initial=0.0) <= np.finfo(np.float64).max / 2
+    ):
+        _require_finite_coefficients(poly_terms)
     return dimod.BinaryPolynomial(poly_terms, dimod.Vartype.BINARY)
 
 

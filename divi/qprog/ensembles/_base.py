@@ -139,6 +139,8 @@ class _RoundCheckpointSession:
             interrupted_checkpoint = RoundStartCheckpoint(
                 ensemble_type=ensemble_type,
                 round_index=round_index,
+                checkpoint_interval=checkpoint_config.checkpoint_interval,
+                keep_last_n=checkpoint_config.keep_last_n,
                 ensemble_state=ensemble_state,
                 programs=child_recovery_states,
             )
@@ -148,6 +150,21 @@ class _RoundCheckpointSession:
             )
         else:
             cls._validate_structure(interrupted_checkpoint, child_recovery_states)
+            if (
+                interrupted_checkpoint.checkpoint_interval
+                != checkpoint_config.checkpoint_interval
+                or interrupted_checkpoint.keep_last_n != checkpoint_config.keep_last_n
+            ):
+                interrupted_checkpoint = interrupted_checkpoint.model_copy(
+                    update={
+                        "checkpoint_interval": checkpoint_config.checkpoint_interval,
+                        "keep_last_n": checkpoint_config.keep_last_n,
+                    }
+                )
+                atomic_write(
+                    round_path / ROUND_START_FILE,
+                    interrupted_checkpoint.model_dump_json(exclude_none=True),
+                )
 
         recovery_state_by_program = dict(zip(programs, interrupted_checkpoint.programs))
         checkpoint_path_by_program = {
@@ -581,7 +598,7 @@ class ProgramEnsemble(ABC):
         self._round_cancelled = False
         self._resumed_from_checkpoint = False
         self._interrupted_checkpoint: RoundStartCheckpoint | None = None
-        self._restored_checkpoint_root: Path | None = None
+        self._restored_checkpoint_config: CheckpointConfig | None = None
 
         self._progress_session: ProgressSession | None = None
         self._progress_emitter: ProgressEmitter = discard_progress_event
@@ -820,7 +837,7 @@ class ProgramEnsemble(ABC):
         self._round_context = None
         self._resumed_from_checkpoint = False
         self._interrupted_checkpoint = None
-        self._restored_checkpoint_root = None
+        self._restored_checkpoint_config = None
 
     def reset(self):
         """
@@ -1088,7 +1105,7 @@ class ProgramEnsemble(ABC):
         *,
         max_rounds: int | None = None,
         batch_config: BatchConfig = BatchConfig(),
-        checkpoint_config: CheckpointConfig = CheckpointConfig(),
+        checkpoint_config: CheckpointConfig | None = None,
     ) -> Self:
         """Run this ensemble's state-dependent workflow to completion.
 
@@ -1107,9 +1124,12 @@ class ProgramEnsemble(ABC):
                 convergence. Rounds restored by :meth:`restore_state` count
                 toward it, so it is a cumulative limit.
             batch_config: Forwarded to each round's dispatch.
-            checkpoint_config: Checkpoint directory and child VQA checkpoint
-                interval. The ensemble writes workflow state at every round
-                boundary.
+            checkpoint_config: Checkpoint directory, child VQA checkpoint
+                interval and ``keep_last_n``. The ensemble writes workflow
+                state at every round boundary. ``None`` uses the settings
+                restored by :meth:`restore_state`, or no checkpointing on a
+                fresh run; an explicit config replaces them, taking the
+                restored directory when it has none.
 
         Returns:
             ProgramEnsemble: Returns self for method chaining. The terminal
@@ -1147,17 +1167,17 @@ class ProgramEnsemble(ABC):
         self._interrupted_checkpoint = None
 
         if self._resumed_from_checkpoint:
-            if (
-                checkpoint_config.checkpoint_dir is None
-                and self._restored_checkpoint_root is not None
-            ):
+            restored = self._restored_checkpoint_config or CheckpointConfig()
+            if checkpoint_config is None:
+                checkpoint_config = restored
+            elif checkpoint_config.checkpoint_dir is None:
                 checkpoint_config = replace(
-                    checkpoint_config,
-                    checkpoint_dir=self._restored_checkpoint_root,
+                    checkpoint_config, checkpoint_dir=restored.checkpoint_dir
                 )
             state = self._workflow_state
             self._resumed_from_checkpoint = False
         else:
+            checkpoint_config = checkpoint_config or CheckpointConfig()
             if (
                 checkpoint_config.checkpoint_dir is not None
                 and _find_ensemble_checkpoint(checkpoint_config.checkpoint_dir)
@@ -1235,6 +1255,7 @@ class ProgramEnsemble(ABC):
                 )
                 if checkpoint_root is not None:
                     self._save_completed_round_checkpoint(
+                        checkpoint_config,
                         checkpoint_root,
                         state,
                         [*self._round_history, completed_record],
@@ -1329,6 +1350,7 @@ class ProgramEnsemble(ABC):
 
     def _save_completed_round_checkpoint(
         self,
+        checkpoint_config: CheckpointConfig,
         checkpoint_root: Path,
         state: Any,
         history: Sequence[RoundRecord],
@@ -1341,6 +1363,8 @@ class ProgramEnsemble(ABC):
         completed = RoundCompletionCheckpoint(
             ensemble_type=type(self).__name__,
             round_index=self._round_index,
+            checkpoint_interval=checkpoint_config.checkpoint_interval,
+            keep_last_n=checkpoint_config.keep_last_n,
             ensemble_state=ensemble_state_payload,
             round_history=self._serialize_round_history(history),
             total_circuit_count=self.total_circuit_count,
@@ -1465,7 +1489,11 @@ class ProgramEnsemble(ABC):
         self._stop_reason = None
         self._programs_pending = False
         self._interrupted_checkpoint = interrupted_checkpoint
-        self._restored_checkpoint_root = Path(checkpoint_dir)
+        self._restored_checkpoint_config = CheckpointConfig(
+            checkpoint_dir=Path(checkpoint_dir),
+            checkpoint_interval=checkpoint.checkpoint_interval,
+            keep_last_n=checkpoint.keep_last_n,
+        )
         self._resumed_from_checkpoint = True
         return self
 

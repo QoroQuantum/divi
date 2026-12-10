@@ -30,6 +30,7 @@ from divi.qprog.ensembles import (
     WorkflowStatus,
 )
 from divi.qprog.ensembles._checkpoint import (
+    ROUND_COMPLETION_FILE,
     ProgramRoundRecord,
     RoundStartCheckpoint,
     _encode_program_id,
@@ -269,11 +270,23 @@ def _fail_reduction_of_round(ensemble, round_number):
     ensemble.update_state = fail_reduction
 
 
-def _interrupt_round_two(ensemble, checkpoint_dir):
+def _interrupt_round_two(ensemble, checkpoint_dir, **settings):
     """Run ``ensemble`` until its second round fails, checkpointing as it goes."""
     _fail_reduction_of_round(ensemble, 2)
     with pytest.raises(RuntimeError, match="reduction boom"):
-        ensemble.run(checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir))
+        ensemble.run(
+            checkpoint_config=CheckpointConfig(
+                checkpoint_dir=checkpoint_dir, **settings
+            )
+        )
+
+
+def _read_round_settings(checkpoint_dir, round_index, filename):
+    """The checkpoint interval and ``keep_last_n`` recorded in a round file."""
+    recorded = json.loads(
+        (checkpoint_dir / f"round_{round_index:03d}" / filename).read_text()
+    )
+    return recorded["checkpoint_interval"], recorded.get("keep_last_n")
 
 
 def _rename_programs(ensemble):
@@ -904,6 +917,54 @@ class TestEnsembleCheckpointing:
 
         assert (target / "round_002" / "round_completion.json").is_file()
         assert not (source / "round_002").exists()
+
+    def test_restored_run_keeps_the_checkpoint_settings(
+        self, lifecycle_ensemble, tmp_path
+    ):
+        lifecycle_ensemble(n_rounds=2).run(
+            max_rounds=1,
+            checkpoint_config=CheckpointConfig(
+                checkpoint_dir=tmp_path, checkpoint_interval=3, keep_last_n=2
+            ),
+        )
+
+        lifecycle_ensemble(n_rounds=2).restore_state(tmp_path).run()
+
+        assert _read_round_settings(tmp_path, 2, ROUND_COMPLETION_FILE) == (3, 2)
+
+    def test_explicit_config_replaces_the_restored_settings(
+        self, lifecycle_ensemble, tmp_path
+    ):
+        lifecycle_ensemble(n_rounds=2).run(
+            max_rounds=1,
+            checkpoint_config=CheckpointConfig(
+                checkpoint_dir=tmp_path, checkpoint_interval=3, keep_last_n=2
+            ),
+        )
+
+        lifecycle_ensemble(n_rounds=2).restore_state(tmp_path).run(
+            checkpoint_config=CheckpointConfig(checkpoint_interval=5)
+        )
+
+        assert _read_round_settings(tmp_path, 2, ROUND_COMPLETION_FILE) == (5, None)
+
+    def test_new_settings_survive_a_second_interruption(
+        self, lifecycle_ensemble, tmp_path
+    ):
+        _interrupt_round_two(
+            lifecycle_ensemble(n_rounds=2),
+            tmp_path,
+            checkpoint_interval=3,
+            keep_last_n=2,
+        )
+        restored = lifecycle_ensemble(n_rounds=2).restore_state(tmp_path)
+        _fail_reduction_of_round(restored, 2)
+        with pytest.raises(RuntimeError, match="reduction boom"):
+            restored.run(checkpoint_config=CheckpointConfig(checkpoint_interval=5))
+
+        lifecycle_ensemble(n_rounds=2).restore_state(tmp_path).run()
+
+        assert _read_round_settings(tmp_path, 2, ROUND_COMPLETION_FILE) == (5, None)
 
     def test_restore_targets_an_explicit_round(self, lifecycle_ensemble, tmp_path):
         lifecycle_ensemble(n_rounds=3).run(

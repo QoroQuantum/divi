@@ -13,7 +13,6 @@ for rustworkx.
 """
 
 import math
-from collections import defaultdict
 from collections.abc import Sequence
 from numbers import Real
 from typing import Any, TypeAlias
@@ -30,7 +29,6 @@ from divi.hamiltonians import (
     x_mixer,
 )
 from divi.hamiltonians._mixers import (
-    build_multi_pauli_label,
     build_single_pauli_label,
     build_two_pauli_label,
 )
@@ -265,48 +263,6 @@ def loss_hamiltonian_spo(graph: DiGraphLike | GraphLike) -> SparsePauliOp:
     return SparsePauliOp.from_list(terms)
 
 
-_CYCLE_MIXER_TERMS = (("XXX", 0.25), ("YYX", 0.25), ("YXY", 0.25), ("XYY", -0.25))
-
-
-def cycle_mixer_spo(graph: DiGraphLike) -> SparsePauliOp:
-    """Cycle-mixer Hamiltonian for the maximum-weighted cycle problem.
-
-    For each edge ``(i,j)`` with intermediate node ``k`` such that ``(i,k)``
-    and ``(k,j)`` are edges, contributes
-    ``0.25 * (X_ij X_ik X_kj + Y_ij Y_ik X_kj + Y_ij X_ik Y_kj - X_ij Y_ik Y_kj)``.
-    """
-    _, edges = _directed_wire_edges(graph)
-    n_qubits = len(edges)
-    if n_qubits == 0:
-        return SparsePauliOp.from_list([("", 0.0)])
-
-    edge_to_wire = {
-        (source, target): wire for wire, (source, target, _) in enumerate(edges)
-    }
-    successors: defaultdict[int, set[int]] = defaultdict(set)
-    predecessors: defaultdict[int, set[int]] = defaultdict(set)
-    for source, target in edge_to_wire:
-        successors[source].add(target)
-        predecessors[target].add(source)
-
-    terms: list[tuple[str, float]] = []
-    for (i, j), wire_ij in edge_to_wire.items():
-        for k in sorted(successors[i] & predecessors[j]):
-            if k == i or k == j:
-                continue
-            wire_ik = edge_to_wire[(i, k)]
-            wire_kj = edge_to_wire[(k, j)]
-            wires = (wire_ij, wire_ik, wire_kj)
-            terms.extend(
-                (build_multi_pauli_label(n_qubits, list(zip(wires, paulis))), coeff)
-                for paulis, coeff in _CYCLE_MIXER_TERMS
-            )
-
-    if not terms:
-        return SparsePauliOp.from_list([("I" * n_qubits, 0.0)])
-    return SparsePauliOp.from_list(terms)
-
-
 def _out_wires(n_nodes: int, edges: Sequence[tuple[int, int, Any]]) -> list[list[int]]:
     """Wires of the edges leaving each node, in wire order."""
     wires: list[list[int]] = [[] for _ in range(n_nodes)]
@@ -387,30 +343,28 @@ def net_flow_constraint_spo(graph: DiGraphLike) -> SparsePauliOp:
 
 
 def max_weight_cycle_hamiltonians(
-    graph: DiGraphLike, *, constrained: bool = True
+    graph: DiGraphLike,
 ) -> tuple[SparsePauliOp, SparsePauliOp, dict[int, tuple]]:
     """Cost, mixer, and wire→edge mapping for max-weight cycle.
 
-    The mapping is :func:`wires_to_edges`: endpoints are node labels for
-    networkx graphs and node indices for rustworkx graphs.
+    The cost is the log-weight loss plus the net-flow and out-flow penalties,
+    each weighted by ``lambda = P / 4 + 1`` with ``P`` the sum of the positive
+    log-weights, so the ground state is a valid cycle selection. The mapping is
+    :func:`wires_to_edges`: endpoints are node labels for networkx graphs and
+    node indices for rustworkx graphs.
     """
     ids, edges = _directed_wire_edges(graph)
     mapping = {
         wire: (ids[source], ids[target])
         for wire, (source, target, _) in enumerate(edges)
     }
-    if constrained:
-        cost = loss_hamiltonian_spo(graph)
-        mixer = cycle_mixer_spo(graph)
-    else:
-        cost = (
-            loss_hamiltonian_spo(graph)
-            + 3.0 * net_flow_constraint_spo(graph)
-            + 3.0 * out_flow_constraint_spo(graph)
-        )
-        mixer = x_mixer(len(mapping))
+    loss = loss_hamiltonian_spo(graph)
+    penalty_weight = float(np.clip(loss.coeffs.real, 0.0, None).sum()) / 4 + 1
+    cost = loss + penalty_weight * (
+        net_flow_constraint_spo(graph) + out_flow_constraint_spo(graph)
+    )
     cost = cost.simplify(atol=1e-12)
-    mixer = mixer.simplify(atol=1e-12)
+    mixer = x_mixer(len(mapping)).simplify(atol=1e-12)
     return cost, mixer, mapping
 
 
@@ -418,7 +372,6 @@ __all__ = [
     "edges_to_wires",
     "wires_to_edges",
     "loss_hamiltonian_spo",
-    "cycle_mixer_spo",
     "out_flow_constraint_spo",
     "net_flow_constraint_spo",
     "maxcut_hamiltonians",

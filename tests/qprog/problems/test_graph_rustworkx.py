@@ -197,19 +197,12 @@ def _weighted_digraph(payload_kind: str, *, remove: int | None = None) -> rx.PyD
 
 @pytest.mark.parametrize("remove", [None, 1], ids=["all-nodes", "removed-node"])
 @pytest.mark.parametrize("payload_kind", ["numeric", "dict"])
-@pytest.mark.parametrize("use_constrained_mixer", [True, False])
-def test_rx_max_weight_cycle_matches_its_nx_twin(
-    payload_kind, remove, use_constrained_mixer
-):
+def test_rx_max_weight_cycle_matches_its_nx_twin(payload_kind, remove):
     graph = _weighted_digraph(payload_kind, remove=remove)
     twin = _nx_twin(graph)
 
-    rx_problem = MaxWeightCycleProblem(
-        graph, use_constrained_mixer=use_constrained_mixer
-    )
-    nx_problem = MaxWeightCycleProblem(
-        twin, use_constrained_mixer=use_constrained_mixer
-    )
+    rx_problem = MaxWeightCycleProblem(graph)
+    nx_problem = MaxWeightCycleProblem(twin)
 
     _assert_problems_match(rx_problem, nx_problem)
     _assert_cycle_scoring_matches(rx_problem, nx_problem)

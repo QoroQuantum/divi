@@ -310,6 +310,50 @@ class TestNormalizeBinaryPolynomialProblem:
         ):
             normalize_binary_polynomial_problem(hubo, variable_order=("a", "a"))
 
+    @pytest.mark.parametrize("bad", [math.inf, -math.inf, math.nan])
+    @pytest.mark.parametrize(
+        "problem",
+        [
+            lambda bad: {("b", "a"): bad, ("a",): 1.0},
+            lambda bad: np.array([[1.0, bad], [0.0, 1.0]]),
+            lambda bad: dimod.BinaryQuadraticModel(
+                {"a": 1.0, "b": 1.0}, {("a", "b"): bad}, 0.0, dimod.Vartype.BINARY
+            ),
+            lambda bad: dimod.BinaryPolynomial(
+                {frozenset({"a", "b"}): bad}, dimod.Vartype.BINARY
+            ),
+        ],
+        ids=["dict", "matrix", "bqm", "polynomial"],
+    )
+    def test_non_finite_coefficient_raises(self, problem, bad):
+        with pytest.raises(ValueError, match="must be finite"):
+            normalize_binary_polynomial_problem(problem(bad))
+
+    def test_summed_infinities_raise(self):
+        with pytest.raises(ValueError, match="must be finite"):
+            normalize_binary_polynomial_problem({(0, 1): math.inf, (1, 0): -math.inf})
+
+    def test_matrix_entries_overflowing_when_summed_raise(self):
+        with pytest.raises(
+            ValueError,
+            match=exact_match("Coefficient of term (0, 1) must be finite, got inf."),
+        ):
+            normalize_binary_polynomial_problem(np.array([[0.0, 1e308], [1e308, 0.0]]))
+
+    def test_non_finite_message_names_sorted_term(self):
+        with pytest.raises(
+            ValueError,
+            match=exact_match("Coefficient of term (1, 10) must be finite, got inf."),
+        ):
+            normalize_binary_polynomial_problem({(10, 1): math.inf})
+
+    def test_non_finite_message_names_constant_term(self):
+        with pytest.raises(
+            ValueError,
+            match=exact_match("Coefficient of constant term must be finite, got nan."),
+        ):
+            normalize_binary_polynomial_problem({(): math.nan, (0,): 1.0})
+
 
 class TestCompileProblem:
     def test_diagonal_qubo(self):

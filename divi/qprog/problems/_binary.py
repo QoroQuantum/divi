@@ -38,6 +38,7 @@ from divi.hamiltonians._ising import (
 from divi.hamiltonians._polynomial import (
     _binary_polynomial_gradient,
     _evaluate_binary_polynomial,
+    _format_term_label,
     _sum_poly_rows_exactly_jit,
     _sum_poly_rows_jit,
 )
@@ -134,10 +135,20 @@ def _ordered_bqm(bqm, variables):
 
 
 def _combine_polynomial_terms(cost_canonical, penalty_canonical, penalty_weight: float):
-    """Return objective + penalty_weight * penalty in canonical term form."""
+    """Return objective + penalty_weight * penalty in canonical term form.
+
+    Raises:
+        ValueError: If a combined coefficient overflows.
+    """
     terms = dict(cost_canonical.terms)
     for term_key, coeff in penalty_canonical.terms.items():
         combined = float(terms.get(term_key, 0.0)) + penalty_weight * float(coeff)
+        if not math.isfinite(combined):
+            raise ValueError(
+                "Objective plus penalty_weight * penalty overflows at "
+                f"{_format_term_label(term_key)}; reduce penalty_weight or rescale "
+                "the coefficients."
+            )
         if combined == 0.0:
             terms.pop(term_key, None)
         else:
@@ -403,14 +414,13 @@ class BinaryOptimizationProblem(QAOAProblem):
     def _parse_assignments(self, bitstrings: Sequence[str]) -> npt.NDArray[np.uint8]:
         """``(len(bitstrings), n_decision_vars)`` 0/1 array of assignments."""
         n_vars = len(self._decision_vars)
-        try:
-            return _convert_bitstrings_to_array(bitstrings, n_vars)
-        except ValueError:
-            wrong = next(b for b in bitstrings if len(b) != n_vars)
+        wrong = next((b for b in bitstrings if len(b) != n_vars), None)
+        if wrong is not None:
             raise ValueError(
                 f"Expected an assignment of {n_vars} bits, one per decision "
                 f"variable, got {len(wrong)}."
-            ) from None
+            )
+        return _convert_bitstrings_to_array(bitstrings, n_vars)
 
     @cached_property
     def _decision_columns(self) -> npt.NDArray[np.intp]:
@@ -548,11 +558,15 @@ class BinaryOptimizationProblem(QAOAProblem):
         """The multilinear part, compiled in canonical variable order, and the
         constraint penalties as ``penalty_weight * Σ (forms @ x - targets)²``."""
         order = self._canonical_problem.variable_order
-        terms: dict[tuple, float] = {(v,): 0.0 for v in order}
-        for term, coeff in self._objective_canonical_problem.terms.items():
-            terms[term] = terms.get(term, 0.0) + coeff
-        for term, coeff in self._extra_penalty_terms.items():
-            terms[term] = terms.get(term, 0.0) + self._penalty_weight * coeff
+        if self._extra_penalty is None:
+            combined = dict(self._objective_canonical_problem.terms)
+        else:
+            combined = _combine_polynomial_terms(
+                self._objective_canonical_problem,
+                self._extra_penalty,
+                self._penalty_weight,
+            )
+        terms = {**{(v,): 0.0 for v in order}, **combined}
         multilinear = normalize_binary_polynomial_problem(terms, variable_order=order)
         forms = self._build_rows(
             coefficients for coefficients, _ in self._constraint_forms
@@ -673,6 +687,25 @@ class BinaryOptimizationProblem(QAOAProblem):
     def metadata(self) -> dict[str, Any]:
         """Encoding metadata from the Ising conversion (e.g. quadratization aux info)."""
         return self._ising.encoding.metadata or {}
+
+    @property
+    def decision_variables(self) -> tuple[Hashable, ...]:
+        """The problem's variables in canonical order, without constraint slack or
+        quadratization ancilla qubits."""
+        return self._decision_vars
+
+    def complete_assignment(self, assignment: str) -> str:
+        """Bits of ``canonical_problem.variable_order`` for a decision assignment.
+
+        The decision bits are ``assignment``'s, and constraint slack takes its
+        penalty-minimising value. Quadratization ancilla qubits are not included.
+
+        Raises:
+            ValueError: If ``assignment`` is not one binary digit per decision
+                variable.
+        """
+        self._parse_assignments([assignment])
+        return "".join(map(str, self._complete_bits(assignment)))
 
     @property
     def canonical_problem(self):
