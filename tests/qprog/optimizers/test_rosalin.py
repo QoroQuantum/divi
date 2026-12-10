@@ -428,7 +428,7 @@ def test_rosalin_converges_on_parameter_shift_objective():
 
     result = optimizer.optimize(_parameter_shift_cost, initial, max_iterations=150)
 
-    assert result.fun[0] < np.sum(np.cos(initial))
+    assert result.fun < np.sum(np.cos(initial))
     assert np.sum(np.cos(result.x)) < -2.8
 
 
@@ -463,7 +463,7 @@ def test_rosalin_returns_last_evaluated_iterate_instead_of_noisy_minimum():
     )
 
     np.testing.assert_allclose(result.x, callbacks[-1].x[0])
-    assert result.fun == pytest.approx([100.0])
+    assert result.fun == pytest.approx(100.0)
     assert callbacks[-1].track_best is False
 
 
@@ -489,7 +489,7 @@ def test_rosalin_measures_its_final_iterate_with_the_declared_shots():
     expected_x = callbacks[-1].x[0] + 0.1 * np.sin(callbacks[-1].x[0])
     np.testing.assert_allclose(final_params[0], expected_x)
     np.testing.assert_allclose(result.x, expected_x)
-    assert result.fun == pytest.approx([np.sum(np.cos(expected_x))])
+    assert result.fun == pytest.approx(np.sum(np.cos(expected_x)))
     assert result.shots_used == callbacks[-1].shots_used
 
 
@@ -652,7 +652,6 @@ def test_rosalin_runs_through_vqe(
 
     assert 1 <= len(vqe.losses_history) <= 3
     assert np.isfinite(vqe.best_loss)
-    assert vqe.best_loss == pytest.approx(vqe.optimize_result.fun[0])
     assert vqe.optimize_result.shots_used <= optimizer.total_shots
     result = vqe.optimize_result
     # The final measurement draws the backend's shot count outside the budget.

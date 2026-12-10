@@ -264,12 +264,14 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         """Raw result object returned by the underlying optimizer, or ``None``
         before :meth:`run` is called.
 
-        Always populated after :meth:`run` completes. ``success`` is ``True``
-        only when a convergence test passed: the optimizer's own, or early
-        stopping on the gradient criterion. Spending the iterations, any other
-        early stop and cancellation give ``False``; the ``message`` field says
-        how the run ended. It carries no ``nit``: ``current_iteration`` counts
-        the program's iterations.
+        Always populated after :meth:`run` completes. ``x`` is the best
+        parameter set, ``fun`` its loss; ``nfev`` and ``njev`` count the run's
+        evaluations and ``gradient_method`` names its gradients'. ``success`` is
+        ``True`` only when a convergence test passed: the optimizer's own, or
+        early stopping on the gradient criterion. Spending the iterations, any
+        other early stop and cancellation give ``False``; the ``message`` field
+        says how the run ended. It carries no ``nit``: ``current_iteration``
+        counts the program's iterations.
 
         See :class:`scipy.optimize.OptimizeResult` for the full specification.
         """
@@ -1392,6 +1394,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         iterations_remaining = self.max_iterations - self.current_iteration
         last_checkpointed_iteration: int | None = None
+        nfev = 0
+        njev = 0
+        gradient_method: str | None = None
 
         def checkpoint_last_iteration():
             if (
@@ -1413,7 +1418,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         def cost_fn(
             params, *, shots=None, estimator_samples=None, return_variance=False
         ):
+            nonlocal nfev
             count_evaluation()
+            nfev += len(np.atleast_2d(params))
 
             values_map = self._evaluate_cost_param_sets(
                 np.atleast_2d(params),
@@ -1459,14 +1466,22 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 )
             )
 
+            nonlocal njev, gradient_method
+            njev += 1
             if jac_fn is not None:
+                gradient_method = "parameter_shift"
                 return record_gradient(jac_fn(params))
             (grads,) = self._evaluate_gradients(params)
+            gradient_method = self._gradient_method
             return record_gradient(grads)
 
         def value_and_jac(params, *, shots=None):
+            nonlocal nfev, njev, gradient_method
             count_evaluation()
+            nfev += 1
+            njev += 1
             losses, (grads,) = self._evaluate_losses_and_gradients(params, shots=shots)
+            gradient_method = self._gradient_method
             return losses.item(), record_gradient(grads)
 
         def _iteration_counter(intermediate_result: OptimizeResult):
@@ -1571,14 +1586,26 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             self.total_circuit_count,
             self.total_backend_jobs,
         )
+
+        def complete_result(result: OptimizeResult) -> None:
+            has_best = np.isfinite(self._best_loss)
+            result.update(
+                x=(self._best_params if has_best else self._final_params).copy(),
+                fun=float(self._best_loss),
+                nfev=nfev,
+                njev=njev,
+                gradient_method=gradient_method,
+                device_shots_used=self.total_device_shots - resource_start[0],
+                circuits_used=self.total_circuit_count - resource_start[1],
+                backend_jobs_used=self.total_backend_jobs - resource_start[2],
+            )
+
         try:
             try:
                 self.optimize_result = self.optimizer.optimize(**optimize_kwargs)
             except StopIteration:
                 reason = self._stop_reason.value if self._stop_reason else "Stopped"
                 self.optimize_result = OptimizeResult(
-                    x=np.atleast_2d(self._best_params),
-                    fun=np.atleast_1d(self._best_loss),
                     success=self._stop_reason in CONVERGENCE_REASONS,
                     message=f"Early stopping: {reason}",
                 )
@@ -1588,12 +1615,8 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 # the signal handler as the documented hard-abort path,
                 # and intercepting it would defeat that.
                 message = "Cancelled by user"
-                self.optimize_result = OptimizeResult(
-                    x=np.atleast_2d(self._best_params),
-                    fun=np.atleast_1d(self._best_loss),
-                    success=False,
-                    message=message,
-                )
+                self.optimize_result = OptimizeResult(success=False, message=message)
+                complete_result(self.optimize_result)
                 raise ExecutionCancelledError(message) from exc
             else:
                 # A run counts as a success only if the optimizer says it converged.
@@ -1604,19 +1627,13 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 if (reason := self.optimize_result.get("stop_reason")) is not None:
                     self._stop_reason = reason
 
-                # Set _best_params from final result (source of truth); a
-                # non-finite loss never wins (falls back to the
-                # iteration-tracked best when every final loss is non-finite).
-                x = np.atleast_2d(self.optimize_result.x)
-                best_idx = argmin_finite(self.optimize_result.fun)
-                if best_idx is not None:
-                    self._best_params = x[best_idx].copy()
-                    self._best_loss = float(
-                        np.asarray(self.optimize_result.fun).ravel()[best_idx]
-                    )
-                self._final_params = np.atleast_1d(
-                    np.asarray(self.optimize_result.x).squeeze()
-                )
+                # The final result is the source of truth unless its loss is
+                # non-finite; then the iteration-tracked best stands.
+                x = np.asarray(self.optimize_result.x, dtype=np.float64)
+                if np.isfinite(self.optimize_result.fun):
+                    self._best_params = x.copy()
+                    self._best_loss = float(self.optimize_result.fun)
+                self._final_params = x.copy()
         except Exception:
             try:
                 checkpoint_last_iteration()
@@ -1627,13 +1644,5 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 )
             raise
 
-        self.optimize_result.device_shots_used = (
-            self.total_device_shots - resource_start[0]
-        )
-        self.optimize_result.circuits_used = (
-            self.total_circuit_count - resource_start[1]
-        )
-        self.optimize_result.backend_jobs_used = (
-            self.total_backend_jobs - resource_start[2]
-        )
+        complete_result(self.optimize_result)
         checkpoint_last_iteration()

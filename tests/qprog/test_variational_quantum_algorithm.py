@@ -21,7 +21,7 @@ from scipy.optimize import OptimizeResult
 from divi.backends import MaestroConfig
 from divi.circuits import MetaCircuit
 from divi.circuits.zne import ZNE
-from divi.exceptions import ExecutionCancelledError
+from divi.exceptions import ExecutionCancelledError, VJPUnavailableError
 from divi.hamiltonians.trotterization import QDrift
 from divi.pipeline import (
     CircuitPreprocessor,
@@ -153,6 +153,14 @@ class SampleVQAProgram(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         self.checkpointed_value = state.get("checkpointed_value")
 
 
+def _build_final_result(iterate):
+    """The final result an optimizer returns after ``iterate``: its best member,
+    with a 1-D ``x`` and a float ``fun``."""
+    losses = np.asarray(iterate.fun, dtype=np.float64).ravel()
+    best = int(np.argmin(losses))
+    return OptimizeResult(x=np.atleast_2d(iterate.x)[best], fun=float(losses[best]))
+
+
 class BaseVariationalQuantumAlgorithmTest:
     """Base test class for VariationalQuantumAlgorithm functionality."""
 
@@ -166,9 +174,7 @@ class BaseVariationalQuantumAlgorithmTest:
         mock_optimizer.n_param_sets = n_param_sets
         mock_optimizer.has_resume_state = False
         # No finite cost, so the program keeps the iterate its callback tracked.
-        mock_optimizer.optimize.return_value = OptimizeResult(
-            x=np.zeros(4), fun=np.array([np.nan])
-        )
+        mock_optimizer.optimize.return_value = OptimizeResult(x=np.zeros(4), fun=np.nan)
         return mock_optimizer
 
     def _create_program_with_mock_optimizer(self, mocker, **kwargs):
@@ -599,7 +605,7 @@ class TestParametersBehavior(BaseVariationalQuantumAlgorithmTest):
             loss = cost_fn(final_params)
             result = OptimizeResult(x=final_params, fun=np.array([loss]))
             callback_fn(result)
-            return result
+            return _build_final_result(result)
 
         mock_optimizer.optimize.side_effect = mock_optimize_logic
         program.optimizer = mock_optimizer
@@ -843,6 +849,23 @@ def test_run_reports_how_a_spent_budget_ended(
     assert "nit" not in program.optimize_result
 
 
+def _record_cost_calls(mocker, optimizer):
+    """The parameter sets, one 2-D array per call, that ``optimizer`` hands its
+    cost function."""
+    calls = []
+    optimize = optimizer.optimize
+
+    def optimize_recording(cost_fn, **kwargs):
+        def record(params, **cost_kwargs):
+            calls.append(np.atleast_2d(params))
+            return cost_fn(params, **cost_kwargs)
+
+        return optimize(record, **kwargs)
+
+    mocker.patch.object(optimizer, "optimize", side_effect=optimize_recording)
+    return calls
+
+
 class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
     """Test suite for the integration of the run method's components."""
 
@@ -860,7 +883,7 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
                 result = OptimizeResult(x=params, fun=actual_loss)
                 callback_fn(result)
                 last_result = result
-            return last_result
+            return _build_final_result(last_result)
 
         mock_optimizer.optimize.side_effect = mock_optimize_logic
         program.optimizer = mock_optimizer
@@ -1295,6 +1318,8 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
         program.run(perform_final_computation=False)
 
         assert program.optimize_result.success is False
+        np.testing.assert_array_equal(program.optimize_result.x, np.zeros(4))
+        assert program.optimize_result.fun == np.inf
         assert len(program.losses_history) == 1
         with pytest.warns(
             UserWarning, match="best_loss is inf: no finite loss was recorded"
@@ -1302,6 +1327,30 @@ class TestRunIntegration(BaseVariationalQuantumAlgorithmTest):
             assert program.best_loss == np.inf
         assert len(record) == 1
         assert record[0].filename == __file__
+
+    def test_nfev_counts_every_member_of_a_population(self, default_test_simulator):
+        program = metric_compatible_vqe(
+            default_test_simulator,
+            MonteCarloOptimizer(population_size=4, n_best_sets=1),
+        )
+
+        program.run(max_iterations=3, perform_final_computation=False)
+
+        result = program.optimize_result
+        assert (result.nfev, result.njev, result.gradient_method) == (12, 0, None)
+        assert result.x.shape == (program.n_params,)
+        assert type(result.fun) is float
+
+    def test_nfev_counts_each_cost_evaluation_of_a_scipy_method(
+        self, mocker, default_test_simulator
+    ):
+        optimizer = ScipyOptimizer(ScipyMethod.COBYLA)
+        calls = _record_cost_calls(mocker, optimizer)
+        program = metric_compatible_vqe(default_test_simulator, optimizer)
+
+        program.run(max_iterations=3, perform_final_computation=False)
+
+        assert program.optimize_result.nfev == sum(map(len, calls)) > 0
 
     def test_min_losses_per_iteration_returns_python_floats(self, mocker):
         program = self._create_program_with_mock_optimizer(mocker)
@@ -1452,9 +1501,7 @@ class TestCheckpointing:
             # Return final result
             final_x = result_x if result_x is not None else np.zeros(4)
             final_fun = result_fun if result_fun is not None else 0.5
-            if isinstance(final_x, np.ndarray) and final_x.ndim == 2:
-                final_x = final_x[0]
-            return OptimizeResult(x=final_x, fun=final_fun)
+            return _build_final_result(OptimizeResult(x=final_x, fun=final_fun))
 
         return mock_optimize
 
@@ -2562,7 +2609,7 @@ class TestPropertyWarnings(BaseVariationalQuantumAlgorithmTest):
         program.max_iterations = 1
         start = np.array([[0.1, 0.2, 0.3, 0.4]])
         program.optimizer.optimize = mocker.Mock(
-            return_value=OptimizeResult(x=start, fun=np.array([-0.5]), nit=0)
+            return_value=OptimizeResult(x=start[0], fun=-0.5, nit=0)
         )
 
         program.run(initial_params=start, perform_final_computation=False)
@@ -2586,7 +2633,7 @@ class TestPropertyWarnings(BaseVariationalQuantumAlgorithmTest):
             loss = cost_fn(final_params)
             result = OptimizeResult(x=final_params, fun=np.array([loss]))
             callback_fn(result)
-            return result
+            return _build_final_result(result)
 
         program.optimizer.optimize = mocker.Mock(side_effect=mock_optimize_logic)
 
@@ -2972,7 +3019,7 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
                 result = OptimizeResult(x=params, fun=np.array([loss_value]))
                 callback_fn(result)
                 last_result = result
-            return last_result
+            return _build_final_result(last_result)
 
         mock_optimizer.optimize.side_effect = mock_optimize_logic
         program.optimizer = mock_optimizer
@@ -3063,7 +3110,7 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
                 result = OptimizeResult(x=params, fun=actual_loss)
                 callback_fn(result)
                 last_result = result
-            return last_result
+            return _build_final_result(last_result)
 
         mock_optimizer.optimize.side_effect = mock_optimize_logic
         program.optimizer = mock_optimizer
@@ -3433,6 +3480,33 @@ class TestGradientFunction(BaseVariationalQuantumAlgorithmTest):
             atol=1e-9,
         )
 
+    @pytest.mark.parametrize(
+        "simulation_type, refuse_adjoint, method",
+        [
+            ("Statevector", False, "adjoint"),
+            ("MatrixProductState", False, "parameter_shift"),
+            ("Statevector", True, "parameter_shift"),
+        ],
+        ids=["adjoint", "shift-rule", "refused-adjoint"],
+    )
+    def test_gradient_method_names_how_the_gradients_were_computed(
+        self, mocker, make_maestro_simulator, simulation_type, refuse_adjoint, method
+    ):
+        backend = make_maestro_simulator(
+            maestro_config=MaestroConfig(simulation_type=simulation_type)
+        )
+        if refuse_adjoint:
+            mocker.patch.object(
+                backend, "submit_vjp", side_effect=VJPUnavailableError("refused")
+            )
+        program = _gradient_vqe(backend)
+
+        program.run(max_iterations=2, perform_final_computation=False)
+
+        result = program.optimize_result
+        assert result.njev == result.nfev > 0
+        assert result.gradient_method == method
+
     def test_stochastic_trotterisation_still_refuses_a_gradient(
         self, default_test_simulator
     ):
@@ -3545,6 +3619,17 @@ def _iterations(*steps, final=None, then=None):
         return OptimizeResult(x=x[0], fun=fun[0])
 
     return script
+
+
+def _evaluate_then(script):
+    """``script`` preceded by a cost evaluation of two sets and one gradient."""
+
+    def evaluate(cost_fn, callback_fn, kwargs):
+        cost_fn(np.zeros((2, 4)))
+        kwargs["jac"](np.zeros(4))
+        return script(cost_fn, callback_fn, kwargs)
+
+    return evaluate
 
 
 def _scripted_program(mocker, backend, script, *, loss=-0.5, **kwargs):
@@ -3739,8 +3824,8 @@ def test_interrupted_run_records_the_best_so_far(
     mocker, mock_backend, case, message, iterations
 ):
     """However the optimizer is interrupted, ``optimize_result`` reports the best
-    iterate seen and the program counts the iterations spent, leaving the row's
-    terminal status to the run scope's owner."""
+    iterate seen and the evaluations spent, and the program counts the iterations
+    spent, leaving the row's terminal status to the run scope's owner."""
     steps = [(_X0, [0.3], {}), (_X1, [0.3], {})]
     kwargs = {}
     if case == "stop-iteration":
@@ -3749,7 +3834,13 @@ def test_interrupted_run_records_the_best_so_far(
         script = _iterations(*steps)
     if case == "patience":
         kwargs["early_stopping"] = EarlyStopping(patience=1)
-    program = _scripted_program(mocker, mock_backend, script, **kwargs)
+    program = _scripted_program(
+        mocker,
+        mock_backend,
+        _evaluate_then(script),
+        evaluators={"jac": lambda params: np.zeros(4)},
+        **kwargs,
+    )
     events = []
     expected = (
         pytest.raises(ExecutionCancelledError, match=message)
@@ -3762,8 +3853,11 @@ def test_interrupted_run_records_the_best_so_far(
         program.run(perform_final_computation=False)
 
     result = program.optimize_result
-    np.testing.assert_array_equal(result.x, _X0)
-    np.testing.assert_array_equal(result.fun, [0.3])
+    np.testing.assert_array_equal(result.x, _X0[0])
+    assert type(result.fun) is float
+    assert result.fun == 0.3
+    assert (result.nfev, result.njev) == (2, 1)
+    assert result.gradient_method == "parameter_shift"
     assert program.current_iteration == iterations
     assert "nit" not in result
     assert result.success is False
@@ -3812,7 +3906,7 @@ def test_an_optimizer_reason_ends_training(mocker, mock_backend):
         (_X0, [0.3], {}),
         final=OptimizeResult(
             x=_X0[0],
-            fun=np.array([0.3]),
+            fun=0.3,
             success=False,
             stop_reason=StopReason.SHOT_BUDGET_EXHAUSTED,
             message="Optimisation terminated: total_shots budget exhausted.",

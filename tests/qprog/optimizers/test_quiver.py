@@ -339,7 +339,7 @@ def test_quiver_falls_back_for_partial_variance_signatures():
             max_iterations=5,
             rng=np.random.default_rng(0),
         )
-        assert np.isfinite(result.fun[0])
+        assert np.isfinite(result.fun)
 
 
 @pytest.mark.parametrize(
@@ -400,7 +400,7 @@ def test_quiver_blocking_converges_on_sphere():
         max_iterations=200,
         rng=np.random.default_rng(0),
     )
-    assert result.fun[0] < 0.1
+    assert result.fun < 0.1
 
 
 def test_quiver_exact_loss_spends_one_extra_evaluation_per_step():

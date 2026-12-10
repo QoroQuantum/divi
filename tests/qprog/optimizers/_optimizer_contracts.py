@@ -83,7 +83,7 @@ def verify_optimizer_descends_from_initial(
         cost_fn, initial_params, max_iterations=20, rng=np.random.default_rng(7)
     )
 
-    assert float(np.atleast_1d(result.fun)[0]) < initial_cost
+    assert result.fun < initial_cost
 
 
 def verify_callback_results_are_consistent(
@@ -234,7 +234,8 @@ def verify_gradient_final_result_shape(
     )
 
     assert result.x.shape == (3,)
-    assert np.isfinite(result.fun[0])
+    assert isinstance(result.fun, float)
+    assert np.isfinite(result.fun)
 
 
 def verify_gradient_reset_allows_reuse(
@@ -257,7 +258,7 @@ def verify_gradient_reset_allows_reuse(
         **optimize_kwargs,
     )
 
-    assert np.isfinite(result.fun[0])
+    assert np.isfinite(result.fun)
 
 
 def _median_descent_ratio(

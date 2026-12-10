@@ -263,7 +263,7 @@ def test_qng_stops_at_its_best_iterate_on_a_non_finite_gradient():
         "`max_step_norm`."
     )
     assert result.nit < 40
-    assert result.fun[0] <= rosenbrock(start)
+    assert result.fun <= rosenbrock(start)
     assert np.all(np.isfinite(result.x))
 
 

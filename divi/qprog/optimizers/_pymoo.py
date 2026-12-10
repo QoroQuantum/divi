@@ -231,7 +231,9 @@ class PymooOptimizer(CheckpointableOptimizer):
             if callback_fn:
                 callback_fn(OptimizeResult(x=evaluated_X, fun=curr_losses))
 
-        return build_unconverged_result(es.result.xbest, es.result.fbest, es.countiter)
+        # CMA-ES records no best while every loss is non-finite.
+        best = es.result.xbest if es.result.xbest is not None else es.mean
+        return build_unconverged_result(best, es.result.fbest, es.countiter)
 
     @staticmethod
     def _optimize_pymoo(
@@ -259,7 +261,7 @@ class PymooOptimizer(CheckpointableOptimizer):
         result = algo.result()
 
         # nit should represent total iterations completed (n_gen is 1-indexed)
-        return build_unconverged_result(result.X, result.F, algo.n_gen - 1)
+        return build_unconverged_result(result.X, result.F[0], algo.n_gen - 1)
 
     def optimize(
         self,

@@ -279,7 +279,7 @@ def test_spsa_converges_on_sphere(recwarn):
         max_iterations=200,
         rng=np.random.default_rng(0),
     )
-    assert result.fun[0] < 0.05
+    assert result.fun < 0.05
     assert result.x.shape == (3,)
     assert "stop_reason" not in result
     assert count_divergence_warnings(recwarn) == 0
@@ -400,7 +400,7 @@ def test_ignores_jac_and_metric_fn(optimizer_cls, config):
         jac=lambda x: 1 / 0,
         metric_fn=lambda x: 1 / 0,
     )
-    assert np.isfinite(result.fun[0])
+    assert np.isfinite(result.fun)
 
 
 _SINGLE_STEP_CASES = [
@@ -431,7 +431,7 @@ def test_a_final_improving_step_is_returned_as_best(
         rng=np.random.default_rng(0),
         **optimize_kwargs,
     )
-    assert result.fun[0] < _sphere(start)
+    assert result.fun < _sphere(start)
     assert not np.allclose(result.x, start)
 
 
@@ -503,7 +503,7 @@ def test_optimize_draws_its_own_rng_when_none_is_given(
         max_iterations=2,
         **optimize_kwargs,
     )
-    assert np.isfinite(result.fun[0])
+    assert np.isfinite(result.fun)
 
 
 @_over_family
@@ -743,7 +743,7 @@ def test_an_all_nan_cost_reports_failure_rather_than_an_infinite_loss(
     assert result.stop_reason is StopReason.NON_FINITE
     assert result.message == NO_FINITE_COST.format(nit=10)
     assert result.nit == 10
-    np.testing.assert_array_equal(result.fun, [np.inf])
+    assert result.fun == np.inf
     np.testing.assert_array_equal(result.x, start)
     assert result.x.dtype == np.float64
 
@@ -1020,7 +1020,7 @@ def test_qnspsa_fidelity_path_converges_with_quadratic_overlap_model():
         fidelity_fn=_quadratic_fidelity(metric),
         rng=np.random.default_rng(2),
     )
-    assert result.fun[0] < 0.05
+    assert result.fun < 0.05
 
 
 @pytest.mark.parametrize(

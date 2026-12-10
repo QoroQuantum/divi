@@ -92,7 +92,7 @@ def test_one_sweep_reaches_the_global_minimum_of_one_parameter(omega, order):
         max_iterations=1,
     )
 
-    assert result.fun[0] == pytest.approx(values.min(), abs=1e-8)
+    assert result.fun == pytest.approx(values.min(), abs=1e-8)
     phase = np.angle(np.exp(1j * omega * (result.x[0] - grid[np.argmin(values)])))
     assert phase == pytest.approx(0.0, abs=1e-3)
 
@@ -122,7 +122,7 @@ def test_defaults_to_unit_frequencies_without_a_parameter_space():
     result = RotosolveOptimizer().optimize(cost_fn, np.zeros(3), max_iterations=1)
 
     assert [batch.shape for batch in calls] == [(3, 3)] * 3 + [(1, 3)]
-    assert result.fun[0] == pytest.approx(-3.0, abs=1e-12)
+    assert result.fun == pytest.approx(-3.0, abs=1e-12)
 
 
 def test_reported_cost_is_measured_at_the_reported_parameters():

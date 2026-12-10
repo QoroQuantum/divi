@@ -401,7 +401,8 @@ class CircuitPipeline:
         when every operation is affine and the seeds are given, so no forward run
         is made, and after a forward run otherwise. If it does not, they come from
         the parameter-shift rule, every shifted point in one submission, whose
-        centre also gives the result.
+        centre also gives the result. ``env.artifacts["gradient_method"]``
+        records which: ``"adjoint"`` or ``"parameter_shift"``.
 
         Args:
             initial_spec: Input for the spec stage.
@@ -436,9 +437,11 @@ class CircuitPipeline:
                     run, gradients, _ = self._differentiate_by_adjoint(
                         plan, initial_spec, env, centre, seeds
                     )
+                    env.artifacts["gradient_method"] = "adjoint"
                     return run.result, gradients[:, 0]
                 except VJPUnavailableError:
                     pass
+            env.artifacts["gradient_method"] = "parameter_shift"
             return self._differentiate_by_shifts(
                 plan,
                 initial_spec,

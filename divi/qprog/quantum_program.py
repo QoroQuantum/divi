@@ -167,6 +167,7 @@ class QuantumProgram(ABC):
         self._total_backend_jobs = 0
         self._total_run_time = 0.0
         self._last_cost_variance = None
+        self._gradient_method: str | None = None
         self._evaluation_counter = 0
         # Results derived from the program's parameters: one entry per result
         # (e.g. "best_probs"), each written by one class; empty until computed.
@@ -510,6 +511,8 @@ class QuantumProgram(ABC):
         self._total_backend_jobs += env.artifacts["backend_jobs"]
         self._total_run_time += env.artifacts["run_time"]
         self._last_cost_variance = env.artifacts.get("cost_variance")
+        if (method := env.artifacts.get("gradient_method")) is not None:
+            self._gradient_method = method
 
     # ------------------------------------------------------------------ #
     # Spec stage + seed (the program contract)

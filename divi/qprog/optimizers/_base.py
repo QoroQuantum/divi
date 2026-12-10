@@ -36,8 +36,8 @@ def argmin_finite(values: npt.ArrayLike) -> int | None:
 
 
 def build_unconverged_result(
-    x: Any,
-    fun: npt.ArrayLike | None,
+    x: npt.ArrayLike,
+    fun: float | None,
     nit: int,
     *,
     stop_reason: StopReason | None = None,
@@ -46,11 +46,11 @@ def build_unconverged_result(
 ) -> OptimizeResult:
     """The result of a run that ended without a convergence test passing.
 
-    Without a ``stop_reason``, a ``fun`` holding no finite cost, or ``None`` for
-    none recorded, gets :attr:`StopReason.NON_FINITE`.
+    Without a ``stop_reason``, a non-finite ``fun``, or ``None`` for none
+    recorded, gets :attr:`StopReason.NON_FINITE`.
     """
-    fun = np.atleast_1d(np.asarray(fun, dtype=np.float64))
-    if stop_reason is None and not np.isfinite(fun).any():
+    loss = float("nan") if fun is None else float(fun)
+    if stop_reason is None and not np.isfinite(loss):
         stop_reason = StopReason.NON_FINITE
         message = (
             f"Optimisation failed: no finite cost value was observed in {nit} "
@@ -59,7 +59,12 @@ def build_unconverged_result(
     if stop_reason is not None:
         fields["stop_reason"] = stop_reason
     return OptimizeResult(
-        x=x, fun=fun, nit=nit, success=False, message=message, **fields
+        x=np.asarray(x, dtype=np.float64),
+        fun=loss,
+        nit=nit,
+        success=False,
+        message=message,
+        **fields,
     )
 
 
@@ -126,11 +131,10 @@ class Optimizer(ABC):
                   further keyword arguments.
 
         Returns:
-            OptimizeResult whose ``x`` is the single best parameter set as a 1-D
-            array of shape ``(n_params,)``. (The per-iteration ``callback_fn``
-            receives a 2-D ``x`` of shape ``(n_param_sets, n_params)``; only the
-            final result is 1-D.) ``success`` is ``True`` only when a convergence
-            test passed, and ``stop_reason`` carries a
+            OptimizeResult whose ``x`` is the best parameter set, shape
+            ``(n_params,)``, and ``fun`` its loss as a float; ``callback_fn``
+            receives ``x`` of shape ``(n_param_sets, n_params)``. ``success`` is
+            ``True`` only when a convergence test passed, and ``stop_reason`` carries a
             :class:`~divi.qprog.StopReason` when the run ended early or failed.
             A ``StopIteration`` raised by ``callback_fn`` propagates.
         """

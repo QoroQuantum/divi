@@ -333,8 +333,8 @@ def test_optimize_converges_on_quadratic():
         metric_fn=lambda x: a_matrix,
     )
 
-    np.testing.assert_allclose(result.x.squeeze(), [0.0, 0.0], atol=1e-8)
-    assert result.fun[0] == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(result.x, [0.0, 0.0], atol=1e-8)
+    assert result.fun == pytest.approx(0.0, abs=1e-12)
 
 
 def test_an_indefinite_metric_stops_the_run_at_its_best_iterate():

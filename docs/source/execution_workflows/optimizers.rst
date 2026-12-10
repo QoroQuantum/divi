@@ -202,13 +202,21 @@ The loss history is described under
 returned by the underlying optimizer is available as ``optimize_result``, which
 exposes diagnostics such as:
 
-- ``nfev`` – number of cost-function evaluations
-- ``njev`` – number of Jacobian (gradient) evaluations (gradient-based optimizers)
+- ``x`` – the best parameter set, shape ``(n_params,)``; without a finite loss,
+  the optimizer's last point, and empty if cancelled before any evaluation
+- ``fun`` – its loss, a float (``inf`` without a finite loss)
+- ``nfev`` – parameter sets whose loss was evaluated
+- ``njev`` – parameter sets whose loss gradient was evaluated
+- ``gradient_method`` – ``"adjoint"`` or ``"parameter_shift"``, or ``None``
+  without gradients
 - ``success`` – whether a convergence test passed (see above)
 - ``message`` – convergence or termination message
 
-The program's ``current_iteration`` counts its iterations across every
-``run()``; ``optimize_result`` carries no ``nit``.
+Metric and fidelity evaluations of natural-gradient optimizers count in
+neither ``nfev`` nor ``njev``. Every count covers the latest ``run()`` alone,
+as do ``circuits_used``, ``device_shots_used`` and ``backend_jobs_used``. The
+program's ``current_iteration`` counts its iterations across every ``run()``;
+``optimize_result`` carries no ``nit``.
 
 .. skip: next
 

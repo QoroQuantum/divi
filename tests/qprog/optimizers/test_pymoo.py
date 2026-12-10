@@ -522,7 +522,7 @@ def test_de_never_loses_its_best_set():
             optimizer, initial=None if evaluated else initial, max_iterations=1
         )
         evaluated.extend(populations)
-        best.append(result.fun.item())
+        best.append(result.fun)
 
     assert best == sorted(best, reverse=True)
     assert best[-1] == pytest.approx(
