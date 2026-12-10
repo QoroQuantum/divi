@@ -44,6 +44,7 @@ from divi.qprog.problems import (
     BinaryOptimizationProblem,
     CommunityDecomposer,
     GraphPartitioningConfig,
+    LinearConstraint,
     MaxCliqueProblem,
     MaxCutProblem,
     QAOAProblem,
@@ -62,6 +63,7 @@ from tests.qprog.problems._helpers import (
     make_bqm_minimize,
     make_decomposed_problem,
     make_known_qubo_bqm,
+    make_one_of_two_problem,
     make_zero_offset_bqm,
     seed_zero_one_best_probs,
 )
@@ -157,6 +159,38 @@ class TestBinaryOptimizationProblem:
         assert problem.canonical_problem.variable_order == (0, 1)
         assert problem.compute_energy("01") == -1.0
         assert problem.compute_energy("11") == 0.0
+
+    def test_nonzero_penalty_is_infeasible(self):
+        problem = make_one_of_two_problem()
+
+        assert [b for b in ("00", "01", "10", "11") if problem.is_feasible(b)] == [
+            "01",
+            "10",
+        ]
+
+    def test_penalty_without_its_constant_warns(self):
+        """A matrix cannot hold the constant of (x0 + x1 - 1)²."""
+        problem = make_one_of_two_problem(np.array([[-1.0, 2.0], [0.0, -1.0]]))
+
+        with pytest.warns(UserWarning, match="The penalty is negative"):
+            problem.is_feasible("01")
+
+    def test_a_small_penalty_term_is_not_lost_next_to_a_large_one(self):
+        problem = make_one_of_two_problem({(0,): 1e6, (1,): 1e-4})
+
+        assert not problem.is_feasible("01")
+        assert problem.is_feasible("00")
+
+    def test_constraints_and_penalty_must_both_hold(self):
+        problem = BinaryOptimizationProblem(
+            np.diag([-1.0, -2.0, -3.0]),
+            constraints=[LinearConstraint([1, 1, 1], "<=", 2)],
+            penalty={(0, 1): 1.0},
+        )
+
+        assert problem.is_feasible("011" + "00")
+        assert not problem.is_feasible("110" + "00")
+        assert not problem.is_feasible("111" + "00")
 
     def test_penalty_weight_must_be_finite(self):
         with pytest.raises(ValueError, match="penalty_weight must be finite"):

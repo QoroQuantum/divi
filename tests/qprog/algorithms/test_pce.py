@@ -51,6 +51,7 @@ from tests.qprog.problems._helpers import (
     PCE_QUBO_MATRIX,
     PCE_QUBO_SOLUTION,
     exact_hubo_minima,
+    make_one_of_two_problem,
 )
 
 _QUBO_3 = np.array([[1.0, -2.0, 0.5], [0.0, 3.0, 1.5], [0.0, 0.0, -1.0]])
@@ -816,14 +817,16 @@ def test_pce_get_top_solutions_validation_errors(make_pce):
         pce.get_top_solutions(n=2, min_prob=-0.1)
 
 
-@pytest.mark.parametrize("sort_by", ["prob", "energy"])
-def test_pce_get_top_solutions_n_none_returns_all(make_pce, sort_by):
+@pytest.mark.parametrize("feasibility", ["ignore", "filter"])
+def test_pce_get_top_solutions_n_none_returns_all(make_pce, feasibility):
     """n=None returns every solution that passes min_prob."""
     pce = make_pce(problem=np.eye(2))
     _set_probs(pce, {"00": 0.5, "01": 0.3, "10": 0.15, "11": 0.05})
 
-    assert len(pce.get_top_solutions(n=None, sort_by=sort_by)) == 4
-    assert len(pce.get_top_solutions(n=None, min_prob=0.2, sort_by=sort_by)) == 2
+    assert len(pce.get_top_solutions(n=None, feasibility=feasibility)) == 4
+    assert (
+        len(pce.get_top_solutions(n=None, min_prob=0.2, feasibility=feasibility)) == 2
+    )
 
 
 def test_pce_get_top_solutions_n_zero_returns_empty(make_pce):
@@ -871,6 +874,25 @@ def test_pce_filter_ranks_by_energy_without_decoding(make_pce):
         ("10", None),
         ("11", None),
     ]
+
+
+def test_pce_filter_drops_samples_that_break_the_penalty(make_pce):
+    """Encoded 00/01/10/11 decode to x = 11/01/10/00; the penalty
+    (x0 + x1 - 1)^2 allows only 01 and 10, ranked by objective -x0 - 2·x1."""
+    pce = make_pce(problem=make_one_of_two_problem())
+    _set_probs(pce, {"00": 0.4, "01": 0.1, "10": 0.2, "11": 0.3})
+
+    solutions = pce.get_top_solutions(feasibility="filter")
+
+    assert [(s.bitstring, s.energy) for s in solutions] == [("01", -2.0), ("10", -1.0)]
+
+
+def test_pce_filter_warns_when_it_keeps_nothing(make_pce):
+    pce = make_pce(problem=make_one_of_two_problem({(): 1.0}))
+    _set_probs(pce, {"00": 0.4, "01": 0.6})
+
+    with pytest.warns(UserWarning, match="kept none of the 2 sampled solutions"):
+        assert pce.get_top_solutions(feasibility="filter") == []
 
 
 class _OneHotProblem(BinaryOptimizationProblem):
@@ -1034,7 +1056,7 @@ def test_pce_qubo_e2e_solution(default_test_simulator, basic_ansatz):
     solution = _read_solution(pce)
     assert solution.shape == (qubo.shape[0],)
     assert set(np.unique(solution)).issubset({0, 1})
-    [best] = pce.get_top_solutions(n=1, sort_by="energy")
+    [best] = pce.get_top_solutions(n=1, feasibility="filter")
     assert best.bitstring == "".join(map(str, PCE_QUBO_SOLUTION))
     assert all(
         len(bitstring) == pce.n_qubits
@@ -1366,7 +1388,7 @@ def test_pce_decodes_a_state_wider_than_64_qubits(make_pce):
     pce = _seventy_qubit_pce(make_pce)
     _set_probs(pce, {"1" + "0" * 69: 1.0})
 
-    [entry] = pce.get_top_solutions(n=1, sort_by="energy")
+    [entry] = pce.get_top_solutions(n=1, feasibility="filter")
 
     assert entry.bitstring == "1" * 69 + "0"
     assert entry.energy == pytest.approx(sum(range(1, 70)))
@@ -1385,12 +1407,13 @@ def test_cvar_scores_a_histogram_wider_than_64_qubits(make_pce):
 
 
 # ---------------------------------------------------------------------------
-# get_top_solutions sort_by
+# get_top_solutions ranking by energy
 # ---------------------------------------------------------------------------
 
 
-class TestGetTopSolutionsSortBy:
-    """Tests for the sort_by parameter of PCE.get_top_solutions."""
+class TestGetTopSolutionsEnergyRanking:
+    """Tests for PCE.get_top_solutions ranking by probability or, with
+    feasibility="filter", by energy."""
 
     @pytest.fixture
     def pce_with_probs(self, make_pce):
@@ -1415,17 +1438,14 @@ class TestGetTopSolutionsSortBy:
         )
         return pce
 
-    def test_default_sort_by_prob(self, pce_with_probs):
-        """Default sort_by='prob' sorts descending by probability."""
+    def test_default_ranks_by_prob(self, pce_with_probs):
         solutions = pce_with_probs.get_top_solutions(n=4)
         probs = [s.prob for s in solutions]
         assert probs == [0.4, 0.3, 0.2, 0.1]
 
-    def test_sort_by_energy_ascending(self, pce_with_probs):
-        """sort_by='energy' sorts ascending by energy."""
-        solutions = pce_with_probs.get_top_solutions(n=4, sort_by="energy")
+    def test_filter_ranks_by_energy_ascending(self, pce_with_probs):
+        solutions = pce_with_probs.get_top_solutions(n=4, feasibility="filter")
 
-        # Verify energy ordering: 0, 1, 2, 3
         energies = []
         for sol in solutions:
             x = np.array([int(c) for c in sol.bitstring], dtype=float)
@@ -1435,43 +1455,28 @@ class TestGetTopSolutionsSortBy:
             energies.append(energy)
         assert energies == pytest.approx([0.0, 1.0, 2.0, 3.0])
 
-    def test_sort_by_energy_includes_energy_field(self, pce_with_probs):
-        """sort_by='energy' populates the energy field in SolutionEntry."""
-        solutions = pce_with_probs.get_top_solutions(n=4, sort_by="energy")
+    def test_filter_fills_the_energy_field(self, pce_with_probs):
+        solutions = pce_with_probs.get_top_solutions(n=4, feasibility="filter")
 
-        assert solutions[0].energy == pytest.approx(0.0)
-        assert solutions[1].energy == pytest.approx(1.0)
-        assert solutions[2].energy == pytest.approx(2.0)
-        assert solutions[3].energy == pytest.approx(3.0)
+        assert [s.energy for s in solutions] == pytest.approx([0.0, 1.0, 2.0, 3.0])
 
-    def test_sort_by_prob_energy_is_none(self, pce_with_probs):
-        """sort_by='prob' leaves the energy field as None."""
+    def test_ignore_leaves_energy_as_none(self, pce_with_probs):
         solutions = pce_with_probs.get_top_solutions(n=4)
         for sol in solutions:
             assert sol.energy is None
 
-    def test_sort_by_energy_with_min_prob(self, pce_with_probs):
-        """sort_by='energy' respects min_prob filtering."""
+    def test_filter_respects_min_prob(self, pce_with_probs):
         solutions = pce_with_probs.get_top_solutions(
-            n=4, sort_by="energy", min_prob=0.15
+            n=4, feasibility="filter", min_prob=0.15
         )
         # Only probs >= 0.15: 0.4, 0.3, 0.2 → sorted by energy
         assert len(solutions) == 3
         assert all(sol.prob >= 0.15 for sol in solutions)
-        # Energy should still be ascending
         assert solutions[0].energy < solutions[1].energy < solutions[2].energy
 
-    def test_sort_by_energy_with_n_limit(self, pce_with_probs):
-        """sort_by='energy' with n < total returns only the n lowest-energy solutions."""
-        solutions = pce_with_probs.get_top_solutions(n=2, sort_by="energy")
-        assert len(solutions) == 2
-        assert solutions[0].energy == pytest.approx(0.0)
-        assert solutions[1].energy == pytest.approx(1.0)
-
-    def test_sort_by_invalid_raises(self, pce_with_probs):
-        """Invalid sort_by value raises ValueError."""
-        with pytest.raises(ValueError, match="sort_by must be"):
-            pce_with_probs.get_top_solutions(n=4, sort_by="invalid")
+    def test_filter_with_n_limit_returns_the_lowest_energies(self, pce_with_probs):
+        solutions = pce_with_probs.get_top_solutions(n=2, feasibility="filter")
+        assert [s.energy for s in solutions] == pytest.approx([0.0, 1.0])
 
 
 # ---------------------------------------------------------------------------
@@ -1543,7 +1548,7 @@ def test_multi_basis_solution_is_the_sign_of_each_expectation(
 
     assert pce.best_probs == {0: {"100": 1.0}}
     np.testing.assert_array_equal(pce.solution, np.array([1, 0, 0]))
-    [entry] = pce.get_top_solutions(sort_by="energy")
+    [entry] = pce.get_top_solutions(feasibility="filter")
     assert (entry.bitstring, entry.prob) == ("100", 1.0)
     assert entry.energy == pytest.approx(1.0)
 

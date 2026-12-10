@@ -203,7 +203,7 @@ class TestProgressivePCE:
 
         program.run()
 
-        [entry] = program.get_top_solutions(sort_by="energy")
+        [entry] = program.get_top_solutions(feasibility="filter")
         assert entry.prob == 1.0
         assert len(entry.bitstring) == 9
 

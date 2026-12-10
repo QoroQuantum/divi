@@ -42,10 +42,8 @@ class SolutionEntry(NamedTuple):
         bitstring: Binary string representing a computational basis state.
         prob: Measured probability in range [0.0, 1.0].
         decoded: Optional problem-specific decoded representation. Defaults to None.
-        energy: Optional energy for this solution: the problem's
-            ``compute_energy`` with ``feasibility="filter"`` or ``"repair"``,
-            the penalised QUBO energy with PCE's ``sort_by="energy"``, and
-            ``None`` otherwise. Defaults to None.
+        energy: The problem's ``compute_energy`` with ``feasibility="filter"``
+            or ``"repair"``, ``None`` otherwise. Defaults to None.
     """
 
     bitstring: str

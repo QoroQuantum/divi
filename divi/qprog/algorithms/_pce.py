@@ -851,56 +851,35 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         *,
         min_prob: float = 0.0,
         include_decoded: bool = False,
-        sort_by: Literal["prob", "energy"] = "prob",
         feasibility: Literal["ignore", "filter", "repair"] = "ignore",
     ) -> list[SolutionEntry]:
-        """Get the top-N solutions with decoded QUBO variable assignments.
+        """Top-N decoded QUBO assignments.
 
-        Solutions are QUBO variable assignments: a parity encoding's encoded
-        qubit states are decoded through their parities, and a multi-basis
-        encoding's single sign-decoded assignment is returned as is. Encoded
-        states decoding to the same assignment are merged, summing their
-        probabilities, before ``min_prob`` applies.
+        Encoded states that decode to the same assignment are merged, summing
+        their probabilities, before ``min_prob`` applies.
 
         Args:
-            n (int | None): Maximum number of solutions to return. ``None``
-                returns every solution that passes ``min_prob``; ``0`` returns
-                an empty list. Must be non-negative. Defaults to 10.
-            min_prob (float): Minimum probability threshold for including solutions.
-                Only solutions with probability >= min_prob will be included.
-                Must be in range [0.0, 1.0]. Defaults to 0.0 (no filtering).
-            include_decoded (bool): Whether to populate the `decoded` field of
-                each SolutionEntry with the numpy array representation of the
-                QUBO solution. If False, the decoded field will be None.
+            n: Maximum number of solutions; ``None`` returns all of them. Must
+                be non-negative. Defaults to 10.
+            min_prob: Probability threshold in [0.0, 1.0]. Defaults to 0.0.
+            include_decoded: Fill ``decoded`` with the assignment array.
                 Defaults to False.
-            sort_by: Sort order for the returned solutions.
-                ``"prob"`` (default): descending by probability.
-                ``"energy"``: ascending by the penalised QUBO energy, which
-                also fills each ``SolutionEntry``'s ``energy``.
-            feasibility: ``"ignore"`` (default), ``"filter"`` or ``"repair"``,
-                as in :meth:`QAOA.get_top_solutions
-                <divi.qprog.algorithms.QAOA.get_top_solutions>`. ``"filter"``
-                and ``"repair"`` rank by the problem's ``compute_energy``
-                whatever ``sort_by`` is, and need the ``"native"`` Hamiltonian
-                builder.
+            feasibility: ``"ignore"`` (default) ranks every solution by
+                probability. ``"filter"`` keeps solutions that meet the
+                constraints and penalty, ranked by ``compute_energy`` (the
+                objective without penalties); ``"repair"`` repairs the rest
+                first. Both need the ``"native"`` builder.
 
         Returns:
-            list[SolutionEntry]: List of solution entries sorted according to
-                ``sort_by``, with decoded bitstring for deterministic tie-breaking.
-                The `bitstring` field contains the decoded QUBO solution as a
-                binary string (e.g., "01011" for 5 variables), not the encoded
-                qubit state.
+            list[SolutionEntry]: Entries whose ``bitstring`` is the decoded
+                assignment, not the encoded qubit state.
 
         Raises:
-            RuntimeError: If probability distribution is not available because
-                optimisation has not been run or final computation was not performed.
-            ValueError: If min_prob is not in range [0.0, 1.0], n is negative,
-                sort_by or feasibility is invalid, or feasibility handling is
-                asked of a problem not built with the ``"native"`` builder.
+            RuntimeError: If nothing has been sampled yet.
+            ValueError: If ``n`` or ``min_prob`` is out of range, or
+                ``feasibility`` is invalid or needs the ``"native"`` builder.
         """
         self._check_top_solution_args(n, min_prob, feasibility)
-        if sort_by not in ("prob", "energy"):
-            raise ValueError(f"sort_by must be 'prob' or 'energy', got '{sort_by}'")
         if feasibility != "ignore" and self.problem.hamiltonian_builder != "native":
             raise ValueError(
                 "feasibility='filter' and 'repair' need a problem built with "
@@ -909,29 +888,9 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
         samples = self._select_solutions(self._single_distribution(), min_prob)
         decode = self._decode_solution_fn if include_decoded else None
-        if feasibility != "ignore":
-            ranked = self.problem._rank_feasible(samples.items(), feasibility, decode)
-            return ranked[:n]
-        if sort_by == "prob":
+        if feasibility == "ignore":
             return self._rank_solutions(samples, n, decode)
-
-        bitstrings = list(samples)
-        assignments = _convert_bitstrings_to_array(bitstrings, self.n_vars)
-        energies = np.asarray(
-            self.problem.relaxed_energy(assignments.T.astype(float))
-        ).tolist()
-        entries = sorted(
-            (
-                SolutionEntry(
-                    bitstring, prob, decode(bitstring) if decode else None, energy
-                )
-                for bitstring, prob, energy in zip(
-                    bitstrings, samples.values(), energies
-                )
-            ),
-            key=lambda entry: (entry.energy, entry.bitstring),
-        )
-        return entries[:n]
+        return self.problem._rank_feasible(samples.items(), feasibility, decode)[:n]
 
     def _decode_assignment(self, bitstring: str) -> Any:
         """Decode a canonical-order assignment bitstring.
@@ -958,9 +917,8 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
             This returns the assignment corresponding to the **highest-probability**
             encoded bitstring, which may not be the lowest-energy solution.
-            For energy-ranked solutions, use
-            :meth:`get_top_solutions(sort_by="energy") <get_top_solutions>` instead,
-            or ``feasibility="repair"`` when the problem has constraints.
+            For feasible solutions ranked by objective, use
+            :meth:`get_top_solutions(feasibility="filter") <get_top_solutions>`.
 
         Returns:
             For QUBO problems, a binary 0/1 NumPy array. For HUBO problems
@@ -981,9 +939,8 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 "encoded bitstring. Because PCE operates in a compressed qubit "
                 "space (fewer qubits than variables), the most-probable "
                 "encoded state does not necessarily decode to the lowest-energy "
-                "QUBO solution. Use get_top_solutions(sort_by='energy') for "
-                "energy-ranked results, or feasibility='repair' when the problem "
-                "has constraints.",
+                "QUBO solution. Use get_top_solutions(feasibility='filter') for "
+                "feasible solutions ranked by objective.",
                 stacklevel=2,
             )
         probs = self._single_distribution()

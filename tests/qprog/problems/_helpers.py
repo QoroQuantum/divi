@@ -34,6 +34,20 @@ def nx_twin(graph: rx.PyGraph | rx.PyDiGraph) -> nx.Graph:
     return twin
 
 
+def make_one_of_two_problem(penalty=None) -> BinaryOptimizationProblem:
+    """Objective ``-x0 - 2·x1`` with a penalty allowing one variable set,
+    ``(x0 + x1 - 1)²`` unless ``penalty`` overrides it."""
+    return BinaryOptimizationProblem(
+        {(0,): -1.0, (1,): -2.0},
+        penalty=(
+            {(): 1.0, (0,): -1.0, (1,): -1.0, (0, 1): 2.0}
+            if penalty is None
+            else penalty
+        ),
+        penalty_weight=10.0,
+    )
+
+
 QUBO_MATRIX = np.array(
     [
         [-3.0, 4.0, 0.0],

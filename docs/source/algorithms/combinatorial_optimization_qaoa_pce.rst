@@ -340,7 +340,8 @@ Problems are minimised; negate an objective to maximise it.
   Other equality constraints that no assignment meets are not detected.
   Constraints cannot be combined with a ``decomposer``.
 * :meth:`~divi.qprog.problems.BinaryOptimizationProblem.is_feasible` checks the
-  original constraints and
+  original constraints, and a ``penalty=`` polynomial if one is given (it must
+  be zero where allowed, constant term included), and
   :meth:`~divi.qprog.problems.BinaryOptimizationProblem.compute_energy` returns
   the objective without penalties, so ``get_top_solutions(feasibility="filter")``
   on QAOA or PCE returns feasible samples ranked by objective, merging samples
@@ -447,7 +448,7 @@ drive PCE, whose loss has no shot-noise variance of its own.
    pce.run()
 
    best = pce.get_top_solutions(
-       n=1, include_decoded=True, sort_by="energy"
+       n=1, include_decoded=True, feasibility="filter"
    )[0]
    print(f"Best solution: {best.decoded} (energy={best.energy})")
    print(f"Qubits: {pce.n_qubits} for {pce.n_vars} variables")
@@ -483,7 +484,7 @@ optimizer can train on the exact gradient:
    pce.run()
 
    print(f"Qubits: {pce.n_qubits} for {pce.n_vars} variables")
-   print(f"Solution: {pce.get_top_solutions(n=1, sort_by='energy')[0]}")
+   print(f"Solution: {pce.get_top_solutions(n=1, feasibility='filter')[0]}")
 
 Progressive Binarisation
 ^^^^^^^^^^^^^^^^^^^^^^^^

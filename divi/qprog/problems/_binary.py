@@ -9,6 +9,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from functools import cached_property
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
+from warnings import warn
 
 import dimod
 import numpy as np
@@ -19,6 +20,7 @@ from qiskit.quantum_info import SparsePauliOp
 
 from divi._optional import import_optional
 from divi.hamiltonians import (
+    BinaryPolynomialProblem,
     CompiledBinaryPolynomial,
     HUBOProblemTypes,
     IsingResult,
@@ -37,6 +39,7 @@ from divi.hamiltonians._term_ops import _require_qiskit_num_qubits
 
 from ._base import QAOAProblem, place_by_coupling
 from ._constraints import (
+    _TOL,
     LinearConstraint,
     _encode_constraints,
     _LinearForm,
@@ -194,7 +197,8 @@ class BinaryOptimizationProblem(QAOAProblem):
     penalty component. Slack qubits follow the decision variables when those
     have integer labels.
     :attr:`decode_fn` drops the slack, :meth:`is_feasible` checks the
-    constraints and :meth:`compute_energy` returns the objective alone.
+    constraints and the ``penalty``, and :meth:`compute_energy` returns the
+    objective alone.
     Constraints cannot be combined with a ``decomposer``.
 
     Args:
@@ -203,7 +207,8 @@ class BinaryOptimizationProblem(QAOAProblem):
         penalty: Optional penalty-only QUBO/HUBO component. When provided, the
             QAOA problem is the penalised objective
             ``problem + penalty_weight * penalty`` while the objective/penalty
-            split remains available for characterisation.
+            split remains available for characterisation. Zero where allowed,
+            positive elsewhere; :meth:`is_feasible` treats nonzero as a violation.
         penalty_weight: Multiplier applied to ``penalty`` and to the encoded
             ``constraints`` when building the penalised QUBO/HUBO. Defaults to
             ``1.0``.
@@ -280,10 +285,11 @@ class BinaryOptimizationProblem(QAOAProblem):
         self._constraints = constraints
         self._slacks: tuple[_Slack, ...] = ()
         self._constraint_forms: tuple[_LinearForm, ...] = ()
+        self._extra_penalty: BinaryPolynomialProblem | None = (
+            None if penalty is None else normalize_binary_polynomial_problem(penalty)
+        )
         self._extra_penalty_terms: Mapping[tuple, float] = (
-            {}
-            if penalty is None
-            else normalize_binary_polynomial_problem(penalty).terms
+            {} if self._extra_penalty is None else self._extra_penalty.terms
         )
         if constraints:
             variables = set(self._objective_canonical_problem.variable_order)
@@ -423,14 +429,20 @@ class BinaryOptimizationProblem(QAOAProblem):
         return tuple(assignment[v] for v in self._decision_vars)
 
     def is_feasible(self, bitstring: str) -> bool:
-        """Whether ``bitstring`` satisfies every constraint, before rounding.
+        """Whether ``bitstring`` satisfies every constraint, before rounding, and
+        zeroes the ``penalty``.
 
-        Always ``True`` when the problem has no ``constraints``.
+        Always ``True`` when the problem has neither ``constraints`` nor ``penalty``.
         """
-        if not self._constraints:
+        if self._constraints:
+            assignment = self._assignment(bitstring)
+            if not all(c.is_satisfied(assignment) for c in self._constraints):
+                return False
+        if self._extra_penalty is None:
             return True
-        assignment = self._assignment(bitstring)
-        return all(c.is_satisfied(assignment) for c in self._constraints)
+        self._check_widths([bitstring])
+        values = self._ising.encoding.decode([bitstring])
+        return bool(self._zeroes_penalty(values)[0])
 
     def compute_energy(self, bitstring: str) -> float:
         """Objective value of ``bitstring``, excluding penalties and constraints."""
@@ -441,11 +453,44 @@ class BinaryOptimizationProblem(QAOAProblem):
     def _objective_terms(self) -> CompiledBinaryPolynomial:
         """The objective compiled over the canonical problem's variables, the
         columns :meth:`IsingEncoding.decode` returns."""
-        objective = self._objective_canonical_problem
-        term_indices, term_offsets, coeffs, constant = compile_problem(objective)
+        return self._compile_on_canonical_columns(self._objective_canonical_problem)
+
+    @cached_property
+    def _penalty_terms(self) -> CompiledBinaryPolynomial | None:
+        """The ``penalty`` compiled like :attr:`_objective_terms`, or ``None``."""
+        if self._extra_penalty is None:
+            return None
+        return self._compile_on_canonical_columns(self._extra_penalty)
+
+    def _compile_on_canonical_columns(
+        self, problem: BinaryPolynomialProblem
+    ) -> CompiledBinaryPolynomial:
+        """``problem`` compiled with its variables mapped to canonical columns."""
+        term_indices, term_offsets, coeffs, constant = compile_problem(problem)
         column = self._canonical_problem.variable_to_idx
-        remap = np.array([column[v] for v in objective.variable_order], dtype=np.int32)
+        remap = np.array([column[v] for v in problem.variable_order], dtype=np.int32)
         return remap[term_indices], term_offsets, coeffs, constant
+
+    def _zeroes_penalty(self, values: npt.NDArray) -> npt.NDArray[np.bool_]:
+        """Whether each row of decoded ``values`` gives the ``penalty`` the value 0,
+        to a tolerance relative to its coefficients.
+
+        Warns when the penalty is negative on a row.
+        """
+        if self._penalty_terms is None:
+            return np.ones(len(values), dtype=bool)
+        *_, coeffs, constant = self._penalty_terms
+        tol = _TOL * max(float(np.abs(coeffs).sum()) + abs(constant), 1.0)
+        penalties = _sum_poly_rows_exactly_jit(values, *self._penalty_terms)
+        if np.any(penalties < -tol):
+            warn(
+                "The penalty is negative on some assignments, so it is not zero "
+                "on the ones it allows, and is_feasible accepts only zero. Include "
+                "its constant term, e.g. as a dict with a () key or a BQM offset.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return np.abs(penalties) <= tol
 
     def _compute_objective_energies(self, bitstrings: Sequence[str]) -> list[float]:
         """:meth:`compute_energy` of each bitstring, summed exactly as
@@ -529,6 +574,7 @@ class BinaryOptimizationProblem(QAOAProblem):
         activity = values @ rows.T
         feasible = np.flatnonzero(
             np.all((activity >= low) & (activity <= high), axis=1)
+            & self._zeroes_penalty(values)
         )
         idx = self._canonical_problem.variable_to_idx
         decision = [idx[v] for v in self._decision_vars]

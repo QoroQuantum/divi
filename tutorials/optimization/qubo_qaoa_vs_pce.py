@@ -137,7 +137,7 @@ if __name__ == "__main__":
     classical_bitstring = "".join(str(classical_sample[v]) for v in variables)
 
     # ── Output ────────────────────────────────────────────────────────
-    pce_top = pce_solver.get_top_solutions(n=5, min_prob=0.01, sort_by="energy")
+    pce_top = pce_solver.get_top_solutions(n=5, min_prob=0.01, feasibility="filter")
     qaoa_top = qaoa_problem.get_top_solutions(n=5)
 
     _print_summary(

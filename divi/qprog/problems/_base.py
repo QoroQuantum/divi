@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Sequence
 from typing import Any, Literal
+from warnings import warn
 
 import numpy as np
 from qiskit.circuit import QuantumCircuit
@@ -218,6 +219,13 @@ class QAOAProblem(ABC):
                 first[key] = (bitstring, decoded, None)
                 unscored.append(key)
             total[key] += prob
+        if ordered and not first:
+            warn(
+                f"feasibility={feasibility!r} kept none of the {len(ordered)} "
+                "sampled solutions: none is feasible.",
+                UserWarning,
+                stacklevel=3,
+            )
         scored = dict(
             zip(
                 unscored,

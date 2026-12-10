@@ -1576,7 +1576,8 @@ class TestTSPProblemPCE:
 
     def test_filter_ranking_drops_states_that_are_not_tours(self, pce):
         self.sample_every_state(pce)
-        assert pce.get_top_solutions(feasibility="filter") == []
+        with pytest.warns(UserWarning, match="kept none of the 16"):
+            assert pce.get_top_solutions(feasibility="filter") == []
 
     def test_repair_ranking_returns_costed_tours_cheapest_first(
         self, pce, four_city_cost

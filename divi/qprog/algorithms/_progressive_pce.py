@@ -102,7 +102,7 @@ class ProgressivePCE(PCE):
     shrinks the expectations as fast as ``alpha`` grows.
 
     The result is the last step. If that step's sign-rounded assignment
-    breaks one of the problem's ``constraints``, it is instead the earlier
+    breaks one of the problem's ``constraints`` or its ``penalty``, it is instead the earlier
     step with the lowest-energy feasible assignment. With ``max_restarts``, a
     run with no feasible step restarts from ``initial_alpha`` and fresh
     parameters. Neither rule is in the paper's Algorithm 1.
@@ -409,7 +409,7 @@ class ProgressivePCE(PCE):
                         np.mean(binarisation >= self._threshold)
                     ),
                     "min_binarisation": float(binarisation.min()),
-                    "feasible": self._satisfies_constraints(assignment),
+                    "feasible": self._is_feasible_assignment(assignment),
                     "energy": float(self.problem.relaxed_energy(assignment)),
                 }
             )
@@ -447,11 +447,13 @@ class ProgressivePCE(PCE):
         self._attempt = attempt
         self._set_alpha(self._initial_alpha)
 
-    def _satisfies_constraints(self, assignment: npt.NDArray[np.float64]) -> bool:
+    def _is_feasible_assignment(self, assignment: npt.NDArray[np.float64]) -> bool:
         """Whether a 0/1 assignment of the canonical variables meets every
-        constraint of the problem."""
+        constraint of the problem and zeroes its penalty."""
         values = dict(zip(self._polynomial.variable_order, assignment.tolist()))
-        return all(c.is_satisfied(values) for c in self.problem.constraints)
+        if not all(c.is_satisfied(values) for c in self.problem.constraints):
+            return False
+        return bool(self.problem._zeroes_penalty(assignment.reshape(1, -1))[0])
 
     @property
     def _attempt_steps(self) -> int:
@@ -496,7 +498,7 @@ class ProgressivePCE(PCE):
     @property
     def _result_entry(self) -> dict[str, Any]:
         """The last step, or the lowest-energy feasible step when the last
-        step's assignment violates a constraint."""
+        step's assignment is infeasible."""
         last = self._step_history[-1]
         feasible = [entry for entry in self._step_history if entry["feasible"]]
         if last["feasible"] or not feasible:
@@ -524,7 +526,7 @@ class ProgressivePCE(PCE):
         ``n_iterations``, ``binarised_fraction`` (share of variables at or
         above ``threshold``), ``min_binarisation`` (smallest
         ``|tanh(alpha * <P_i>)|``), ``feasible`` (whether the sign-rounded
-        assignment meets every constraint) and ``energy`` (its penalised
+        assignment meets every constraint and zeroes the penalty) and ``energy`` (its penalised
         energy).
         """
         return self._step_history.copy()
