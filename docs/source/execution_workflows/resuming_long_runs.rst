@@ -68,6 +68,9 @@ To enable checkpointing, pass a :class:`~divi.qprog.checkpointing.CheckpointConf
 
 By default, checkpoints are saved **every iteration**. Each checkpoint is stored in a subdirectory named ``checkpoint_{iteration:03d}`` (e.g., ``checkpoint_001``, ``checkpoint_002``).
 
+A fresh run refuses a directory that already holds checkpoints; resume from it
+(see below) or pick another directory.
+
 A run always checkpoints its final iteration, even when that iteration does not land on a ``checkpoint_interval`` boundary, and whether it ended by converging, by early stopping, or by cancellation. Nothing between the last interval boundary and the end of the run is lost.
 
 Checkpoint Interval

@@ -349,7 +349,7 @@ Supported Programs
 
 Scans apply to fixed-parameter-space subclasses of
 :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`,
-including ``VQE``, ``QAOA``, ``PCE``, and ``CustomVQA``.
+including ``VQE``, ``QAOA``, ``PCE``, ``QNN``, and ``CustomVQA``.
 
 Limitations:
 

@@ -522,9 +522,11 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self.problem = problem
         self.encoding = encoding
         self._polynomial: BinaryPolynomialProblem = problem.canonical_problem
-        self.n_vars = self._polynomial.n_vars
+        self.n_vars = len(problem._decision_vars)
+        """Number of decision variables, constraint slack excluded."""
+        self._n_encoded_vars = self._polynomial.n_vars
 
-        self.n_qubits, strings = encoding.layout(self.n_vars)
+        self.n_qubits, strings = encoding.layout(self._n_encoded_vars)
         objective = (
             encoding.default_objective(self.n_qubits)
             if objective is None
@@ -800,7 +802,7 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
     def _decode_states(self, states: Sequence[str]) -> npt.NDArray[np.uint8]:
         """``(n_states, n_vars)`` assignments of measured or stored states."""
-        return self.encoding.decode(states, self.n_vars, self.n_qubits)
+        return self.encoding.decode(states, self._n_encoded_vars, self.n_qubits)
 
     def _extract_assignments(self, states: list[str]) -> list[str]:
         return self.problem._project_assignments(self._decode_states(states))

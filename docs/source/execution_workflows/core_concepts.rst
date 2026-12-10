@@ -89,8 +89,8 @@ The most commonly accessed properties for result analysis:
 - ``best_params`` - The parameters that achieved ``best_loss`` (may differ from final parameters)
 - ``final_params`` - The parameters from the last optimisation iteration
 - :attr:`~divi.qprog.VariationalQuantumAlgorithm.losses_history` - Full loss
-  history as ``list[dict]``; each entry maps a parameter-set index to its loss
-  for that iteration.  With population-based optimizers
+  history as ``list[dict]``; each entry maps a parameter-set index, as a
+  string (``"0"``), to its loss for that iteration.  With population-based optimizers
   (:class:`~divi.qprog.optimizers.MonteCarloOptimizer`, CMA-ES) this carries one
   entry per population member per iteration
 - :attr:`~divi.qprog.VariationalQuantumAlgorithm.min_losses_per_iteration` -
@@ -135,7 +135,9 @@ table to find the right property after calling ``run()``:
 
 :meth:`~divi.qprog.algorithms.QAOA.get_top_solutions` with ``n=1`` returns the
 most probable solution; ``feasibility="filter"`` returns the best feasible one
-by objective. :attr:`~divi.qprog.mixins.SolutionSamplingMixin.best_probs` holds the raw
+by objective, in each entry's ``energy``. For QAOA and PCE, ``best_loss``
+includes the constraint penalties, so it is not the objective.
+:attr:`~divi.qprog.mixins.SolutionSamplingMixin.best_probs` holds the raw
 measured distribution, every qubit included.
 
 .. _variational-run-controls:

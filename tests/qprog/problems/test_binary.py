@@ -210,6 +210,12 @@ class TestBinaryOptimizationProblem:
         ):
             BinaryOptimizationProblem(bqm)
 
+    @pytest.mark.parametrize("solution", [[1, 0, 1], np.array([1, 0, 1])])
+    def test_energy_of_a_decoded_solution_asks_for_a_bitstring(self, solution):
+        problem = BinaryOptimizationProblem(np.diag([-1.0, -2.0, 3.0]))
+        with pytest.raises(TypeError, match="Expected a bitstring"):
+            problem.compute_energy(solution)
+
     @pytest.mark.parametrize(
         "problem",
         [
@@ -1064,8 +1070,9 @@ def test_decode_fn_reads_qubits_in_alphabetical_variable_order(bqm, bitstrings):
     decode_fn = BinaryOptimizationProblem(bqm).decode_fn
     variables = sorted(bqm.variables)
     for bitstring in bitstrings:
-        decoded = {name: int(bit) for name, bit in decode_fn(bitstring).items()}
+        decoded = decode_fn(bitstring)
         assert decoded == {v: int(bit) for v, bit in zip(variables, bitstring)}
+        assert all(type(bit) is int for bit in decoded.values())
 
 
 @pytest.fixture

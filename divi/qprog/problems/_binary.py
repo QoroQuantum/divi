@@ -397,12 +397,14 @@ class BinaryOptimizationProblem(QAOAProblem):
     def _parse_assignments(self, bitstrings: Sequence[str]) -> npt.NDArray[np.uint8]:
         """``(len(bitstrings), n_decision_vars)`` 0/1 array of assignments."""
         n_vars = len(self._decision_vars)
-        if wrong := next((b for b in bitstrings if len(b) != n_vars), None):
+        try:
+            return _convert_bitstrings_to_array(bitstrings, n_vars)
+        except ValueError:
+            wrong = next(b for b in bitstrings if len(b) != n_vars)
             raise ValueError(
                 f"Expected an assignment of {n_vars} bits, one per decision "
                 f"variable, got {len(wrong)}."
-            )
-        return _convert_bitstrings_to_array(bitstrings, n_vars)
+            ) from None
 
     @cached_property
     def _decision_columns(self) -> npt.NDArray[np.intp]:
@@ -649,7 +651,7 @@ class BinaryOptimizationProblem(QAOAProblem):
 
         For problems built from named variables (e.g. a BQM with
         non-integer keys), the result is a ``dict`` mapping the original
-        variable names to their bit values; for integer-indexed problems, an
+        variable names to ``int`` bit values; for integer-indexed problems, an
         ``int32`` array.
         """
         labels = self._decision_vars
@@ -659,7 +661,7 @@ class BinaryOptimizationProblem(QAOAProblem):
 
         if labels == tuple(range(len(labels))):
             return decode
-        return lambda bitstring: dict(zip(labels, decode(bitstring)))
+        return lambda bitstring: dict(zip(labels, decode(bitstring).tolist()))
 
     @property
     def metadata(self) -> dict[str, Any]:

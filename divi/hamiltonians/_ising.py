@@ -28,11 +28,20 @@ def _convert_bitstrings_to_array(
     """``(len(bitstrings), width)`` 0/1 array of bitstrings of length ``width``.
 
     Raises:
+        TypeError: If a bitstring is not a string.
         ValueError: If a bitstring is not ``width`` bits long.
     """
+    try:
+        text = "".join(bitstrings)
+    except TypeError:
+        wrong = next(b for b in bitstrings if not isinstance(b, str))
+        raise TypeError(
+            "Expected a bitstring such as a SolutionEntry's bitstring, got "
+            f"{type(wrong).__name__}."
+        ) from None
     if set(map(len, bitstrings)) - {width}:
         raise ValueError(f"Expected bitstrings of {width} bits.")
-    digits = np.frombuffer("".join(bitstrings).encode("ascii"), dtype=np.uint8)
+    digits = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
     return (digits - ord("0")).reshape(len(bitstrings), width)
 
 

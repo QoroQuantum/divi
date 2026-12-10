@@ -246,6 +246,8 @@ Before stopping, the lowest-state orbital updates check the orbital Hessian and,
 at a saddle point, step off it and continue. Key results:
 
 - ``ensemble.energy`` — the converged (or latest) total energy.
+- ``ensemble.best_energy`` — the lowest energy over all rounds, since a later
+  round can be higher.
 - ``ensemble.workflow_state`` — orbitals, fragment states, and current/previous
   energies.
 - ``ensemble.round_history`` — program count and circuit/runtime deltas.

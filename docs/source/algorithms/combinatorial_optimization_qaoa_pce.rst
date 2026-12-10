@@ -235,10 +235,12 @@ Divi's QAOA solver can also handle Quadratic Unconstrained Binary Optimisation (
 
 1. **NumPy array** — pass a :class:`numpy.ndarray` or a :mod:`scipy.sparse` matrix directly
 2. **Dimod BQM** — use ``dimod`` to construct a :class:`~dimod.binary.BinaryQuadraticModel`
+   with ``vartype=BINARY`` (a ``SPIN`` model raises ``ValueError``)
 3. **Nested list** — pass a Python list (converted to a NumPy array internally)
 
-For matrix and nested-list inputs, the solution is a binary
-:class:`numpy.ndarray`. A labelled BQM preserves its labels and returns a mapping.
+Problems are minimised; negate an objective to maximise it. For matrix and
+nested-list inputs, the solution is a binary :class:`numpy.ndarray`. A labelled
+BQM preserves its labels and returns a mapping.
 
 NumPy Array-based Input
 ^^^^^^^^^^^^^^^^^^^^^^^
@@ -326,7 +328,6 @@ Each becomes the squared penalty :math:`(\sum_i a_i x_i \pm s - b)^2` in the
 constraint's own units (missing the bound by :math:`v` costs :math:`v^2`,
 measured from the bound rounded inwards to the coefficients' common step), scaled by
 ``penalty_weight`` and kept apart from the objective for characterisation.
-Problems are minimised; negate an objective to maximise it.
 
 * Equality constraints add no qubits. Inequalities add up to eight slack qubits
   :math:`s`, enough for the largest gap to the bound. With integer variable

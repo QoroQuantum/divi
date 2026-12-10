@@ -35,7 +35,7 @@ from divi.qprog.optimizers import (
     ScipyMethod,
     ScipyOptimizer,
 )
-from divi.qprog.problems import BinaryOptimizationProblem
+from divi.qprog.problems import BinaryOptimizationProblem, LinearConstraint
 from tests._helpers import build_dephasing_config, exact_match
 from tests.qprog._helpers import (
     central_difference_hessian_of_loss,
@@ -131,6 +131,17 @@ def test_pce_basic_initialization(make_pce):
     assert pce.n_vars == 2
     assert pce.n_qubits == 2  # ceil(log2(2 + 1)) = 2
     verify_cost_circuit(pce)
+
+
+def test_pce_n_vars_counts_decision_variables_only(make_pce):
+    problem = BinaryOptimizationProblem(
+        np.diag([-1.0, -2.0, -3.0, -1.0, -1.0]),
+        constraints=[LinearConstraint([1] * 5, "<=", 3)],
+    )
+    pce = make_pce(problem=problem)
+
+    assert pce.n_vars == 5
+    assert pce.n_qubits == DenseEncoding().min_qubits(problem.canonical_problem.n_vars)
 
 
 def test_pce_hubo_basic_initialization(make_pce):

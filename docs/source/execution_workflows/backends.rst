@@ -703,7 +703,7 @@ Backend Comparison
      - Qiskit fake backends & noise models
      - Hardware noise (real QPUs)
    * - **Seed / Reproducibility**
-     - ``seed``, and optionally a separate ``noise_seed`` for noisy paths
+     - ``MaestroConfig(seed=...)``, and optionally a separate ``noise_seed`` for noisy paths
      - On Maestro, as :class:`~divi.backends.MaestroSimulator`, with identical results; N/A on IBM
      - ``simulation_seed`` parameter
      - N/A
@@ -729,7 +729,7 @@ Operational notes
 
 .. _operational-notes-shot-reproducibility:
 
-* **Shot reproducibility**: The ``seed`` option makes MaestroSimulator runs and QRMIBackend runs on a Maestro server, noisy or not, repeat exactly, and gives both the same draws; either backend's ``set_seed`` sets it on an existing one.  Each circuit's seed is derived from its label and QASM, so circuits in a batch and across iterations draw independently. Because the QASM text is part of the seed, a change to how it is written, such as a program's ``precision``, gives different draws.  Left unset, runs draw from system entropy.
+* **Shot reproducibility**: ``MaestroConfig(seed=...)`` makes MaestroSimulator runs and QRMIBackend runs on a Maestro server, noisy or not, repeat exactly, and gives both the same draws; either backend's ``set_seed`` sets it on an existing one.  Each circuit's seed is derived from its label and QASM, so circuits in a batch and across iterations draw independently. Because the QASM text is part of the seed, a change to how it is written, such as a program's ``precision``, gives different draws.  Left unset, runs draw from system entropy.
 
 Next Steps
 ----------
