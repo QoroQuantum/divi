@@ -25,6 +25,7 @@ from divi.qprog.problems import (
     QUBOPartitioningConfig,
 )
 from divi.qprog.problems._constraints import _UnreachableBoundError
+from divi.qprog.problems._portfolio import _EPS
 from tests.qprog.problems._helpers import (
     assert_penalty_zero_iff_feasible,
     completed_penalty,
@@ -215,23 +216,57 @@ def test_violation_sums_each_constraint_scaled_by_its_spread():
     assert problem._violation(np.array([0.1, 0.5, 0.0])) == pytest.approx(1.2)
 
 
+def _enumerate_transfers(problem, units, n_moves):
+    """``(src, dst, moved)`` for every ``n_moves`` one-unit transfers from ``units``,
+    or ``None`` when there are none."""
+    sources = np.flatnonzero(units > 0)
+    targets = np.flatnonzero(units < problem._cap)
+    moves = [
+        (src, dst)
+        for src in itertools.combinations(sources, n_moves)
+        for dst in itertools.combinations(np.setdiff1d(targets, src), n_moves)
+    ]
+    if not moves:
+        return None
+    src, dst = (np.array(side) for side in zip(*moves))
+    moved = np.tile(units, (len(moves), 1))
+    rows = np.arange(len(moves))[:, None]
+    moved[rows, dst] += 1
+    moved[rows, src] -= 1
+    return src, dst, moved
+
+
+@pytest.mark.parametrize(
+    "constraints",
+    [
+        pytest.param([LinearConstraint(ESG, ">=", 72)], id="esg"),
+        pytest.param([], id="unconstrained"),
+    ],
+)
 @pytest.mark.parametrize("n_moves", [1, 2])
-def test_best_transfers_keep_the_budget_within_each_cap(n_moves):
-    problem = PortfolioAllocationProblem(
-        MU, SIGMA, n_steps=3, constraints=[LinearConstraint(ESG, ">=", 72)]
-    )
+def test_best_transfers_pick_the_best_move_within_each_cap(n_moves, constraints):
+    problem = PortfolioAllocationProblem(MU, SIGMA, n_steps=3, constraints=constraints)
+    total = problem._total
     for units in _invested_units(problem):
         best = problem._best_transfers(units, n_moves)
+        transfers = _enumerate_transfers(problem, units, n_moves)
+        assert (best is None) == (transfers is None)
         if best is None:
             continue
         moved, violation, objective = best
-        assert moved.sum() == problem._total
+        assert moved.sum() == total
         assert np.all((moved >= 0) & (moved <= problem._cap))
         assert np.abs(moved - units).sum() == 2 * n_moves
         assert violation == pytest.approx(
-            float(problem._violation(problem._weight_matrix @ moved / 3))
+            float(problem._violation(problem._weight_matrix @ moved / total))
         )
         assert objective == pytest.approx(float(problem._objective(moved)))
+
+        candidates = transfers[2]
+        violations = problem._violation(problem._weight_matrix @ candidates.T / total)
+        least = violations <= violations.min() + _EPS
+        assert violation == pytest.approx(violations.min())
+        assert objective == pytest.approx(problem._objective(candidates[least]).min())
 
 
 @pytest.mark.parametrize("make", [_make_selection, _make_allocation])
@@ -247,6 +282,37 @@ def test_objective_of_a_batch_is_the_objective_of_each_row(make):
     np.testing.assert_allclose(problem._objective(units), expected)
     for row, value in zip(units, expected):
         assert float(problem._objective(row)) == pytest.approx(value)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(_make_selection, id="selection"),
+        pytest.param(
+            lambda: PortfolioAllocationProblem(
+                MU, SIGMA, n_steps=3, risk_tolerance=TAU
+            ),
+            id="allocation",
+        ),
+    ],
+)
+@pytest.mark.parametrize("n_moves", [1, 2])
+def test_score_transfers_is_the_change_in_objective(make, n_moves):
+    problem = make()
+    n_checked = 0
+    for units in _invested_units(problem):
+        transfers = _enumerate_transfers(problem, units, n_moves)
+        if transfers is None:
+            continue
+        src, dst, moved = transfers
+        np.testing.assert_allclose(
+            problem._score_transfers(units, src, dst),
+            problem._objective(moved) - problem._objective(units),
+            rtol=1e-12,
+            atol=1e-15,
+        )
+        n_checked += len(moved)
+    assert n_checked
 
 
 def test_repair_fills_the_budget_greedily_on_the_objective():

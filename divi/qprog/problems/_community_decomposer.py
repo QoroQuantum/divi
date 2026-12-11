@@ -6,6 +6,7 @@
 
 from collections.abc import Iterator
 
+import numpy as np
 from hybrid import traits
 from hybrid.core import Runnable
 from hybrid.exceptions import EndOfStream
@@ -16,6 +17,22 @@ from ._qubo_partitioning_utils import (
     bqm_to_sparse,
     partition_by_method,
 )
+
+
+def _snapshot_bqm(bqm) -> tuple:
+    """Exact content of ``bqm``: labels, vartype and its coefficients as bytes."""
+    ldata, (irow, icol, qdata), offset, labels = bqm.to_numpy_vectors(
+        sort_indices=True, return_labels=True
+    )
+    return (
+        labels,
+        bqm.vartype,
+        np.float64(offset).tobytes(),
+        ldata.tobytes(),
+        irow.tobytes(),
+        icol.tobytes(),
+        qdata.tobytes(),
+    )
 
 
 class CommunityDecomposer(traits.ProblemDecomposer, traits.SISO, Runnable):
@@ -59,7 +76,7 @@ class CommunityDecomposer(traits.ProblemDecomposer, traits.SISO, Runnable):
             )
         self.config = config
         self.silent_rewind = silent_rewind
-        self._rolling_bqm = None
+        self._rolling_snapshot: tuple | None = None
         self._iter_clusters: Iterator[list] = iter(())
 
     def __repr__(self):
@@ -74,25 +91,25 @@ class CommunityDecomposer(traits.ProblemDecomposer, traits.SISO, Runnable):
         """Emit the next cluster as the subproblem (one hybrid decomposition step)."""
         silent_rewind = runopts.get("silent_rewind", self.silent_rewind)
         bqm = state.problem
+        # Same problem by content: each step receives a deep copy of it.
+        snapshot = _snapshot_bqm(bqm)
 
         if bqm.num_variables <= 1:
             # One trivial cluster per pass, so ``Unwind`` sees its end.
-            if bqm == self._rolling_bqm and not silent_rewind:
-                self._rolling_bqm = None
+            if snapshot == self._rolling_snapshot and not silent_rewind:
+                self._rolling_snapshot = None
                 raise EndOfStream
-            self._rolling_bqm = bqm
+            self._rolling_snapshot = snapshot
             return state.updated(subproblem=bqm)
 
-        # Content equality, not identity: hybrid.State.updated() deep-copies
-        # ``problem`` each call, so an identity check would never reach EndOfStream.
-        if bqm != self._rolling_bqm:
-            self._rolling_bqm = bqm
+        if snapshot != self._rolling_snapshot:
+            self._rolling_snapshot = snapshot
             self._iter_clusters = self._get_iter_clusters(bqm)
         try:
             cluster = next(self._iter_clusters)
         except StopIteration:
             if not silent_rewind:
-                self._rolling_bqm = None
+                self._rolling_snapshot = None
                 raise EndOfStream
             self._iter_clusters = self._get_iter_clusters(bqm)
             cluster = next(self._iter_clusters)

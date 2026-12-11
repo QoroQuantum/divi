@@ -1507,6 +1507,24 @@ def _community_decomposer(**config):
     return CommunityDecomposer(QUBOPartitioningConfig(**config))
 
 
+def _change_bqm(bqm, part):
+    """Copy of ``bqm`` that differs from it only in ``part``."""
+    if part == "vartype":
+        return dimod.BinaryQuadraticModel(
+            bqm.linear, bqm.quadratic, bqm.offset, dimod.Vartype.SPIN
+        )
+    if part == "label":
+        return bqm.relabel_variables({3: 7}, inplace=False)
+    changed = bqm.copy()
+    if part == "offset":
+        changed.offset += 1.0
+    elif part == "linear":
+        changed.add_linear(0, 1.0)
+    else:
+        changed.add_quadratic(*next(iter(changed.quadratic)), 1.0)
+    return changed
+
+
 class TestCommunityDecomposer:
     """CommunityDecomposer (structure-aware) + local-search polish."""
 
@@ -1771,6 +1789,34 @@ class TestCommunityDecomposer:
 
         assert seen[2] == seen[0]
         assert seen[1] != seen[0]
+
+    def test_unwind_emits_each_cluster_of_a_dense_problem_once(self, mocker):
+        # Run hybrid on the main thread so the alarm can interrupt a runaway loop.
+        mocker.patch("hybrid.core.thread_executor", hybrid.immediate_executor)
+        q = np.triu(np.random.default_rng(0).uniform(-1.0, 1.0, size=(30, 30)))
+        bqm = dimod.BinaryQuadraticModel.from_qubo(
+            {(i, j): q[i, j] for i, j in zip(*np.nonzero(q))}
+        )
+        unwind = hybrid.Unwind(_community_decomposer(max_n_variables_per_cluster=5))
+
+        with fail_after(10):
+            states = unwind.run(hybrid.State.from_problem(bqm)).result()
+
+        clusters = [list(state.subproblem.variables) for state in states]
+        assert all(len(cluster) <= 5 for cluster in clusters)
+        assert sorted(v for cluster in clusters for v in cluster) == list(range(30))
+
+    @pytest.mark.parametrize(
+        "part", ["offset", "linear", "coupling", "vartype", "label"]
+    )
+    def test_next_restarts_when_the_problem_changes(self, part):
+        decomposer = _community_decomposer(max_n_variables_per_cluster=2)
+        bqm = make_known_qubo_bqm()
+        first = decomposer.next(hybrid.State.from_problem(bqm))
+
+        restarted = decomposer.next(first.updated(problem=_change_bqm(bqm, part)))
+
+        assert set(restarted.subproblem.variables) == set(first.subproblem.variables)
 
     def test_single_variable_budget_gives_singleton_clusters(self):
         bqm = dimod.BinaryQuadraticModel(

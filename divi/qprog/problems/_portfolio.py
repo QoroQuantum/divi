@@ -242,6 +242,22 @@ class _PortfolioBase(BinaryOptimizationProblem):
         variance = np.sum((w @ self._sigma) * w, axis=-1)
         return variance - self._risk_tolerance * w @ self._mu
 
+    def _score_transfers(
+        self, units: np.ndarray, src: np.ndarray, dst: np.ndarray
+    ) -> np.ndarray:
+        """Exact change in :meth:`_objective` from each row of one-unit transfers.
+
+        Row ``k`` moves one unit from each ``src[k, m]`` to ``dst[k, m]``;
+        ``src`` and ``dst`` have shape ``(n_rows, n_moves)``.
+        """
+        total = self._total
+        gradient = 2 * (self._sigma @ (units / total)) - self._risk_tolerance * self._mu
+        assets = np.concatenate([dst, src], axis=1)
+        sign = np.repeat([1.0, -1.0], dst.shape[1])
+        linear = gradient[assets] @ sign / total
+        curvature = self._sigma[assets[:, :, None], assets[:, None, :]]
+        return linear + curvature @ sign @ sign / total**2
+
     def metrics(self, bitstring: str, *, risk_free: float = 0.0) -> dict[str, float]:
         """Expected return, volatility and Sharpe ratio of the portfolio in ``bitstring``.
 
@@ -347,9 +363,10 @@ class _PortfolioBase(BinaryOptimizationProblem):
         Best means least total violation, then lowest objective. ``None`` when
         there is no such transfer.
         """
-        eye = np.eye(len(units), dtype=int)
         src, dst = np.nonzero(
-            (units > 0)[:, None] & (units < self._cap)[None, :] & (eye == 0)
+            (units > 0)[:, None]
+            & (units < self._cap)[None, :]
+            & ~np.eye(len(units), dtype=bool)
         )
         if n_moves == 1:
             combos = np.arange(len(src))[:, None]
@@ -370,10 +387,11 @@ class _PortfolioBase(BinaryOptimizationProblem):
         violations = self._violation(lhs[:, None] + delta[:, combos].sum(axis=2))
         least = float(violations.min())
         ties = combos[violations <= least + _EPS]
-        candidates = units + (eye[dst[ties]] - eye[src[ties]]).sum(axis=1)
-        objectives = self._objective(candidates)
-        best = int(np.argmin(objectives))
-        return candidates[best], least, float(objectives[best])
+        best = ties[np.argmin(self._score_transfers(units, src[ties], dst[ties]))]
+        moved = units.copy()
+        moved[dst[best]] += 1
+        moved[src[best]] -= 1
+        return moved, least, float(self._objective(moved))
 
     def _cluster_problem(self, assets: np.ndarray, share: int) -> "_PortfolioBase":
         """Sub-problem over ``assets`` whose objective is their term of the global one."""
