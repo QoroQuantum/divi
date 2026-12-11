@@ -426,6 +426,30 @@ class TestPortfolioSelection:
             expected = x @ SIGMA @ x / 4 - TAU * MU @ x / 2
             assert problem.compute_energy(bitstring) == pytest.approx(expected)
 
+    def test_transaction_costs_charge_each_asset_bought(self):
+        cost = np.array([0.01, 0.02, 0.03, 0.04])
+        problem = _make_selection(current_holdings=[1, 2], transaction_cost=cost)
+        for bitstring in _bits(4):
+            x = np.array([int(b) for b in bitstring], dtype=float)
+            expected = x @ SIGMA @ x / 4 - TAU * MU @ x / 2 + cost[[0, 3]] @ x[[0, 3]]
+            assert problem.compute_energy(bitstring) == pytest.approx(expected)
+            assert float(problem._objective(x.astype(int))) == pytest.approx(expected)
+
+    def test_high_transaction_costs_keep_the_current_holdings(self):
+        free = _selection_objectives(_make_selection())
+        costly = _selection_objectives(
+            _make_selection(current_holdings=[1, 2], transaction_cost=1.0)
+        )
+
+        assert min(free, key=free.get) != (1, 2)
+        assert min(costly, key=costly.get) == (1, 2)
+
+    def test_transaction_cost_properties(self):
+        problem = _make_selection(current_holdings=[2, 0], transaction_cost=0.5)
+
+        np.testing.assert_array_equal(problem.current_holdings, [0, 2])
+        np.testing.assert_array_equal(problem.transaction_cost, [0.5] * 4)
+
     def test_constraints_returns_the_weight_constraints_passed(self):
         assert _make_selection(constraints=[ESG_FLOOR]).constraints == (ESG_FLOOR,)
 
@@ -567,6 +591,10 @@ class TestPortfolioSelection:
             ({"constraints": [LinearConstraint({7: 1.0}, "<=", 1)]}, "asset index"),
             ({"constraints": [LinearConstraint(ESG, ">=", 90)]}, "infeasible"),
             ({"constraints": [LinearConstraint(ESG[:3], ">=", 65)]}, "3 coefficients"),
+            ({"current_holdings": [4]}, "current_holdings"),
+            ({"current_holdings": [0], "transaction_cost": -0.1}, "transaction_cost"),
+            ({"current_holdings": [0], "transaction_cost": np.nan}, "transaction_cost"),
+            ({"transaction_cost": 0.1}, "needs current_holdings"),
         ],
     )
     def test_invalid_arguments_raise(self, kwargs, match):
@@ -790,6 +818,16 @@ class TestPortfolioPartitioning:
                 lambda: _partitioned_selection([4, 3], n_holdings=3),
                 {4: 2, 3: 1},
                 id="selection",
+            ),
+            pytest.param(
+                lambda: _partitioned_selection(
+                    [4, 3],
+                    n_holdings=3,
+                    current_holdings=[1, 5],
+                    transaction_cost=np.linspace(0.01, 0.07, 7),
+                ),
+                {4: 2, 3: 1},
+                id="selection-transaction-costs",
             ),
             pytest.param(
                 lambda: _partitioned_allocation([2, 3], n_steps=5),

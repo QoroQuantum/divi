@@ -65,6 +65,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
         constraints: Sequence[LinearConstraint],
         penalty_weight: float,
         config: QUBOPartitioningConfig | None,
+        unit_costs: np.ndarray | None = None,
     ):
         if config is not None and not isinstance(config, QUBOPartitioningConfig):
             raise TypeError(
@@ -101,6 +102,10 @@ class _PortfolioBase(BinaryOptimizationProblem):
 
         self._mu, self._sigma, self._risk_tolerance = mu, sigma, risk_tolerance
         self._total, self._cap, self._place = total, cap, place
+        # Linear coefficients of the objective on the weights w.
+        self._linear = -risk_tolerance * mu
+        if unit_costs is not None:
+            self._linear = self._linear + total * unit_costs
         self._encoding: Literal["log", "domain_wall"] = encoding
         self._weight_constraints = tuple(constraints)
         self._weight_matrix = np.zeros((len(self._weight_constraints), n))
@@ -147,8 +152,8 @@ class _PortfolioBase(BinaryOptimizationProblem):
         n, total, width = self.n_assets, self._total, len(self._place)
         # Bit (i, j) carries place[j] units of asset i.
         encoder = np.kron(np.eye(n), self._place[None, :])
-        cost = encoder.T @ self._sigma @ encoder / total**2 - np.diag(
-            self._risk_tolerance * (self._mu @ encoder) / total
+        cost = encoder.T @ self._sigma @ encoder / total**2 + np.diag(
+            self._linear @ encoder / total
         )
         budget = LinearConstraint(encoder.T @ np.ones(n), "==", total)
         on_qubits = [
@@ -235,12 +240,13 @@ class _PortfolioBase(BinaryOptimizationProblem):
         return self._mu.size
 
     def _objective(self, units: np.ndarray) -> np.ndarray:
-        """Mean-variance objective of one or more unit vectors (rows)."""
+        """Mean-variance objective, with any transaction costs, of one or more
+        unit vectors (rows)."""
         w = np.asarray(units, dtype=float) / self._total
         # The variance w Σ w of each row, through a matrix product: a
         # three-operand einsum skips BLAS and loops over every row and entry.
         variance = np.sum((w @ self._sigma) * w, axis=-1)
-        return variance - self._risk_tolerance * w @ self._mu
+        return variance + w @ self._linear
 
     def _score_transfers(
         self, units: np.ndarray, src: np.ndarray, dst: np.ndarray
@@ -251,7 +257,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
         ``src`` and ``dst`` have shape ``(n_rows, n_moves)``.
         """
         total = self._total
-        gradient = 2 * (self._sigma @ (units / total)) - self._risk_tolerance * self._mu
+        gradient = 2 * (self._sigma @ (units / total)) + self._linear
         assets = np.concatenate([dst, src], axis=1)
         sign = np.repeat([1.0, -1.0], dst.shape[1])
         linear = gradient[assets] @ sign / total
@@ -455,7 +461,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
     ) -> np.ndarray:
         """Budget per cluster by largest remainder, from the relaxation or by size."""
         n, total, cap = self.n_assets, self._total, self._cap
-        sigma, mu, tau = self._sigma, self._mu, self._risk_tolerance
+        sigma, linear = self._sigma, self._linear
         weights = caps = np.array([len(c) * cap for c in clusters])
         if relaxed:
             cons = self._weight_constraints
@@ -463,11 +469,11 @@ class _PortfolioBase(BinaryOptimizationProblem):
             lb = np.r_[1.0, [-np.inf if c.sense == "<=" else c.bound for c in cons]]
             ub = np.r_[1.0, [np.inf if c.sense == ">=" else c.bound for c in cons]]
             # SLSQP's tolerance is absolute: scale the objective to order one.
-            scale = max(np.abs(sigma).max(), tau * np.abs(mu).max(), _EPS)
+            scale = max(np.abs(sigma).max(), np.abs(linear).max(), _EPS)
             relaxation = minimize(
-                lambda w: (w @ sigma @ w - tau * mu @ w) / scale,
+                lambda w: (w @ sigma @ w + linear @ w) / scale,
                 np.full(n, 1 / n),
-                jac=lambda w: (2 * sigma @ w - tau * mu) / scale,
+                jac=lambda w: (2 * sigma @ w + linear) / scale,
                 bounds=[(0.0, cap / total)] * n,
                 constraints=[
                     ScipyLinearConstraint(a[m], lb[m], ub[m])
@@ -552,11 +558,17 @@ class PortfolioSelectionProblem(_PortfolioBase):
     .. math::
 
         \min_x \; \frac{x^\top \Sigma x}{K^2} - \tau \frac{\mu^\top x}{K}
+        + \sum_i c_i x_i (1 - h_i)
         \quad \text{s.t.} \quad \sum_i x_i = K,
 
-    plus any extra ``constraints``, which are stated on the weights
-    :math:`w`. For example, ``LinearConstraint(esg, ">=", 65)`` asks for a
-    mean ESG score of at least 65 across the holdings, and
+    where :math:`h` marks the ``current_holdings`` and :math:`c` is the
+    ``transaction_cost`` of buying each asset, both zero by default. As every
+    portfolio holds :math:`K` assets, each asset bought means one sold, so
+    :math:`c` covers the whole trade.
+
+    Any extra ``constraints`` also apply, stated on the weights :math:`w`. For
+    example, ``LinearConstraint(esg, ">=", 65)`` asks for a mean ESG score of
+    at least 65 across the holdings, and
     ``LinearConstraint({i: 1 for i in tech}, "<=", 0.4)`` caps the tech
     sector at 40% of the portfolio (at most :math:`0.4K` names). A limit on
     the number of names is written the same way: at most :math:`m` names from
@@ -601,6 +613,11 @@ class PortfolioSelectionProblem(_PortfolioBase):
             asset cluster holds a share of the :math:`K` names. Its variables
             are assets, so ``max_n_variables_per_cluster`` limits the assets
             per cluster.
+        current_holdings: Indices of the assets held today, to trade from.
+            Defaults to ``None``: nothing is held.
+        transaction_cost: Cost :math:`c_i` of buying each asset not in
+            ``current_holdings``, in the units of the objective; one value for
+            every asset or one per asset. Defaults to ``0.0``.
 
     Raises:
         ValueError: If ``n_holdings`` is outside ``1..N``, ``expected_returns``
@@ -608,7 +625,9 @@ class PortfolioSelectionProblem(_PortfolioBase):
             ``(N, N)`` array, either holds a non-finite value,
             ``risk_tolerance`` is negative or non-finite, a constraint is keyed
             outside the asset indices or cannot be met by any fully invested
-            portfolio.
+            portfolio, ``current_holdings`` holds an index outside ``0..N-1``,
+            or ``transaction_cost`` is negative, non-finite, or non-zero
+            without ``current_holdings``.
         TypeError: If ``config`` is not a
             :class:`~divi.qprog.problems.QUBOPartitioningConfig`.
 
@@ -638,13 +657,29 @@ class PortfolioSelectionProblem(_PortfolioBase):
         penalty_weight: float = 1.0,
         use_constrained_mixer: bool = False,
         config: QUBOPartitioningConfig | None = None,
+        current_holdings: npt.ArrayLike | None = None,
+        transaction_cost: float | npt.ArrayLike = 0.0,
     ):
         k = operator.index(n_holdings)
         n = np.size(expected_returns)
         if not 1 <= k <= n:
             raise ValueError(f"n_holdings must be in 1..{n}, got {k}.")
+        cost = np.broadcast_to(np.asarray(transaction_cost, dtype=float), (n,))
+        if not (np.isfinite(cost).all() and (cost >= 0).all()):
+            raise ValueError("transaction_cost must be finite and non-negative.")
+        held = np.zeros(n, dtype=bool)
+        if current_holdings is not None:
+            indices = np.asarray(current_holdings, dtype=int).ravel()
+            if indices.size and not (0 <= indices.min() and indices.max() < n):
+                raise ValueError(
+                    f"current_holdings must be asset indices in 0..{n - 1}."
+                )
+            held[indices] = True
+        elif cost.any():
+            raise ValueError("transaction_cost needs current_holdings.")
         self._n_holdings = k
         self._use_constrained_mixer = bool(use_constrained_mixer)
+        self._current_holdings, self._transaction_cost = held, cost.copy()
         super().__init__(
             expected_returns,
             covariance,
@@ -656,6 +691,7 @@ class PortfolioSelectionProblem(_PortfolioBase):
             constraints=constraints,
             penalty_weight=penalty_weight,
             config=config,
+            unit_costs=cost * ~held,
         )
 
     def _cluster_problem(
@@ -669,6 +705,8 @@ class PortfolioSelectionProblem(_PortfolioBase):
             risk_tolerance=self._risk_tolerance * ratio,
             penalty_weight=self._penalty_weight,
             use_constrained_mixer=self._use_constrained_mixer,
+            current_holdings=np.flatnonzero(self._current_holdings[assets]),
+            transaction_cost=self._transaction_cost[assets],
         )
 
     def extend_solution(
@@ -685,6 +723,16 @@ class PortfolioSelectionProblem(_PortfolioBase):
     def n_holdings(self) -> int:
         """Number of assets :math:`K` the portfolio holds."""
         return self._n_holdings
+
+    @property
+    def current_holdings(self) -> np.ndarray:
+        """Indices of the assets held today."""
+        return np.flatnonzero(self._current_holdings)
+
+    @property
+    def transaction_cost(self) -> np.ndarray:
+        """Cost of buying each asset not held today."""
+        return self._transaction_cost.copy()
 
     @property
     def use_constrained_mixer(self) -> bool:

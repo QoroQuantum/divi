@@ -140,6 +140,42 @@ is filled in. The recommended angles seed a new, untrained program.
    warm.run(initial_params=result.qaoa_initial_params(layers=2))
    print(warm.get_top_solutions(n=1, include_decoded=True, feasibility="repair")[0])
 
+Trading from a Current Portfolio
+--------------------------------
+
+To trade from a portfolio that is already held, pass its asset indices as
+``current_holdings`` and the cost of buying each asset as ``transaction_cost``,
+one value for every asset or one per asset, in the units of the objective.
+:class:`~divi.qprog.problems.PortfolioSelectionProblem` then adds
+:math:`\sum_i c_i x_i (1 - h_i)` to its objective, where :math:`h` marks the
+current holdings. Every portfolio holds :math:`K` assets, so each asset bought
+means one sold, and the cost covers the whole trade. The term is linear, so it
+adds no qubits, and repair, partitioning and ``metrics`` work as before.
+:class:`~divi.qprog.problems.PortfolioAllocationProblem` does not take these
+arguments.
+
+.. code-block:: python
+
+   problem = PortfolioSelectionProblem(
+       mu,
+       sigma,
+       n_holdings=2,
+       risk_tolerance=0.5,
+       current_holdings=[0, 4],   # held today
+       transaction_cost=0.01,     # per asset bought
+   )
+   qaoa = QAOA(
+       problem,
+       n_layers=2,
+       optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
+       max_iterations=10,
+       backend=MaestroSimulator(),
+   )
+   qaoa.run()
+
+   best = qaoa.get_top_solutions(n=1, include_decoded=True, feasibility="repair")[0]
+   print(f"Holdings: {best.decoded}, objective with costs: {best.energy:.5f}")
+
 Partitioned Portfolios
 ----------------------
 
