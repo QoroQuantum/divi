@@ -905,22 +905,13 @@ class TestQscriptToMetaObservable:
         assert meta.observable is None
         assert meta.measured_wires == measured_wires
 
-    @pytest.mark.parametrize(
-        "was_multi_obs,expected",
-        [(None, 0.0), (True, [0.0])],
-        ids=["inferred", "explicit"],
-    )
-    def test_single_expval_result_shape_follows_multi_obs_flag(
-        self, default_test_simulator, was_multi_obs, expected
-    ):
-        meta = qscript_to_meta(
-            _expval_script([qp.Hadamard(0)]), was_multi_obs=was_multi_obs
-        )
+    def test_single_expval_result_is_a_scalar(self, default_test_simulator):
+        meta = qscript_to_meta(_expval_script([qp.Hadamard(0)]))
         result = CircuitPipeline(stages=[CircuitSpecStage(), MeasurementStage()]).run(
             meta, PipelineEnv(backend=default_test_simulator)
         )
-        assert result.value == pytest.approx(expected, abs=1e-9)
-        assert isinstance(result.value, type(expected))
+        assert result.value == pytest.approx(0.0, abs=1e-9)
+        assert isinstance(result.value, float)
 
     def test_explicit_parameter_order_is_kept(self):
         a, b = sp.symbols("a b")

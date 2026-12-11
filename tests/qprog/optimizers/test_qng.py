@@ -558,9 +558,7 @@ def test_metric_pipeline_terms_sum_to_energy(toy_vqe):
     coeffs = np.real(toy_vqe.cost_hamiltonian.coeffs)
     preprocessor = CircuitPreprocessor(
         "metric",
-        preprocess=lambda meta: replace(
-            meta, observable=tuple(terms), _was_multi_obs=True
-        ),
+        preprocess=lambda meta: replace(meta, observable=tuple(terms)),
     )
     indexed = toy_vqe.evaluate(params, preprocessor)
     reconstructed = float(np.asarray(indexed[0], dtype=np.float64) @ coeffs)
@@ -746,7 +744,6 @@ def test_fubini_study_prefix_preprocessor_uses_incoming_branch_meta():
         (),
     )
 
-    assert all(meta._was_multi_obs for meta in prefix_metas)
     assert [[str(o.paulis[0]) for o in meta.observable] for meta in prefix_metas] == [
         ["X"],
         ["Y"],
@@ -1323,7 +1320,6 @@ def test_all_terms_preprocessor_expands_into_a_multi_observable_meta():
 
     expanded = _split_observable_into_terms(meta)
 
-    assert expanded._was_multi_obs is True
     assert [o.paulis.to_labels() for o in expanded.observable] == [["ZI"], ["XX"]]
 
 

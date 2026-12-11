@@ -23,7 +23,6 @@ weight-only parametric DAG.
 
 import hashlib
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import replace
 from functools import partial
 from typing import Any, Literal
 
@@ -315,11 +314,10 @@ class DataBindingStage(BundleStage):
                     partial_bodies.append(
                         (tag, self._render_sample_body(sample, template, mc.precision))
                     )
-            out[key] = replace(
-                mc,
-                circuit_bodies=tuple(fanned_bodies),
-                parameters=weight_params,
-                qasm_bodies=tuple(partial_bodies),
+            out[key] = (
+                mc.set_circuit_bodies(tuple(fanned_bodies))
+                .set_parameters(weight_params)
+                .set_qasm_bodies(tuple(partial_bodies))
             )
         return StageOutput(batch=out)
 
@@ -343,7 +341,7 @@ class DataBindingStage(BundleStage):
                 for body_tag, body_dag in mc.circuit_bodies
                 for sample_idx, sample in enumerate(feature_batch)
             )
-            out[key] = replace(mc, circuit_bodies=fanned, parameters=weight_params)
+            out[key] = mc.set_circuit_bodies(fanned).set_parameters(weight_params)
         return StageOutput(batch=out)
 
     def dry_expand(
@@ -363,7 +361,7 @@ class DataBindingStage(BundleStage):
                 for body_tag, body_dag in mc.circuit_bodies
                 for sample_idx in range(n_samples)
             )
-            out[key] = replace(mc, circuit_bodies=fanned, parameters=weight_params)
+            out[key] = mc.set_circuit_bodies(fanned).set_parameters(weight_params)
         return StageOutput(batch=out)
 
     def reduce(

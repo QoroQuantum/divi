@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from functools import cached_property
+
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
@@ -46,6 +48,14 @@ def _meta_of(*circuits, parameters):
         ),
         parameters=tuple(parameters),
     )
+
+
+class _ParameterCountingMeta(MetaCircuit):
+    """A subclass caching a value derived from its parameters."""
+
+    @cached_property
+    def n_parameters(self) -> int:
+        return len(self.parameters)
 
 
 #: Gates applying ``_THETA`` and the ``(omega, order)`` they give it.
@@ -176,6 +186,24 @@ class TestMetaCircuit:
         )
 
         assert updated.observable == (non_hermitian,)
+
+    def test_set_parameters_replaces_the_parameters(self, plain_dag):
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),), parameters=(_THETA,))
+
+        out = meta.set_parameters([_PHI])
+
+        assert out.parameters == (_PHI,)
+        assert meta.parameters == (_THETA,)
+
+    def test_a_copy_does_not_share_derived_values(self, plain_dag, mocker):
+        build = mocker.Mock(side_effect=lambda meta: meta.parameters)
+        meta = MetaCircuit(circuit_bodies=(((), plain_dag),), parameters=(_THETA,))
+        assert meta.derive(build) == (_THETA,)
+
+        copied = meta.set_parameters((_PHI,))
+
+        assert copied.derive(build) == (_PHI,)
+        assert meta.derive(build) == (_THETA,)
 
     def test_tuple_observable_requires_sparse_pauli_ops(self, plain_dag):
         with pytest.raises(TypeError) as exc_info:
@@ -361,6 +389,28 @@ class TestMetaCircuit:
         copied = meta.set_circuit_bodies((body,))
 
         assert copied.parameter_frequencies == ((2.0, 1),)
+
+    def test_a_copy_with_new_parameters_recomputes_frequencies(self):
+        circuit = QuantumCircuit(1)
+        circuit.rx(_THETA, 0)
+        meta = _meta_of(circuit, parameters=(_THETA,))
+        assert meta.parameter_frequencies == ((1.0, 1),)
+
+        copied = meta.set_parameters((_THETA, _PHI))
+
+        assert copied.parameter_frequencies == ((1.0, 1), (1, 1))
+        assert meta.parameter_frequencies == ((1.0, 1),)
+
+    def test_a_copy_recomputes_a_subclass_cached_property(self, plain_dag):
+        meta = _ParameterCountingMeta(
+            circuit_bodies=(((), plain_dag),), parameters=(_THETA,)
+        )
+        assert meta.n_parameters == 1
+
+        copied = meta.set_parameters((_THETA, _PHI))
+
+        assert copied.n_parameters == 2
+        assert meta.n_parameters == 1
 
 
 @pytest.mark.parametrize(

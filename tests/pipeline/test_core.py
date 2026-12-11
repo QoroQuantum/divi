@@ -44,7 +44,6 @@ from divi.pipeline import (
     ContractViolation,
     DiviPerformanceWarning,
     PipelineEnv,
-    PipelineResult,
     PipelineTrace,
     ResultFormat,
     SpecStage,
@@ -67,7 +66,7 @@ from divi.pipeline._execution import (
     _default_execute_fn,
     _wait_for_async_result,
 )
-from divi.pipeline.abc import BundleStage, _EstimatorSamplePlan
+from divi.pipeline.abc import BundleStage
 from divi.pipeline.stages import (
     CircuitSpecStage,
     DataBindingStage,
@@ -1777,24 +1776,6 @@ def test_pipeline_execution_funnels_ctrl_c_into_the_cancellation_event():
     assert [job.job_id for job in backend.cancelled_jobs] == ["job-1"]
 
 
-@pytest.mark.parametrize(
-    "value,squeeze,expected",
-    [
-        ([0.42], True, 0.42),
-        ([0.1, 0.2, 0.3], True, [0.1, 0.2, 0.3]),
-        ({"00": 0.5, "11": 0.5}, True, {"00": 0.5, "11": 0.5}),
-        ([0.42], False, [0.42]),
-        ({"00": 1.0}, False, {"00": 1.0}),
-    ],
-)
-def test_pipeline_result_value_squeeze(value, squeeze, expected):
-    """``.value`` squeezes a length-1 list only when ``_squeeze`` is True (the default)."""
-    result = PipelineResult({(): value})
-    if not squeeze:
-        result._squeeze = False
-    assert result.value == expected
-
-
 class TestBuildShotGroupsPure:
     """Spec: _build_shot_groups turns per-label shots into backend shot ranges."""
 
@@ -2818,7 +2799,7 @@ class TestCircuitPipelineRunGradient:
             ),
             pytest.param(
                 [CircuitSpecStage(), MeasurementStage(), ParameterBindingStage()],
-                {"estimator_samples": _EstimatorSamplePlan((8, 8))},
+                {"estimator_samples": (8, 8)},
                 "Pipeline derivatives cannot follow estimator_samples: every "
                 "shifted point would draw its own operator samples.",
                 id="estimator-samples",
@@ -3335,7 +3316,7 @@ class TestCircuitPipelineUnmeasuredNodes:
 
     @pytest.mark.parametrize(
         "estimator_samples",
-        [None, _EstimatorSamplePlan((8,))],
+        [None, (8,)],
         ids=["shots", "estimator-samples"],
     )
     def test_an_all_constant_run_records_no_submission(

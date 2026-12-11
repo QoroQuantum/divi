@@ -41,7 +41,6 @@ from divi.pipeline.abc import (
     PipelineEnv,
     ResultFormat,
     StageOutput,
-    _EstimatorSamplePlan,
 )
 from divi.pipeline.stages import (
     CircuitSpecStage,
@@ -241,7 +240,7 @@ class TestDryRunPipeline:
         env = PipelineEnv(
             backend=backend,
             param_sets=np.full((2, 2), 0.3),
-            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            estimator_samples=(2, 8),
             rng=np.random.default_rng(4),
         )
 

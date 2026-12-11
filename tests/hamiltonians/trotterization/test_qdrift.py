@@ -270,7 +270,12 @@ class TestQDrift:
         state = CustomPerQubitState("+0-")
         spy = mocker.spy(StateDriftExpansion, "compute")
         strategy = QDrift(sampling_budget=2, seed=1, sampling_strategy="state_drift")
-        for copy_ in (strategy, replace(strategy, seed=2), copy.deepcopy(strategy)):
+        for copy_ in (
+            strategy,
+            copy.copy(strategy),
+            copy.deepcopy(strategy),
+            strategy._reseed(2),
+        ):
             copy_.process_hamiltonian(_state_drift_spec(state))
         assert spy.call_count == 1
 

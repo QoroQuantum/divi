@@ -33,7 +33,6 @@ from divi.pipeline.abc import (
     MetaCircuitBatch,
     ResultFormat,
     SpecStage,
-    _EstimatorSamplePlan,
 )
 from divi.pipeline.stages import (
     CircuitSpecStage,
@@ -901,7 +900,7 @@ def _make_estimator_env(make_sampling_env, budgets, seed=None):
         100,
         seed=seed,
         param_sets=np.zeros((len(budgets), 1)),
-        estimator_samples=_EstimatorSamplePlan(tuple(budgets)),
+        estimator_samples=tuple(budgets),
     )
 
 
@@ -1665,7 +1664,7 @@ class TestMeasurementStageEstimatorSamples:
         self, make_sampling_env
     ):
         stage = MeasurementStage()
-        env = make_sampling_env(100, estimator_samples=_EstimatorSamplePlan((8,)))
+        env = make_sampling_env(100, estimator_samples=(8,))
 
         assert stage.volatile is False
         assert stage.is_volatile_for(env) is True
@@ -1675,7 +1674,7 @@ class TestMeasurementStageEstimatorSamples:
         env = PipelineEnv(
             backend=backend,
             param_sets=np.array([[0.0], [np.pi]]),
-            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            estimator_samples=(2, 8),
             rng=np.random.default_rng(4),
             collect_variance=True,
         )
@@ -1715,7 +1714,7 @@ class TestMeasurementStageEstimatorSamples:
         env = PipelineEnv(
             backend=ParityBackend(shots=100),
             param_sets=np.array([[0.0], [np.pi]]),
-            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            estimator_samples=(2, 8),
             rng=np.random.default_rng(4),
         )
 
@@ -1748,7 +1747,7 @@ class TestMeasurementStageEstimatorSamples:
         env = PipelineEnv(
             backend=RecordingBackend(shots=100),
             param_sets=np.array([[0.0], [np.pi]]),
-            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            estimator_samples=(2, 8),
             rng=np.random.default_rng(4),
             collect_variance=True,
         )
@@ -1829,7 +1828,7 @@ class TestMeasurementStageEstimatorSamples:
             env=PipelineEnv(
                 backend=RecordingBackend(shots=100),
                 param_sets=param_sets,
-                estimator_samples=_EstimatorSamplePlan((2, 8)),
+                estimator_samples=(2, 8),
                 rng=np.random.default_rng(4),
             ),
         )
@@ -1844,7 +1843,7 @@ class TestMeasurementStageEstimatorSamples:
         env = PipelineEnv(
             backend=backend,
             param_sets=np.array([[0.0], [np.pi]]),
-            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            estimator_samples=(2, 8),
             rng=np.random.default_rng(4),
         )
         meta = replace(
@@ -1869,7 +1868,7 @@ class TestMeasurementStageEstimatorSamples:
         env = PipelineEnv(
             backend=backend,
             param_sets=np.array([[0.0], [np.pi]]),
-            estimator_samples=_EstimatorSamplePlan((2, 8)),
+            estimator_samples=(2, 8),
             rng=np.random.default_rng(4),
         )
         measured = _parametric_identity_offset_meta()
@@ -1954,7 +1953,7 @@ class TestMeasurementStageEstimatorSamples:
         env = PipelineEnv(
             backend=dummy_expval_backend,
             param_sets=np.zeros((1, 1)),
-            estimator_samples=_EstimatorSamplePlan((8,)),
+            estimator_samples=(8,),
         )
         pipeline = build_measurement_pipeline(_make_three_group_meta())
 

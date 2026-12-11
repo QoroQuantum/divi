@@ -239,13 +239,13 @@ class TimeEvolutionTrajectory(ProgramEnsemble):
         """The strategy for the program at ``time``, reseeded when it samples
         with a fixed seed."""
         strategy = self._trotterization_strategy
-        # A budgetless QDrift samples nothing, and ``replace`` would repeat its warning.
+        # A budgetless QDrift samples nothing, and reseeding would repeat its warning.
         if (
             isinstance(strategy, QDrift)
             and strategy.seed is not None
             and strategy.sampling_budget is not None
         ):
-            return replace(strategy, seed=_time_point_seed(strategy.seed, time))
+            return strategy._reseed(_time_point_seed(strategy.seed, time))
         return copy.deepcopy(strategy)
 
     def _maybe_build_template(self) -> MetaCircuit | None:

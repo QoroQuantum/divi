@@ -368,9 +368,7 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
             estimator_samples=estimator_samples,
         )
 
-        assert execute.call_args.kwargs["estimator_samples"].by_param_set == (
-            estimator_samples,
-        )
+        assert execute.call_args.kwargs["estimator_samples"] == (estimator_samples,)
 
     def test_evaluate_estimator_samples_threads_per_set_budgets(self, mocker):
         program = self._create_sample_program(mocker)
@@ -391,7 +389,7 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
             estimator_samples=[1, 8],
         )
 
-        assert execute.call_args.kwargs["estimator_samples"].by_param_set == (1, 8)
+        assert execute.call_args.kwargs["estimator_samples"] == (1, 8)
 
     def test_evaluate_returns_estimator_sufficient_statistics(self, mocker):
         program = self._create_sample_program(mocker)

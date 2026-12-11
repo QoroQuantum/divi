@@ -12,7 +12,7 @@ from divi.pipeline.abc import (
     BundleStage,
     ContractViolation,
     PipelineResult,
-    _EstimatorSamplePlan,
+    _resolve_estimator_samples,
     average_values,
 )
 from divi.pipeline.stages import CircuitSpecStage, MeasurementStage
@@ -65,11 +65,11 @@ class TestPipelineTypes:
         pytest.param((np.int64(4), 5, 6), (4, 5, 6), id="mixed-tuple"),
     ],
 )
-def test_estimator_sample_plan_accepts_numpy_budgets(value, expected):
-    plan = _EstimatorSamplePlan.from_value(value, 3)
+def test_resolve_estimator_samples_accepts_numpy_budgets(value, expected):
+    budgets = _resolve_estimator_samples(value, 3)
 
-    assert plan.by_param_set == expected
-    assert all(type(budget) is int for budget in plan.by_param_set)
+    assert budgets == expected
+    assert all(type(budget) is int for budget in budgets)
 
 
 @pytest.mark.parametrize(
@@ -102,9 +102,49 @@ def test_estimator_sample_plan_accepts_numpy_budgets(value, expected):
         ),
     ],
 )
-def test_estimator_sample_plan_rejects_invalid_arrays(value, message):
+def test_resolve_estimator_samples_rejects_invalid_arrays(value, message):
     with pytest.raises(ValueError, match=exact_match(message)):
-        _EstimatorSamplePlan.from_value(value, 3)
+        _resolve_estimator_samples(value, 3)
+
+
+def test_pipeline_env_validates_estimator_samples_against_param_sets(
+    dummy_expval_backend,
+):
+    env = PipelineEnv(
+        backend=dummy_expval_backend,
+        param_sets=[[0.1], [0.2]],
+        estimator_samples=(4, 5),
+    )
+
+    assert env.estimator_samples == (4, 5)
+    with pytest.raises(
+        ValueError,
+        match=exact_match(
+            "estimator_samples must contain one value per parameter set."
+        ),
+    ):
+        PipelineEnv(
+            backend=dummy_expval_backend,
+            param_sets=[[0.1], [0.2]],
+            estimator_samples=(4, 5, 6),
+        )
+
+
+@pytest.mark.parametrize("value", [4, [4, 5]], ids=["int", "list"])
+def test_pipeline_env_requires_a_tuple_of_estimator_samples(
+    dummy_expval_backend, value
+):
+    with pytest.raises(
+        TypeError,
+        match=exact_match(
+            "estimator_samples must be a tuple with one budget per parameter set."
+        ),
+    ):
+        PipelineEnv(
+            backend=dummy_expval_backend,
+            param_sets=[[0.1], [0.2]],
+            estimator_samples=value,
+        )
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,7 @@
 """QDrift: randomised trotterization by sampling Hamiltonian terms."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from numbers import Integral, Real
 from typing import Literal
 from warnings import warn
@@ -80,9 +80,13 @@ class QDrift(TrotterizationStrategy):
     ) = field(default="uniform", hash=False)
     seed: int | None = None
     n_hamiltonians_per_iteration: int = 10
-    # Densities of each evolution seen; ``replace`` and copies share it.
+    # Densities of each evolution seen; copies and ``_reseed`` share it.
     _state_drift_cache: StateDriftCache = field(
-        default_factory=StateDriftCache, repr=False, compare=False, hash=False
+        default_factory=StateDriftCache,
+        init=False,
+        repr=False,
+        compare=False,
+        hash=False,
     )
 
     def __post_init__(self):
@@ -184,6 +188,12 @@ class QDrift(TrotterizationStrategy):
             "n_hamiltonians_per_iteration",
             int(self.n_hamiltonians_per_iteration),
         )
+
+    def _reseed(self, seed: int | None) -> "QDrift":
+        """A copy with another seed sharing the state-drift cache."""
+        new = replace(self, seed=seed)
+        object.__setattr__(new, "_state_drift_cache", self._state_drift_cache)
+        return new
 
     def process_hamiltonian(
         self,

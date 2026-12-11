@@ -15,7 +15,6 @@ which metric is in play.
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -382,7 +381,7 @@ def _split_observable_into_terms(meta: MetaCircuit) -> MetaCircuit:
     terms = tuple(
         term for observable in meta.observable for term in _split_into_terms(observable)
     )
-    return replace(meta, observable=terms, _was_multi_obs=True)
+    return meta.set_observable(terms, validated=True)
 
 
 def _all_terms_preprocessor() -> CircuitPreprocessor:
@@ -763,7 +762,6 @@ def _build_fs_block_layouts(meta: MetaCircuit) -> list[_FSBlockLayout]:
             circuit_bodies=(((), circuit_to_dag(pre_state)),),
             parameters=tuple(p for p in full_params if p in present),
             observable=tuple(SparsePauliOp(label) for label in labels),
-            _was_multi_obs=True,
         )
         layouts.append(
             (prefix_meta, tuple(index for index, _ in entries), generators, labels)

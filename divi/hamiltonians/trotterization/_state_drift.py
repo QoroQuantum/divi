@@ -558,9 +558,9 @@ def _same_evolution(a: _Evolution, b: _Evolution) -> bool:
 
 
 class StateDriftCache:
-    """Thread-safe store of :class:`StateDriftExpansion`, shared by every copy
-    of the strategy that owns it so each evolution is evaluated once. Entries
-    are kept for as long as the strategy or any of its copies exists."""
+    """Thread-safe store of :class:`StateDriftExpansion`, shared by the copies
+    and reseeded versions of the strategy that owns it so each evolution is
+    evaluated once. Entries are kept for as long as any of them exists."""
 
     def __init__(self) -> None:
         self._lock = Lock()

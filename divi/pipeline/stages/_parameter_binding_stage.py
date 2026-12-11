@@ -4,7 +4,6 @@
 
 import warnings
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -314,7 +313,7 @@ class ParameterBindingStage(BundleStage):
             )
             # Fully bound: clear parameters so compile routes this to the bound
             # path (empty parameters == bound).
-            out[key] = replace(node, qasm_bodies=tuple(bound), parameters=())
+            out[key] = node.set_qasm_bodies(tuple(bound)).set_parameters(())
         return out
 
     def _run_slow(
@@ -331,7 +330,7 @@ class ParameterBindingStage(BundleStage):
                 node, param_sets, prepare=_slow_prepare, emit=_slow_emit
             )
             # Fully bound into DAGs; clear parameters (empty == bound at compile).
-            out[key] = replace(node, circuit_bodies=tuple(bound), parameters=())
+            out[key] = node.set_circuit_bodies(tuple(bound)).set_parameters(())
         return out
 
     def _run_qasm_payloads(self, batch: MetaCircuitBatch) -> MetaCircuitBatch:

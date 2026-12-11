@@ -435,7 +435,7 @@ class CircuitPipeline:
                 centre = move_to_points(env, np.zeros((1, np.shape(env.param_sets)[1])))
                 try:
                     run, gradients, _ = self._differentiate_by_adjoint(
-                        plan, initial_spec, env, centre, seeds
+                        initial_spec, env, centre, seeds
                     )
                     env.artifacts["gradient_method"] = "adjoint"
                     return run.result, gradients[:, 0]
@@ -443,7 +443,6 @@ class CircuitPipeline:
                     pass
             env.artifacts["gradient_method"] = "parameter_shift"
             return self._differentiate_by_shifts(
-                plan,
                 initial_spec,
                 env,
                 seeds,
@@ -501,13 +500,11 @@ class CircuitPipeline:
             if self._fits_adjoint(env):
                 try:
                     return self._differentiate_by_adjoint_shifts(
-                        plan, initial_spec, env, seeds, rule
+                        initial_spec, env, seeds, rule
                     )
                 except VJPUnavailableError:
                     pass
-            return self._differentiate_by_shift_pairs(
-                plan, initial_spec, env, seeds, rule
-            )
+            return self._differentiate_by_shift_pairs(initial_spec, env, seeds, rule)
 
     def _plan_differentiation(
         self,
@@ -594,7 +591,6 @@ class CircuitPipeline:
 
     def _differentiate_by_adjoint(
         self,
-        plan: PipelineTrace,
         initial_spec: Any,
         env: PipelineEnv,
         moved: PipelineEnv,
@@ -615,9 +611,9 @@ class CircuitPipeline:
             gradients, raw = self._submit_vjp(
                 moved_plan, moved, circuit, chain, cotangents, stride
             )
-            run = self._read_points(raw, plan, moved, moved_plan, stride)
+            run = self._read_points(raw, moved, moved_plan, stride)
         else:
-            run = self._submit_points(plan, moved_plan, moved, stride)
+            run = self._submit_points(moved_plan, moved, stride)
             cotangents = _pull_back_seeds(
                 run.chain, run.values, seeds, run.result, moved, stride
             )
@@ -689,7 +685,6 @@ class CircuitPipeline:
 
     def _differentiate_by_shifts(
         self,
-        plan: PipelineTrace,
         initial_spec: Any,
         env: PipelineEnv,
         seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
@@ -700,7 +695,7 @@ class CircuitPipeline:
         stride, n_sets = len(points), len(env.param_sets)
         moved = move_to_points(env, points)
         run = self._submit_points(
-            plan, self.run_forward_pass(initial_spec, moved), moved, stride
+            self.run_forward_pass(initial_spec, moved), moved, stride
         )
         cotangent = _pull_back_seeds(
             run.chain, run.values, seeds, run.result, moved, stride
@@ -715,7 +710,6 @@ class CircuitPipeline:
 
     def _differentiate_by_shift_pairs(
         self,
-        plan: PipelineTrace,
         initial_spec: Any,
         env: PipelineEnv,
         seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
@@ -734,7 +728,7 @@ class CircuitPipeline:
         n_points, n_sets = len(pairs), len(env.param_sets)
         moved = move_to_points(env, pairs)
         result, chain, values, numbers = self._submit_points(
-            plan, self.run_forward_pass(initial_spec, moved), moved, n_points
+            self.run_forward_pass(initial_spec, moved), moved, n_points
         )
         first = weights @ numbers[1:stride]
         second = weights @ numbers[stride * np.arange(1, stride)]
@@ -761,7 +755,6 @@ class CircuitPipeline:
 
     def _differentiate_by_adjoint_shifts(
         self,
-        plan: PipelineTrace,
         initial_spec: Any,
         env: PipelineEnv,
         seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
@@ -778,7 +771,7 @@ class CircuitPipeline:
         stride, n_sets = len(points), len(env.param_sets)
         moved = move_to_points(env, points)
         (result, chain, values, numbers), gradients, cotangents = (
-            self._differentiate_by_adjoint(plan, initial_spec, env, moved, seeds)
+            self._differentiate_by_adjoint(initial_spec, env, moved, seeds)
         )
         pushed = chain.push_forward(values, weights @ numbers[1:], moved)
         hessians = _finish_hessians(
@@ -791,19 +784,17 @@ class CircuitPipeline:
 
     def _submit_points(
         self,
-        plan: PipelineTrace,
         moved_plan: PipelineTrace,
         moved: PipelineEnv,
         stride: int,
     ) -> _PointsRun:
         """``moved_plan`` submitted and read."""
         raw = _execute_measured(moved_plan, moved, _default_execute_fn, {})
-        return self._read_points(raw, plan, moved, moved_plan, stride)
+        return self._read_points(raw, moved, moved_plan, stride)
 
     def _read_points(
         self,
         raw: ChildResults,
-        plan: PipelineTrace,
         moved: PipelineEnv,
         moved_plan: PipelineTrace,
         stride: int,
@@ -813,15 +804,14 @@ class CircuitPipeline:
             self._convert_raw(raw, moved, moved_plan), stride
         )
         chain, values = self._prepare_chain(centre, moved, moved_plan)
-        result = self._wrap_result(
+        result = PipelineResult(
             {
                 tuple(
                     (axis, value // stride if axis == PARAM_SET_AXIS else value)
                     for axis, value in key
                 ): output
                 for key, output in chain.read(values[-1]).items()
-            },
-            plan,
+            }
         )
         return _PointsRun(result, chain, values, numbers)
 
@@ -866,7 +856,7 @@ class CircuitPipeline:
     ) -> PipelineResult:
         """Convert ``raw`` to the recorded result format and reduce it."""
         reduced = self._reduce(self._convert_raw(raw, env, plan), env, plan)
-        return self._wrap_result(reduced, plan)
+        return PipelineResult(reduced)
 
     def _convert_raw(
         self, raw: ChildResults, env: PipelineEnv, plan: PipelineTrace
@@ -903,14 +893,6 @@ class CircuitPipeline:
                 raw, plan.final_batch, row_node, len(env.param_sets)
             )
         return raw
-
-    @staticmethod
-    def _wrap_result(outputs: ChildResults, plan: PipelineTrace) -> PipelineResult:
-        """``outputs`` as the result of a run of ``plan``."""
-        result = PipelineResult(outputs)
-        if any(meta._was_multi_obs for meta in plan.initial_batch.values()):
-            result._squeeze = False
-        return result
 
     def run_forward_pass(
         self,

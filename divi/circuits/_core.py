@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property, lru_cache
 from math import gcd, lcm
@@ -252,6 +253,68 @@ def _compute_common_frequency(values: Sequence[float]) -> float | None:
     return scale * gcd(*numerators) / denominator
 
 
+def _lower_bodies(
+    bodies: Sequence[tuple[QASMTag, DAGCircuit]],
+) -> tuple[tuple[QASMTag, DAGCircuit], ...]:
+    """``bodies`` lowered to the emitter's gates, kept as given when already so.
+
+    Raises:
+        ValueError: If ``bodies`` is empty.
+    """
+    if not bodies:
+        raise ValueError("MetaCircuit requires at least one circuit body.")
+    lowered = tuple((tag, _lower_to_emitted_gates(dag)) for tag, dag in bodies)
+    if isinstance(bodies, tuple) and all(
+        new is old for (_, new), (_, old) in zip(lowered, bodies)
+    ):
+        return bodies
+    return lowered
+
+
+def _wrap_observable(
+    observable: SparsePauliOp | Iterable[SparsePauliOp] | None,
+) -> tuple[SparsePauliOp, ...] | None:
+    """``observable`` as a tuple.
+
+    Raises:
+        ValueError: If the tuple is empty.
+    """
+    if isinstance(observable, SparsePauliOp):
+        return (observable,)
+    if observable is not None and not isinstance(observable, tuple):
+        observable = tuple(observable)
+    if observable == ():
+        raise ValueError("MetaCircuit.observable must not be empty.")
+    return observable
+
+
+def _check_observable(observable: Iterable[SparsePauliOp]) -> None:
+    """Raise unless every entry of ``observable`` is a Hermitian ``SparsePauliOp``."""
+    for obs in observable:
+        if not isinstance(obs, SparsePauliOp):
+            raise TypeError(
+                "MetaCircuit.observable must be a SparsePauliOp or a "
+                "tuple of SparsePauliOp instances."
+            )
+        _assert_hermitian_spo(obs)
+
+
+def _resolve_measured_wires(wires: Iterable[int], n_qubits: int) -> tuple[int, ...]:
+    """``wires`` as a tuple, every qubit when empty.
+
+    Raises:
+        ValueError: If a wire is not a qubit of the ``n_qubits``-qubit circuit.
+    """
+    if not isinstance(wires, tuple):
+        wires = tuple(int(wire) for wire in wires)
+    wires = wires or tuple(range(n_qubits))
+    if wires and (min(wires) < 0 or max(wires) >= n_qubits):
+        raise ValueError(
+            f"measured_wires {wires} must name qubits of the {n_qubits}-qubit circuit."
+        )
+    return wires
+
+
 @dataclass(frozen=True)
 class MetaCircuit:
     """Logical circuit IR.
@@ -270,9 +333,9 @@ class MetaCircuit:
     compilation time when bound bodies are concatenated with the
     pre-serialised measurement QASMs.
 
-    Construction rewrites any body holding an instruction outside the QASM
-    emitter's basis gates (and barriers) into those gates, so every stage sees
-    the same gate set.
+    Construction and the ``set_*`` copies rewrite any body holding an
+    instruction outside the QASM emitter's basis gates (and barriers) into
+    those gates, so every stage sees the same gate set.
     """
 
     circuit_bodies: tuple[tuple[QASMTag, DAGCircuit], ...]
@@ -340,23 +403,6 @@ class MetaCircuit:
     many significant figures (exponent notation where needed), so tiny angles
     never round to zero."""
 
-    _was_multi_obs: bool = False
-    """Caller-set flag: ``True`` when the user explicitly opted into the
-    multi-observable API (e.g. ``observable=[O]`` or
-    ``observable=(O1, O2)``).  Drives result-shape squeeze policy at the
-    :class:`~divi.pipeline.PipelineResult` boundary — ``False`` allows
-    a length-1 expval list to be unwrapped to a scalar."""
-
-    _validated_observable: Sequence[SparsePauliOp] | None = field(
-        default=None, compare=False, repr=False
-    )
-    """The observable already checked, so copies that keep it skip the check."""
-
-    _validated_bodies: tuple[tuple[QASMTag, DAGCircuit], ...] | None = field(
-        default=None, compare=False, repr=False
-    )
-    """The bodies already lowered, so copies that keep them skip the check."""
-
     _derived: dict[Callable[..., Any], Any] = field(
         default_factory=dict, init=False, compare=False, repr=False
     )
@@ -364,50 +410,42 @@ class MetaCircuit:
 
     def __post_init__(self):
         """Lower the bodies to the emitter's gates and validate the shape."""
-        if not self.circuit_bodies:
-            raise ValueError("MetaCircuit requires at least one circuit body.")
+        self._normalise_fields(("circuit_bodies", "observable", "measured_wires"))
 
-        if self.circuit_bodies is not self._validated_bodies:
-            bodies = tuple(
-                (tag, _lower_to_emitted_gates(dag)) for tag, dag in self.circuit_bodies
+    def _normalise_fields(
+        self, changed: Iterable[str], *, validated_observable: bool = False
+    ) -> None:
+        """Normalise and check the fields named in ``changed``; the observable's
+        type and Hermitian check is skipped when ``validated_observable``."""
+        changed = set(changed)
+        if "circuit_bodies" in changed:
+            object.__setattr__(
+                self, "circuit_bodies", _lower_bodies(self.circuit_bodies)
             )
-            if any(
-                lowered is not dag
-                for (_, lowered), (_, dag) in zip(bodies, self.circuit_bodies)
-            ):
-                object.__setattr__(self, "circuit_bodies", bodies)
-            object.__setattr__(self, "_validated_bodies", self.circuit_bodies)
-
-        if isinstance(self.observable, SparsePauliOp):
-            object.__setattr__(self, "observable", (self.observable,))
-        elif self.observable is not None and not isinstance(self.observable, tuple):
-            object.__setattr__(self, "observable", tuple(self.observable))
-
-        if self.observable == ():
-            raise ValueError("MetaCircuit.observable must not be empty.")
-        if self.observable is not None and (
-            self.observable is not self._validated_observable
-        ):
-            for obs in self.observable:
-                if not isinstance(obs, SparsePauliOp):
-                    raise TypeError(
-                        "MetaCircuit.observable must be a SparsePauliOp or a "
-                        "tuple of SparsePauliOp instances."
-                    )
-                _assert_hermitian_spo(obs)
-            object.__setattr__(self, "_validated_observable", self.observable)
-
-        n_qubits = self.n_qubits
-        wires = self.measured_wires
-        if not isinstance(wires, tuple):
-            wires = tuple(int(wire) for wire in wires)
-        wires = wires or tuple(range(n_qubits))
-        if wires and (min(wires) < 0 or max(wires) >= n_qubits):
-            raise ValueError(
-                f"measured_wires {wires} must name qubits of the "
-                f"{n_qubits}-qubit circuit."
+        if "observable" in changed:
+            observable = _wrap_observable(self.observable)
+            if observable is not None and not validated_observable:
+                _check_observable(observable)
+            object.__setattr__(self, "observable", observable)
+        if changed & {"circuit_bodies", "measured_wires"}:
+            object.__setattr__(
+                self,
+                "measured_wires",
+                _resolve_measured_wires(self.measured_wires, self.n_qubits),
             )
-        object.__setattr__(self, "measured_wires", wires)
+
+    def _copy_with(
+        self, *, validated_observable: bool = False, **changes: Any
+    ) -> MetaCircuit:
+        """A copy with ``changes`` applied and only the changed fields rechecked."""
+        new = copy.copy(self)
+        for name, value in changes.items():
+            object.__setattr__(new, name, value)
+        object.__setattr__(new, "_derived", {})
+        for name in _find_cached_properties(type(new)):
+            new.__dict__.pop(name, None)
+        new._normalise_fields(changes, validated_observable=validated_observable)
+        return new
 
     @property
     def n_qubits(self) -> int:
@@ -478,7 +516,7 @@ class MetaCircuit:
         self, bodies: Sequence[tuple[QASMTag, DAGCircuit]]
     ) -> MetaCircuit:
         """Return a new MetaCircuit with updated circuit-body DAGs."""
-        return replace(self, circuit_bodies=bodies)
+        return self._copy_with(circuit_bodies=bodies)
 
     def set_observable(
         self,
@@ -494,33 +532,31 @@ class MetaCircuit:
         skips the type and Hermitian checks, for an observable derived from
         one that passed them, such as a subset of its terms.
         """
-        if isinstance(observable, SparsePauliOp):
-            observable = (observable,)
-        return replace(
-            self,
-            observable=observable,
-            _validated_observable=observable if validated else None,
-        )
+        return self._copy_with(observable=observable, validated_observable=validated)
+
+    def set_parameters(self, parameters: Sequence[Parameter]) -> MetaCircuit:
+        """Return a new MetaCircuit with its ordered parameters replaced."""
+        return self._copy_with(parameters=tuple(parameters))
 
     def set_measurement_bodies(
         self, bodies: Sequence[tuple[QASMTag, str]]
     ) -> MetaCircuit:
         """Return a new MetaCircuit with updated measurement QASMs."""
-        return replace(self, measurement_qasms=bodies)
+        return self._copy_with(measurement_qasms=bodies)
 
     def set_qasm_bodies(self, bodies: Sequence[tuple[QASMTag, str]]) -> MetaCircuit:
         """Return a new MetaCircuit with updated QASM body strings."""
-        return replace(self, qasm_bodies=bodies)
+        return self._copy_with(qasm_bodies=bodies)
 
     def set_measurement_groups(
         self, measurement_groups: Sequence[tuple[object, ...]]
     ) -> MetaCircuit:
         """Return a new MetaCircuit with updated measurement groups."""
-        return replace(self, measurement_groups=measurement_groups)
+        return self._copy_with(measurement_groups=measurement_groups)
 
     def set_result_format(self, result_format: ResultFormat) -> MetaCircuit:
         """Return a new MetaCircuit with the result format set."""
-        return replace(self, result_format=result_format)
+        return self._copy_with(result_format=result_format)
 
     def set_group_shots(self, group_shots: Sequence[Mapping[int, int]]) -> MetaCircuit:
         """Return a new MetaCircuit with its shot allocations set: one entry for
@@ -531,8 +567,19 @@ class MetaCircuit:
         """
         if not group_shots:
             raise ValueError("group_shots needs at least one allocation.")
-        return replace(self, group_shots=tuple(group_shots))
+        return self._copy_with(group_shots=tuple(group_shots))
 
     def set_backend_ham_ops(self, ham_ops: str) -> MetaCircuit:
         """Return a new MetaCircuit with the backend observable string set."""
-        return replace(self, backend_ham_ops=ham_ops)
+        return self._copy_with(backend_ham_ops=ham_ops)
+
+
+@lru_cache(maxsize=None)
+def _find_cached_properties(cls: type) -> tuple[str, ...]:
+    """Names of the cached properties ``cls`` and its bases define."""
+    return tuple(
+        name
+        for klass in cls.__mro__
+        for name, value in vars(klass).items()
+        if isinstance(value, cached_property)
+    )

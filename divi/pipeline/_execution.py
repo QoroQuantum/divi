@@ -175,9 +175,7 @@ def _record_submission_resources(
     env.artifacts["device_shots"] = env.artifacts.get("device_shots", 0) + device_shots
 
     if env.estimator_samples is not None:
-        env.artifacts["estimator_samples_requested"] = sum(
-            env.estimator_samples.by_param_set
-        )
+        env.artifacts["estimator_samples_requested"] = sum(env.estimator_samples)
 
 
 def _reset_submission_counts(env: PipelineEnv) -> None:

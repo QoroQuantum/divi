@@ -268,7 +268,6 @@ def qscript_to_meta(
     qscript: QuantumScript,
     precision: int = DEFAULT_PRECISION,
     parameter_order: Sequence[Parameter] | None = None,
-    was_multi_obs: bool | None = None,
 ) -> MetaCircuit:
     """Convert a PennyLane QuantumScript into a MetaCircuit."""
     measurements = list(qscript.measurements)
@@ -308,16 +307,12 @@ def qscript_to_meta(
             target_wires = first.wires if len(first.wires) else qscript.wires
             measured_wires = tuple(qscript.wires.index(wire) for wire in target_wires)
 
-    if was_multi_obs is None:
-        was_multi_obs = len(expval_measurements) > 1
-
     return MetaCircuit(
         circuit_bodies=(((), dag),),
         parameters=params,
         observable=observable,
         measured_wires=measured_wires,
         precision=precision,
-        _was_multi_obs=was_multi_obs,
     )
 
 

@@ -791,7 +791,7 @@ class MeasurementStage(BundleStage):
         estimator_samples = env.estimator_samples
         if estimator_samples is not None:
             self.check_estimator_sampling(env.backend)
-            sample_budgets = estimator_samples.by_param_set
+            sample_budgets = estimator_samples
         else:
             sample_budgets = None
 
@@ -1060,9 +1060,7 @@ class MeasurementStage(BundleStage):
             info["snapshots"] = empty_snapshots + device_shots
             info["empty_snapshots"] = empty_snapshots
         if env.estimator_samples is not None:
-            info["estimator_samples_per_param_set"] = list(
-                env.estimator_samples.by_param_set
-            )
+            info["estimator_samples_per_param_set"] = list(env.estimator_samples)
             info["device_shots"] = device_shots
         info["measured_qubits"] = (
             "all" if self._measure_all else "per group (observable support only)"

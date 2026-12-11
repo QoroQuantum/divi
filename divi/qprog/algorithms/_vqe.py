@@ -238,7 +238,6 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                         build_rdm_observables(n_orbitals),
                     )
                 ),
-                _was_multi_obs=True,
             ),
             cache_key="rdm",
         )

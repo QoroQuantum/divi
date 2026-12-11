@@ -14,7 +14,7 @@ al.
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from itertools import (
     combinations,
@@ -966,9 +966,7 @@ class AdaptVQE(VQE):
         )
         return CircuitPreprocessor(
             cache_key,
-            preprocess=lambda meta: replace(
-                meta.set_observable(observables, validated=True), _was_multi_obs=True
-            ),
+            preprocess=lambda meta: meta.set_observable(observables, validated=True),
             terminal_stage=stage,
             cache_key=cache_key,
         )

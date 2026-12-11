@@ -75,49 +75,43 @@ class CostEstimate:
     """Number of samples behind the estimate."""
 
 
-@dataclass(frozen=True)
-class _EstimatorSamplePlan:
-    """Validated estimator-sample budgets resolved by parameter-set index."""
+def _resolve_estimator_samples(
+    value: int | Sequence[int] | npt.NDArray[np.integer],
+    n_param_sets: int,
+) -> tuple[int, ...]:
+    """Validate estimator-sample budgets into one positive count per parameter set.
 
-    by_param_set: tuple[int, ...]
+    An integer is broadcast to every set.
 
-    @classmethod
-    def from_value(
-        cls,
-        value: int | Sequence[int] | npt.NDArray[np.integer],
-        n_param_sets: int,
-    ) -> "_EstimatorSamplePlan":
-        if isinstance(value, np.ndarray):
-            value = value.item() if value.ndim == 0 else value.tolist()
-        if isinstance(value, bool):
-            raise ValueError("estimator_samples must be a positive integer.")
-        if isinstance(value, (int, np.integer)):
-            if value <= 0:
-                raise ValueError("estimator_samples must be positive.")
-            return cls((int(value),) * n_param_sets)
-        if not isinstance(value, Sequence):
-            raise ValueError(
-                "estimator_samples must be a positive integer or a sequence "
-                "of positive integers."
-            )
+    Raises:
+        ValueError: If a count is not a positive integer or the length is not
+            ``n_param_sets``.
+    """
+    if isinstance(value, np.ndarray):
+        value = value.item() if value.ndim == 0 else value.tolist()
+    if isinstance(value, bool):
+        raise ValueError("estimator_samples must be a positive integer.")
+    if isinstance(value, (int, np.integer)):
+        if value <= 0:
+            raise ValueError("estimator_samples must be positive.")
+        return (int(value),) * n_param_sets
+    if not isinstance(value, Sequence):
+        raise ValueError(
+            "estimator_samples must be a positive integer or a sequence "
+            "of positive integers."
+        )
 
-        budgets = tuple(value)
-        if len(budgets) != n_param_sets:
-            raise ValueError(
-                "estimator_samples must contain one value per parameter set."
-            )
-        if any(
-            not isinstance(sample_count, (int, np.integer))
-            or isinstance(sample_count, bool)
-            or sample_count <= 0
-            for sample_count in budgets
-        ):
-            raise ValueError("estimator_samples values must be positive integers.")
-        return cls(tuple(map(int, budgets)))
-
-    def resolve(self, param_set: int) -> int:
-        """Return the estimator-sample budget for one parameter-set branch."""
-        return self.by_param_set[param_set]
+    budgets = tuple(value)
+    if len(budgets) != n_param_sets:
+        raise ValueError("estimator_samples must contain one value per parameter set.")
+    if any(
+        not isinstance(sample_count, (int, np.integer))
+        or isinstance(sample_count, bool)
+        or sample_count <= 0
+        for sample_count in budgets
+    ):
+        raise ValueError("estimator_samples values must be positive integers.")
+    return tuple(map(int, budgets))
 
 
 def _read_param_set_index(key: NodeKey) -> int:
@@ -160,11 +154,6 @@ class PipelineResult(dict):
     instead of ``result[()]``.
     """
 
-    _squeeze: bool = True
-    """When ``True`` (default), :attr:`value` squeezes a length-1 expval list to a
-    scalar.  Pipelines set this to ``False`` when any source MetaCircuit was built
-    with ``_was_multi_obs=True`` (e.g. ``observable=[O]`` was passed explicitly)."""
-
     @property
     def value(self) -> Any:
         """Return the single result value, unwrapped at the boundary.
@@ -186,10 +175,6 @@ class PipelineResult(dict):
         the unsqueezed form (e.g. ``[1.0]`` for a single expectation value,
         not ``1.0``).
 
-        When the circuit's observable was given as a list (e.g.
-        ``observable=[O]``), nothing is squeezed and a length-1 list is
-        returned as-is.
-
         Raises:
             ValueError: If the result contains more than one key.
         """
@@ -200,7 +185,7 @@ class PipelineResult(dict):
                 f"Use result[key] to access specific results."
             )
         raw = next(iter(self.values()))
-        if self._squeeze and np.ndim(raw) > 0 and len(raw) == 1:
+        if np.ndim(raw) > 0 and len(raw) == 1:
             return raw[0]
         return raw
 
@@ -361,8 +346,9 @@ class PipelineEnv:
     drive an adaptive shot count (e.g. QUIVER's ``M``-adaptivity). ``None`` falls
     back to the backend's configured shots."""
 
-    estimator_samples: _EstimatorSamplePlan | None = None
-    """Weighted-random estimator sample budget of each parameter set.
+    estimator_samples: tuple[int, ...] | None = None
+    """One positive weighted-random sample budget per parameter set; its length
+    matches ``param_sets``.
 
     Unlike :attr:`shots_override`, each value is a total random-operator sample
     budget that the measurement stage distributes across observable groups.
@@ -379,6 +365,17 @@ class PipelineEnv:
     axes_to_preserve: tuple[str, ...] = ()
     """Stage axes that should not be reduced away. Advanced callers use this
     when they need branch-level results after normal downstream reductions."""
+
+    def __post_init__(self) -> None:
+        if self.estimator_samples is None:
+            return
+        if not isinstance(self.estimator_samples, tuple):
+            raise TypeError(
+                "estimator_samples must be a tuple with one budget per parameter set."
+            )
+        self.estimator_samples = _resolve_estimator_samples(
+            self.estimator_samples, len(self.param_sets)
+        )
 
     @property
     def effective_shots(self) -> int:

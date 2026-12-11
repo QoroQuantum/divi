@@ -31,8 +31,8 @@ from divi.pipeline import (
 from divi.pipeline.abc import (
     CostVariance,
     NodeKey,
-    _EstimatorSamplePlan,
     _read_param_set_index,
+    _resolve_estimator_samples,
 )
 from divi.pipeline.stages import (
     CircuitSpecStage,
@@ -725,7 +725,7 @@ class QuantumProgram(ABC):
         if estimator_samples is not None:
             if shots is not None:
                 raise ValueError("shots and estimator_samples are mutually exclusive.")
-            env_overrides["estimator_samples"] = _EstimatorSamplePlan.from_value(
+            env_overrides["estimator_samples"] = _resolve_estimator_samples(
                 estimator_samples, len(param_sets)
             )
         if collect_variance:
@@ -765,14 +765,12 @@ class QuantumProgram(ABC):
                 seed.
         """
         param_sets = np.atleast_2d(params)
-        sample_plan = _EstimatorSamplePlan.from_value(
-            estimator_samples, len(param_sets)
-        )
+        sample_budgets = _resolve_estimator_samples(estimator_samples, len(param_sets))
         values, variances = self.evaluate(
             param_sets,
             preprocessor,
             backend=backend,
-            estimator_samples=sample_plan.by_param_set,
+            estimator_samples=sample_budgets,
             return_variance=True,
         )
         return {
@@ -780,9 +778,9 @@ class QuantumProgram(ABC):
                 mean=float(np.asarray(value).squeeze()),
                 variance_of_mean=float(variances[param_idx]),
                 single_shot_variance=float(
-                    variances[param_idx] * sample_plan.resolve(param_idx)
+                    variances[param_idx] * sample_budgets[param_idx]
                 ),
-                samples_used=sample_plan.resolve(param_idx),
+                samples_used=sample_budgets[param_idx],
             )
             for param_idx, value in values.items()
         }

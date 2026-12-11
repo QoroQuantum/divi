@@ -166,7 +166,6 @@ class _EvolutionProgram(ObservableMeasuringMixin, QuantumProgram):
         return MetaCircuit(
             circuit_bodies=(((), dag),),
             observable=self.observable,
-            _was_multi_obs=isinstance(self.observable, tuple),
             precision=self._precision,
         )
 

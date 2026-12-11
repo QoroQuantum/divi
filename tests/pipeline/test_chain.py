@@ -34,7 +34,7 @@ from divi.pipeline._chain import (
     _Pointwise,
 )
 from divi.pipeline._compilation import batch_lineage
-from divi.pipeline.abc import _EstimatorSamplePlan, _read_param_set_index
+from divi.pipeline.abc import _read_param_set_index
 from divi.pipeline.stages import (
     CircuitSpecStage,
     DataBindingStage,
@@ -274,7 +274,7 @@ class _CopyStrategy(TrotterizationStrategy):
         return TrotterizationResult(spec.hamiltonian)
 
 
-_BUDGETS = {"estimator_samples": _EstimatorSamplePlan.from_value([40, 60, 80], 3)}
+_BUDGETS = {"estimator_samples": (40, 60, 80)}
 
 
 def _build_case(pipeline, env_of, *, shots=1000, env_kwargs=None, **case):

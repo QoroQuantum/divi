@@ -20,7 +20,6 @@ a defaulted lookup.
 
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -560,7 +559,7 @@ class DataBindingMixin(_MixinBase):
         parameters = self._data_symbols + self._weight_symbols
         return CircuitPreprocessor(
             "predict",
-            preprocess=lambda meta: replace(meta, parameters=parameters),
+            preprocess=lambda meta: meta.set_parameters(parameters),
             cache_key="predict",
             binds_sample_rows=True,
         )
