@@ -1400,22 +1400,20 @@ def test_ansatz_options_reach_every_fragment_vqe(dummy_expval_backend, ansatz_op
             assert program._seed_params.shape == (program.n_params,)
 
 
-def test_lucj_seeding_skips_a_shared_spin_params_ansatz(dummy_expval_backend):
-    """The factorization gives each spin sector its own rotation, so there is no
-    seed to write into a single shared set. Warning and deferring beats writing
-    the alpha sector's angles into both."""
+def test_lucj_seeding_seeds_a_shared_spin_params_ansatz(dummy_expval_backend):
     ensemble = _lassqd(
         dummy_expval_backend,
         preparation=vqe_preparation(
-            ansatz=LUCJAnsatz(shared_spin_params=True), max_iterations=3
+            ansatz=LUCJAnsatz(shared_spin_params=True, trailing_rotation=True),
+            max_iterations=3,
         ),
     )
 
-    with pytest.warns(UserWarning, match="shared_spin_params cannot hold"):
-        ensemble.create_programs(ensemble.initial_state())
+    ensemble.create_programs(ensemble.initial_state())
 
     for program in ensemble.programs.values():
-        assert program._seed_params is None
+        assert program._seed_params.shape == (program.n_params,)
+        assert program._seed_params.any()
 
 
 def test_round_reports_record_each_round_as_it_completes(exact_sampler_lassqd):
@@ -1689,7 +1687,7 @@ def test_create_programs_ccsd_seeding_is_deterministic_across_ensembles(
 def test_create_programs_warm_starts_without_calling_ccsd(dummy_expval_backend, mocker):
     ensemble = _lassqd(dummy_expval_backend)
     state = ensemble.initial_state()
-    spy = mocker.spy(_vqe_preparation, "_compute_ccsd_seed_params")
+    spy = mocker.spy(_vqe_preparation, "_compute_ccsd_seeds")
 
     spec = state.fragments[0].spec
     warm_params = np.full(

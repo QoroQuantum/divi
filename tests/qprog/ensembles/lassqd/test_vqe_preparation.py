@@ -7,14 +7,17 @@
 import itertools
 import math
 
+import ffsim
+import ffsim.qiskit
 import numpy as np
 import pytest
-from pyscf import cc, fci
+from pyscf import cc, fci, scf
 from pyscf.cc import addons as cc_addons
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.backends import MaestroSimulator
+from divi.circuits._core import lower_to_basis_gates
 from divi.hamiltonians._openfermion import _spo_from_integrals
 from divi.qprog.algorithms import (
     ElectronCounts,
@@ -23,8 +26,7 @@ from divi.qprog.algorithms import (
     UCCSDAnsatz,
 )
 from divi.qprog.algorithms._ansatze import (
-    fit_rotation_angles,
-    lucj_jastrow_pairs,
+    decompose_orbital_rotation,
     n_rotation_params,
     uccsd_excitations,
 )
@@ -38,7 +40,7 @@ from divi.qprog.ensembles.lassqd._state import FragmentSpec, FragmentState
 from divi.qprog.optimizers import GridSearchOptimizer
 from divi.qprog.problems import HamiltonianProblem
 from tests._helpers import exact_match
-from tests.qprog.algorithms._helpers import amplitudes, one_pair_amplitudes
+from tests.qprog.algorithms._helpers import one_pair_amplitudes
 from tests.qprog.ensembles.lassqd._helpers import (  # noqa: F401
     H4_WHOLE_SPACE,
     H8_HALF_CHAINS,
@@ -108,8 +110,8 @@ def test_an_ansatz_without_a_ccsd_correspondence_gets_no_seed():
         _vqe_preparation._SeedUnavailable,
         match=exact_match("no CCSD correspondence is defined for QCCAnsatz."),
     ):
-        _vqe_preparation._compute_ccsd_seed_params(
-            np.eye(2), np.zeros((2,) * 4), spec, 6, QCCAnsatz()
+        _vqe_preparation._compute_ccsd_seeds(
+            np.eye(2), np.zeros((2,) * 4), spec, 1, QCCAnsatz()
         )
 
 
@@ -143,12 +145,9 @@ def test_ccsd_seed_params_uses_amplitude_correspondence_for_uccsd(
     """
     spec = H4_WHOLE_SPACE
     h_eff, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
-    n_params = UCCSDAnsatz().n_params_per_layer(
-        2 * spec.n_orbitals, ElectronCounts(spec.n_alpha + spec.n_beta)
-    )
 
-    seed = _vqe_preparation._compute_ccsd_seed_params(
-        h_eff, g_frag, spec, n_params, UCCSDAnsatz()
+    (seed,) = _vqe_preparation._compute_ccsd_seeds(
+        h_eff, g_frag, spec, 1, UCCSDAnsatz()
     )
 
     coupled_cluster = cc.CCSD(h4_chain_mean_field)
@@ -201,8 +200,8 @@ def test_a_spin_polarised_uccsd_seed_recovers_correlation(
         8, ElectronCounts(4, spec.n_alpha, spec.n_beta)
     )
 
-    seed = _vqe_preparation._compute_ccsd_seed_params(
-        h_eff, g_frag, spec, n_params, UCCSDAnsatz()
+    (seed,) = _vqe_preparation._compute_ccsd_seeds(
+        h_eff, g_frag, spec, 1, UCCSDAnsatz()
     )
 
     exact = fci.direct_spin1.kernel(h_eff, g_frag, 4, (3, 1))[0]
@@ -216,7 +215,7 @@ def test_a_spin_polarised_uccsd_seed_recovers_correlation(
 
 @pytest.mark.parametrize(
     "ansatz, min_recovered_fraction",
-    [(UCCSDAnsatz(), 0.9), (LUCJAnsatz(), 0.3)],
+    [(UCCSDAnsatz(), 0.9), (LUCJAnsatz(), 0.8)],
     ids=["uccsd", "lucj"],
 )
 def test_seed_beats_the_reference_determinant_in_a_localized_basis(
@@ -231,12 +230,11 @@ def test_seed_beats_the_reference_determinant_in_a_localized_basis(
     Amplitudes read off that rotated solution seeded a state *above* the
     reference determinant.
 
-    LUCJ's seed runs through the double factorization, where every link is a
-    sign convention -- the Jastrow's factor of ``i`` absorbed into one sector's
-    rotation, the conjugate transpose of the sandwiched block, the
-    ``RZZ(-J / 2)`` pair term -- and getting one wrong leaves the seed *at* the
-    reference. One layer holds only the leading factorization term, so its
-    recovered fraction is well short of UCCSD's (measured 0.36).
+    LUCJ's seed maps ffsim's factorisation through sign conventions -- the
+    sandwiched block's conjugate transpose, the ``RZZ(-J / 2)`` pair term, the
+    phases moved into the trailing rotation -- and getting one wrong leaves the
+    seed at the reference. Its refit seed recovered 0.93 of the correlation
+    when measured.
     """
     ensemble = h8_frontier_lassqd(dummy_expval_backend)
     state = ensemble.initial_state()
@@ -252,10 +250,9 @@ def test_seed_beats_the_reference_determinant_in_a_localized_basis(
         exact = fci.direct_spin1.kernel(
             h_alpha, g_frag, spec.n_orbitals, (spec.n_alpha, spec.n_beta)
         )[0]
-        seed = _vqe_preparation._compute_ccsd_seed_params(
-            0.5 * (h_alpha + h_beta), g_frag, spec, n_params, ansatz
-        )
-        assert seed is not None
+        seed = _vqe_preparation._compute_ccsd_seeds(
+            0.5 * (h_alpha + h_beta), g_frag, spec, 1, ansatz
+        )[0]
 
         reference, seeded = (
             ansatz_energy(default_test_simulator, params, h_alpha, g_frag, spec, ansatz)
@@ -266,7 +263,7 @@ def test_seed_beats_the_reference_determinant_in_a_localized_basis(
         assert (reference - seeded) / (reference - exact) > min_recovered_fraction
 
 
-def _compute_fragment_seed_gain(
+def _compute_fragment_seed_gains(
     ansatz,
     h_alpha,
     h_beta,
@@ -275,28 +272,35 @@ def _compute_fragment_seed_gain(
     seed_integrals=None,
     permute=False,
 ):
-    """``_compute_seed_energy_gain`` for a seed on one fragment's integrals.
+    """``_compute_seed_energy_gain`` of each candidate seed on one fragment's
+    integrals.
 
-    ``seed_integrals`` builds the seed from a *different* ``(h, g)`` than the
-    Hamiltonian it is scored against, which is what a basis mismatch is.
-    ``permute`` scores a permutation of the seed instead.
+    ``seed_integrals`` builds the seeds from a *different* ``(h, g)`` than the
+    Hamiltonian they are scored against, which is what a basis mismatch is.
+    ``permute`` scores permutations of the seeds instead.
     """
     electron_counts = ElectronCounts(
         spec.n_alpha + spec.n_beta, spec.n_alpha, spec.n_beta
     )
-    n_params = ansatz.n_params_per_layer(2 * spec.n_orbitals, electron_counts)
-    h_seed, g_seed = seed_integrals or (0.5 * (h_alpha + h_beta), g_frag)
-    seed = _vqe_preparation._compute_ccsd_seed_params(
-        h_seed, g_seed, spec, n_params, ansatz
-    )
-    if permute:
-        seed = np.random.default_rng(0).permutation(seed)
     hamiltonian = _spo_from_integrals(
         h_alpha, g_frag, constant=0.0, one_body_beta=h_beta
     )
-    return _vqe_preparation._compute_seed_energy_gain(
-        seed, hamiltonian, ansatz, 2 * spec.n_orbitals, 1, electron_counts
-    )
+    h_seed, g_seed = seed_integrals or (0.5 * (h_alpha + h_beta), g_frag)
+    seeds = _vqe_preparation._compute_ccsd_seeds(h_seed, g_seed, spec, 1, ansatz)
+    if permute:
+        seeds = [np.random.default_rng(0).permutation(seed) for seed in seeds]
+    return [
+        _vqe_preparation._compute_seed_energy_gain(
+            seed, hamiltonian, ansatz, 2 * spec.n_orbitals, 1, electron_counts
+        )
+        for seed in seeds
+    ]
+
+
+def _compute_fragment_seed_gain(*args, **kwargs):
+    """The best of :func:`_compute_fragment_seed_gains`, as
+    ``build_fragment_vqe`` keeps it."""
+    return max(_compute_fragment_seed_gains(*args, **kwargs))
 
 
 @pytest.mark.filterwarnings("ignore::scipy.sparse.SparseEfficiencyWarning")
@@ -330,7 +334,8 @@ def test_seed_acceptance_admits_a_polarized_non_stationary_fragment(dummy_simula
     """A spin-polarized fragment has no shared spatial basis making both spin
     channels Hartree-Fock stationary, so the old precondition refused it
     outright -- which is what left the diiron benchmark unseeded. The seed is
-    worth keeping there."""
+    worth keeping there; for LUCJ that is the plain seed, as the refit one lands
+    above the reference (see the test below)."""
     ensemble = h8_frontier_lassqd(
         dummy_simulator, local_spins=[2, -2], fragment_atoms=H8_HALF_CHAINS
     )
@@ -348,6 +353,85 @@ def test_seed_acceptance_admits_a_polarized_non_stationary_fragment(dummy_simula
     assert gain > _vqe_preparation._SEED_ACCEPTANCE_MARGIN
 
 
+@pytest.mark.filterwarnings("ignore::scipy.sparse.SparseEfficiencyWarning")
+def test_a_refit_lucj_seed_can_land_above_the_reference_where_the_plain_one_gains(
+    dummy_simulator,
+):
+    """Why a refitting LUCJ also offers a plain seed: on this polarised
+    fragment the refit one is worse than the reference determinant."""
+    ensemble = h8_frontier_lassqd(
+        dummy_simulator, local_spins=[2, -2], fragment_atoms=H8_HALF_CHAINS
+    )
+    state = ensemble.initial_state()
+    spec = state.fragments[0].spec
+    h_alpha, h_beta, g_frag = fragment_integrals(
+        ensemble, state.mo_coeff, state.fragments, 0
+    )
+
+    refit_gain, plain_gain = _compute_fragment_seed_gains(
+        LUCJAnsatz(trailing_rotation=True), h_alpha, h_beta, g_frag, spec
+    )
+
+    assert refit_gain < 0 < plain_gain
+
+
+@pytest.mark.parametrize(
+    "ansatz, n_seeds",
+    [
+        (LUCJAnsatz(), 2),
+        (LUCJAnsatz(refit=False), 1),
+        (UCCSDAnsatz(), 1),
+    ],
+    ids=["lucj-refit", "lucj-plain", "uccsd"],
+)
+def test_only_a_refitting_lucj_offers_a_plain_seed_too(
+    h4_chain_mean_field, ansatz, n_seeds
+):
+    h_eff, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
+
+    seeds = _vqe_preparation._compute_ccsd_seeds(
+        h_eff, g_frag, H4_WHOLE_SPACE, 1, ansatz
+    )
+
+    assert len(seeds) == n_seeds
+
+
+def test_the_plain_seed_is_the_refit_free_ansatzs_seed(h4_chain_mean_field):
+    h_eff, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
+
+    _, plain = _vqe_preparation._compute_ccsd_seeds(
+        h_eff, g_frag, H4_WHOLE_SPACE, 1, LUCJAnsatz(regularization=0.1)
+    )
+
+    (expected,) = _vqe_preparation._compute_ccsd_seeds(
+        h_eff, g_frag, H4_WHOLE_SPACE, 1, LUCJAnsatz(refit=False)
+    )
+    np.testing.assert_array_equal(plain, expected)
+
+
+@pytest.mark.parametrize("better", [0, 1], ids=["refit-better", "plain-better"])
+def test_fragment_vqe_keeps_the_seed_that_gains_most(
+    h4_chain_mean_field, dummy_expval_backend, mocker, better
+):
+    n_params = LUCJAnsatz().n_params_per_layer(8, ElectronCounts(4, 2, 2))
+    candidates = [np.full(n_params, 0.1), np.full(n_params, 0.2)]
+    mocker.patch.object(
+        _vqe_preparation, "_compute_ccsd_seeds", return_value=candidates
+    )
+    gains = [0.01, 0.01]
+    gains[better] = 0.02
+    mocker.patch.object(
+        _vqe_preparation, "_compute_seed_energy_gain", side_effect=gains
+    )
+    h_eff, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
+
+    program = _h4_fragment_vqe(
+        dummy_expval_backend, h_eff, h_eff, g_frag, ansatz=LUCJAnsatz()
+    )
+
+    np.testing.assert_array_equal(program._seed_params, candidates[better])
+
+
 def test_lucj_seed_gain_is_the_energy_drop_of_the_ansatz_state(
     dummy_simulator, default_test_simulator
 ):
@@ -355,13 +439,11 @@ def test_lucj_seed_gain_is_the_energy_drop_of_the_ansatz_state(
     state = ensemble.initial_state()
     spec = state.fragments[0].spec
     h_eff, _, g_frag = fragment_integrals(ensemble, state.mo_coeff, state.fragments, 0)
-    ansatz = LUCJAnsatz()
+    ansatz = LUCJAnsatz(refit=False)
     n_params = ansatz.n_params_per_layer(
         2 * spec.n_orbitals, ElectronCounts(spec.n_alpha + spec.n_beta)
     )
-    seed = _vqe_preparation._compute_ccsd_seed_params(
-        h_eff, g_frag, spec, n_params, ansatz
-    )
+    (seed,) = _vqe_preparation._compute_ccsd_seeds(h_eff, g_frag, spec, 1, ansatz)
     reference, seeded = (
         ansatz_energy(default_test_simulator, params, h_eff, g_frag, spec, ansatz)
         for params in (np.zeros(n_params), seed)
@@ -432,10 +514,9 @@ def test_uccsd_seed_singles_match_the_ccsd_t1_amplitudes(h4_chain_mean_field):
     """
     spec = H4_WHOLE_SPACE
     h_eff, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
-    n_params = UCCSDAnsatz().n_params_per_layer(8, ElectronCounts(4))
 
-    seed = _vqe_preparation._compute_ccsd_seed_params(
-        h_eff, g_frag, spec, n_params, UCCSDAnsatz()
+    (seed,) = _vqe_preparation._compute_ccsd_seeds(
+        h_eff, g_frag, spec, 1, UCCSDAnsatz()
     )
 
     embedded = embedded_fragment_ccsd(h_eff, g_frag, spec)
@@ -483,11 +564,11 @@ def test_an_unconverged_seed_calculation_warns_but_still_seeds(
     )
 
     with pytest.warns(UserWarning, match=exact_match(message)):
-        seed = _vqe_preparation._compute_ccsd_seed_params(
-            h_eff, g_frag, H4_WHOLE_SPACE, n_params, ansatz
+        seeds = _vqe_preparation._compute_ccsd_seeds(
+            h_eff, g_frag, H4_WHOLE_SPACE, 1, ansatz
         )
 
-    assert seed.shape == (n_params,)
+    assert all(seed.shape == (n_params,) for seed in seeds)
 
 
 @pytest.mark.parametrize("ansatz", _SEEDED_ANSATZES)
@@ -503,8 +584,8 @@ def test_a_failed_seed_calculation_gives_no_seed(mocker, ansatz, solver, spec):
         _vqe_preparation._SeedUnavailable,
         match=exact_match("the coupled-cluster solve raised: boom."),
     ):
-        _vqe_preparation._compute_ccsd_seed_params(
-            np.eye(2), np.zeros((2,) * 4), spec, 6, ansatz
+        _vqe_preparation._compute_ccsd_seeds(
+            np.eye(2), np.zeros((2,) * 4), spec, 1, ansatz
         )
 
 
@@ -523,173 +604,211 @@ def test_a_seed_the_ansatz_cannot_map_gives_no_seed(mocker):
         return_value=mocker.Mock(t1=np.full((1, 1), 0.0), t2=np.full((1,) * 4, 0.3)),
     )
     message = (
-        "the double factorisation gives each spin sector its own rotation, which "
-        "shared_spin_params cannot hold."
+        "a spin sector's orbital rotation cannot be realised by the rotation network."
     )
 
     with pytest.raises(_vqe_preparation._SeedUnavailable, match=exact_match(message)):
-        _vqe_preparation._compute_ccsd_seed_params(
+        _vqe_preparation._compute_ccsd_seeds(
             np.eye(2),
             np.zeros((2,) * 4),
             _ONE_PAIR_SPEC,
-            6,
-            LUCJAnsatz(shared_spin_params=True),
+            1,
+            LUCJAnsatz(rotation_depth=0),
         )
 
 
 _ONE_PAIR_REFERENCE = ElectronCounts(2, 1, 1)
 
-_ROTATION_ANGLES = "divi.qprog.algorithms._ansatze.fit_rotation_angles"
+_DECOMPOSITION = "divi.qprog.algorithms._ansatze.decompose_orbital_rotation"
+
+_NEIGHBOURS = [(0, 1), (1, 2), (2, 3)]
+_ON_SITE = [(p, p) for p in range(4)]
+_ALL_SAME_SPIN = list(itertools.combinations(range(4), 2))
+_ALL_OPPOSITE_SPIN = list(itertools.product(range(4), repeat=2))
 
 
-def _lucj_n_params(ansatz):
-    return ansatz.n_params_per_layer(4, _ONE_PAIR_REFERENCE)
+def _h4_amplitudes(mean_field, open_shell):
+    """Unrestricted-layout CCSD amplitudes of H4 and their ``(n_alpha, n_beta)``:
+    the closed shell, or the ROHF triplet."""
+    if not open_shell:
+        return (
+            *_vqe_preparation._unrestricted_amplitudes(cc.CCSD(mean_field).run()),
+            (2, 2),
+        )
+    molecule = mean_field.mol.copy()
+    molecule.spin = 2
+    molecule.build()
+    coupled_cluster = cc.UCCSD(scf.ROHF(molecule).run(verbose=0)).run(verbose=0)
+    return coupled_cluster.t1, coupled_cluster.t2, (3, 1)
 
 
-@pytest.mark.parametrize("double", [0.3, -0.3])
+def _reference_state(simulator, nelec):
+    """The Hartree-Fock determinant on H4's interleaved wires."""
+    circuit = QuantumCircuit(8)
+    circuit.x([2 * p for p in range(nelec[0])] + [2 * p + 1 for p in range(nelec[1])])
+    return simulator.statevector(circuit)
+
+
+def _ffsim_lucj_state(simulator, ansatz, pairs, t1, t2, nelec, n_layers):
+    """State of ffsim's own CCSD-seeded LUCJ on ffsim-form ``(same, opposite)``
+    pairs, with ``ansatz``'s seeding options."""
+    same, opposite = pairs
+    options = {
+        "n_reps": n_layers,
+        "optimize": ansatz.refit,
+        "regularization": ansatz.regularization,
+    }
+    if ansatz.shared_spin_params:
+        operator = ffsim.UCJOpSpinBalanced.from_t_amplitudes(
+            t2[1], t1=t1[0], interaction_pairs=(same, opposite), **options
+        )
+        gate = ffsim.qiskit.UCJOpSpinBalancedJW(operator)
+    else:
+        split = ansatz.alpha_beta_layers
+        if split is not None:
+            options["n_reps"] = (split, n_layers - split)
+        operator = ffsim.UCJOpSpinUnbalanced.from_t_amplitudes(
+            t2, t1=t1, interaction_pairs=(same, opposite, same), **options
+        )
+        gate = ffsim.qiskit.UCJOpSpinUnbalancedJW(operator)
+    circuit = QuantumCircuit(8)
+    wires = [
+        *(circuit.qubits[2 * p] for p in range(4)),
+        *(circuit.qubits[2 * p + 1] for p in range(4)),
+    ]
+    circuit.append(ffsim.qiskit.PrepareHartreeFockJW(4, nelec), wires)
+    circuit.append(gate, wires)
+    return simulator.statevector(lower_to_basis_gates(circuit, ("x", "u", "cx")))
+
+
 @pytest.mark.parametrize(
-    "ansatz_options",
-    [{}, {"rotation_depth": 1}, {"same_spin_pairs": [(0, 1)]}],
-    ids=["default", "rotation_depth", "same_spin_pairs"],
+    "open_shell, options, pairs, n_layers",
+    [
+        pytest.param(False, {}, (_NEIGHBOURS, _ON_SITE), 1, id="default-pairs"),
+        pytest.param(
+            True,
+            {
+                "same_spin_pairs": _ALL_SAME_SPIN,
+                "opposite_spin_pairs": _ALL_OPPOSITE_SPIN,
+            },
+            (_ALL_SAME_SPIN, _ALL_OPPOSITE_SPIN),
+            2,
+            id="open-shell-all-pairs",
+        ),
+        pytest.param(
+            True,
+            {"opposite_spin_pairs": _ALL_OPPOSITE_SPIN, "alpha_beta_layers": 1},
+            (_NEIGHBOURS, _ALL_OPPOSITE_SPIN),
+            2,
+            id="open-shell-split",
+        ),
+        pytest.param(
+            True,
+            {"alpha_beta_layers": 0},
+            (_NEIGHBOURS, _ON_SITE),
+            1,
+            id="open-shell-same-spin-only",
+        ),
+        pytest.param(True, {"refit": False}, (_NEIGHBOURS, _ON_SITE), 2, id="no-refit"),
+        pytest.param(
+            True,
+            {"regularization": 0.1},
+            (_NEIGHBOURS, _ON_SITE),
+            1,
+            id="regularised-refit",
+        ),
+        pytest.param(
+            False,
+            {"same_spin_pairs": [(2, 0), (0, 2)]},
+            ([(0, 2)], _ON_SITE),
+            1,
+            id="reversed-repeated-same-spin-pair",
+        ),
+        pytest.param(
+            False,
+            {
+                "shared_spin_params": True,
+                "same_spin_pairs": _ALL_SAME_SPIN,
+                "opposite_spin_pairs": _ALL_OPPOSITE_SPIN,
+            },
+            (
+                _ALL_SAME_SPIN,
+                list(itertools.combinations_with_replacement(range(4), 2)),
+            ),
+            2,
+            id="shared-all-pairs",
+        ),
+    ],
 )
-def test_lucj_seed_places_the_factorised_jastrow_in_its_layout(ansatz_options, double):
-    """With one pair per spin the doubles tensor is a single number ``t``: its
-    singular value is ``|t|`` and each sector's one-body operator has
-    eigenvalues ``(-1, 1)``, so every opposite-spin angle is
-    ``-|t| d_p d_q / 2`` and every same-spin angle stays zero."""
-    ansatz = LUCJAnsatz(**ansatz_options)
-    n_params = _lucj_n_params(ansatz)
-    same_pairs, opposite_pairs = lucj_jastrow_pairs(
-        2, ansatz_options.get("same_spin_pairs"), None
+def test_lucj_seed_prepares_ffsims_lucj_state(
+    default_test_simulator, h4_chain_mean_field, open_shell, options, pairs, n_layers
+):
+    t1, t2, nelec = _h4_amplitudes(h4_chain_mean_field, open_shell)
+    ansatz = LUCJAnsatz(trailing_rotation=True, **options)
+    reference = ElectronCounts(sum(nelec), *nelec)
+
+    seed = ansatz.params_from_amplitudes(t1, t2, 8, reference, n_layers)
+
+    seeded = default_test_simulator.statevector(
+        ansatz.build(seed, 8, n_layers, reference)
     )
-    jastrow_start = 2 * n_rotation_params(
-        2, orbital_phases=False, depth=ansatz_options.get("rotation_depth")
+    expected = _ffsim_lucj_state(
+        default_test_simulator, ansatz, pairs, t1, t2, nelec, n_layers
     )
-    diagonal = np.array([-1.0, 1.0])
-
-    seed = ansatz.params_from_amplitudes(
-        *one_pair_amplitudes(double), 4, _ONE_PAIR_REFERENCE
+    assert abs(np.vdot(_reference_state(default_test_simulator, nelec), expected)) < (
+        1 - 1e-5
     )
+    assert abs(np.vdot(expected, seeded)) == pytest.approx(1.0, abs=1e-8)
 
-    assert seed.shape == (n_params,)
-    jastrow_end = jastrow_start + len(opposite_pairs)
-    np.testing.assert_allclose(
-        seed[jastrow_start:jastrow_end],
-        [-0.5 * abs(double) * diagonal[p] * diagonal[q] for p, q in opposite_pairs],
-        atol=1e-12,
+
+def test_shared_spin_params_on_a_polarised_fragment_gives_no_seed():
+    message = "shared_spin_params needs amplitudes that are the same for both spins."
+
+    with pytest.raises(_vqe_preparation._SeedUnavailable, match=exact_match(message)):
+        _vqe_preparation._compute_ccsd_seeds(
+            np.diag([-1.0, 0.5]),
+            np.full((2,) * 4, 0.1),
+            FragmentSpec((0, 1), n_alpha=1, n_beta=0),
+            1,
+            LUCJAnsatz(shared_spin_params=True),
+        )
+
+
+def _trailing_rotation_seed(mocker, failing_calls):
+    """A one-pair seed whose decompositions give up on ``failing_calls``
+    (counting from 1: alpha and beta opening, then alpha and beta trailing),
+    and the length of one trailing rotation."""
+    decompose = decompose_orbital_rotation
+    calls = itertools.count(1)
+    mocker.patch(
+        _DECOMPOSITION,
+        side_effect=lambda target, *, depth=None: (
+            None if next(calls) in failing_calls else decompose(target, depth=depth)
+        ),
     )
-    assert jastrow_end + 2 * len(same_pairs) == n_params
-    assert not seed[jastrow_end:].any()
-
-
-def _fit_only_the_first(count):
-    """``fit_rotation_angles`` that gives up after its first ``count`` fits."""
-    fit = fit_rotation_angles
-    calls = iter(range(count))
-
-    def first_only(target, *, depth=None):
-        return fit(target, depth=depth) if next(calls, None) is not None else None
-
-    return first_only
-
-
-def test_lucj_seed_keeps_the_rest_when_the_trailing_rotation_cannot_be_fit(mocker):
-    mocker.patch(_ROTATION_ANGLES, side_effect=_fit_only_the_first(2))
     ansatz = LUCJAnsatz(trailing_rotation=True)
-    n_params = _lucj_n_params(ansatz)
-    n_trailing = 2 * n_rotation_params(2, orbital_phases=True)
-
     with pytest.warns(UserWarning, match=_trailing_rotation_warning()):
         seed = ansatz.params_from_amplitudes(
             *one_pair_amplitudes(0.3, single=0.05), 4, _ONE_PAIR_REFERENCE
         )
-
-    assert seed.shape == (n_params,)
-    assert not seed[-n_trailing:].any()
-    assert seed[:-n_trailing].any()
+    assert seed.shape == (ansatz.n_params_per_layer(4, _ONE_PAIR_REFERENCE),)
+    return seed, n_rotation_params(2, orbital_phases=True)
 
 
-_THREE_ORBITAL_SPEC = FragmentSpec(orbitals=(0, 1, 2), n_alpha=1, n_beta=1)
+def test_lucj_seed_keeps_the_rest_when_the_trailing_rotations_cannot_be_decomposed(
+    mocker,
+):
+    seed, n_trailing = _trailing_rotation_seed(mocker, {3, 4})
 
-#: Departs from every default: two rotation half-layers of three, and a single
-#: same-spin pair other than the nearest-neighbour ones.
-_THREE_ORBITAL_ANSATZ = LUCJAnsatz(
-    rotation_depth=2, same_spin_pairs=[(0, 2)], trailing_rotation=True
-)
-
-_THREE_ORBITAL_DOUBLES = np.array([0.3, 0.1, 0.05, 0.2]).reshape(1, 1, 2, 2)
-
-
-def _numbered_rotation_angles(fail_on=None):
-    """``fit_rotation_angles`` stand-in returning ``1, 2, ..., n`` for each block, so
-    every block's position in the seed is readable; call ``fail_on`` (counting
-    from 1) gives up instead."""
-    calls = itertools.count(1)
-
-    def numbered(target, *, depth=None):
-        if next(calls) == fail_on:
-            return None
-        n_params = n_rotation_params(target.shape[0], orbital_phases=True, depth=depth)
-        return np.arange(1.0, n_params + 1)
-
-    return numbered
-
-
-def _three_orbital_lucj_seed(mocker, fail_on=None):
-    """``params_from_amplitudes`` on one occupied and two virtual orbitals per spin
-    under :data:`_THREE_ORBITAL_ANSATZ`, with numbered rotation fits."""
-    fit = mocker.patch(_ROTATION_ANGLES, side_effect=_numbered_rotation_angles(fail_on))
-    n_params = _THREE_ORBITAL_ANSATZ.n_params_per_layer(6, ElectronCounts(2, 1, 1))
-
-    seed = _THREE_ORBITAL_ANSATZ.params_from_amplitudes(
-        *amplitudes([[0.04, -0.02]], [[-0.03, 0.01]], _THREE_ORBITAL_DOUBLES),
-        6,
-        ElectronCounts(2, 1, 1),
-    )
-    assert seed.shape == (n_params,)
-
-    assert [call.kwargs["depth"] for call in fit.call_args_list] == [2] * 4
-    return seed
-
-
-def _three_orbital_layout(alpha_trailing):
-    """The seed :func:`_three_orbital_lucj_seed` must produce.
-
-    Each sector's one-body operator holds a unit vector, so its eigenvalues are
-    ``(-1, 0, 1)`` and the on-site angles are ``-s / 2 * (1, 0, 1)`` for the
-    leading singular value ``s``.
-    """
-    sandwiched = np.arange(1.0, n_rotation_params(3, orbital_phases=False, depth=2) + 1)
-    trailing = np.arange(1.0, n_rotation_params(3, orbital_phases=True, depth=2) + 1)
-    scale = np.linalg.svd(_THREE_ORBITAL_DOUBLES.reshape(2, 2), compute_uv=False)[0]
-    jastrow = -0.5 * scale * np.array([1.0, 0.0, 1.0])
-    same_spin = np.zeros(2)
-    return np.concatenate(
-        [
-            sandwiched,
-            sandwiched,
-            jastrow,
-            same_spin,
-            trailing if alpha_trailing else np.zeros_like(trailing),
-            trailing,
-        ]
-    )
-
-
-def test_lucj_seed_layout_honours_rotation_depth_and_pairs(mocker):
-    """The layout test above runs two orbitals, where depth 1 is the full schedule
-    and ``(0, 1)`` is the only same-spin pair, so neither keyword can move a
-    block there."""
-    seed = _three_orbital_lucj_seed(mocker)
-
-    np.testing.assert_allclose(seed, _three_orbital_layout(True), atol=1e-12)
+    assert not seed[-2 * n_trailing :].any()
+    assert seed[: -2 * n_trailing].any()
 
 
 def test_lucj_seed_keeps_the_beta_trailing_rotation_when_only_alpha_fails(mocker):
-    with pytest.warns(UserWarning, match=_trailing_rotation_warning()):
-        seed = _three_orbital_lucj_seed(mocker, fail_on=3)
+    seed, n_trailing = _trailing_rotation_seed(mocker, {3})
 
-    np.testing.assert_allclose(seed, _three_orbital_layout(False), atol=1e-12)
+    assert not seed[-2 * n_trailing : -n_trailing].any()
+    assert seed[-n_trailing:].any()
 
 
 def _h4_fragment_vqe(
@@ -715,7 +834,7 @@ def _h4_fragment_vqe(
 def test_seed_averages_an_asymmetric_embedding_and_warns(
     h4_chain_mean_field, dummy_expval_backend, mocker
 ):
-    seed_params = mocker.spy(_vqe_preparation, "_compute_ccsd_seed_params")
+    seed_params = mocker.spy(_vqe_preparation, "_compute_ccsd_seeds")
     h_alpha, g_frag = _h4_as_one_fragment(h4_chain_mean_field)
     h_beta = h_alpha + np.diag([0.0, 2e-3, 0.0, 0.0])
     message = (

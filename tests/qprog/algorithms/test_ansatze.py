@@ -51,9 +51,8 @@ from divi.qprog.algorithms._ansatze import (
     _enumerate_excitations,
     _layered,
     _resolve_spin_counts,
-    _rotation_one_particle,
     _rotation_schedule,
-    fit_rotation_angles,
+    decompose_orbital_rotation,
     lucj_jastrow_pairs,
     n_rotation_params,
     uccsd_excitations,
@@ -62,8 +61,11 @@ from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import HamiltonianProblem, MolecularProblem
 from tests._helpers import exact_match, run_mean_field, unitary
 from tests.qprog.algorithms._helpers import (
+    compute_rotation_matrix,
     gate_names,
     gate_qubits,
+    needs_ffsim,
+    needs_pyscf,
     needs_qiskit_nature,
     one_pair_amplitudes,
 )
@@ -626,6 +628,13 @@ class TestReferenceStateAnsatz:
         assert bool(np.linalg.norm(gradient) > 1e-3) is starts_at_reference
 
 
+#: Ansatzes that seed only their first layer; UCCSD's seed needs PySCF.
+_LAYER_SEEDED_ANSATZES = [
+    pytest.param(UCCSDAnsatz(), id="uccsd", marks=needs_pyscf),
+    pytest.param(UpCCDAnsatz(), id="upccd"),
+]
+
+
 class TestAmplitudeSeededAnsatz:
     """The capability of mapping coupled-cluster amplitudes onto parameters."""
 
@@ -649,6 +658,29 @@ class TestAmplitudeSeededAnsatz:
 
     def test_a_seed_failure_is_a_value_error(self):
         assert issubclass(AmplitudeSeedError, ValueError)
+
+    @pytest.mark.parametrize("ansatz", _LAYER_SEEDED_ANSATZES)
+    def test_first_layer_seeds_and_later_layers_stay_at_zero(self, ansatz):
+        reference = ElectronCounts(2, 1, 1)
+        first = ansatz.params_from_amplitudes(*one_pair_amplitudes(0.3), 4, reference)
+
+        seed = ansatz.params_from_amplitudes(
+            *one_pair_amplitudes(0.3), 4, reference, n_layers=3
+        )
+
+        np.testing.assert_array_equal(seed[: first.size], first)
+        assert first.any()
+        assert seed.size == 3 * first.size
+        assert not seed[first.size :].any()
+
+    @pytest.mark.parametrize("ansatz", _LAYER_SEEDED_ANSATZES)
+    def test_zero_layers_are_rejected(self, ansatz):
+        with pytest.raises(
+            ValueError, match=exact_match("n_layers must be at least 1; got 0.")
+        ):
+            ansatz.params_from_amplitudes(
+                *one_pair_amplitudes(0.3), 4, ElectronCounts(2, 1, 1), n_layers=0
+            )
 
 
 class TestAnsatz:
@@ -677,7 +709,8 @@ class TestAnsatz:
             pytest.param(
                 LUCJAnsatz(trailing_rotation=True, rotation_depth=2),
                 "LUCJAnsatz(trailing_rotation=True, shared_spin_params=False, "
-                "rotation_depth=2, same_spin_pairs=None, opposite_spin_pairs=None)",
+                "rotation_depth=2, same_spin_pairs=None, opposite_spin_pairs=None, "
+                "refit=True, regularization=0.0, alpha_beta_layers=None)",
                 id="lucj",
             ),
         ],
@@ -1970,42 +2003,113 @@ class TestLUCJAnsatz:
         pairs included."""
         assert lucj_jastrow_pairs(3, same, opposite) == expected
 
-    def test_amplitudes_fill_exactly_one_layer_of_parameters(self):
+    @needs_ffsim
+    @pytest.mark.parametrize("n_layers", [1, 3])
+    def test_amplitudes_fill_every_layer_of_parameters(self, n_layers):
         ansatz = LUCJAnsatz(trailing_rotation=True)
         reference = ElectronCounts(2, 1, 1)
 
         seed = ansatz.params_from_amplitudes(
-            *one_pair_amplitudes(0.3, single=0.05), 4, reference
+            *one_pair_amplitudes(0.3, single=0.05), 4, reference, n_layers
         )
+
+        assert seed.shape == (n_layers * ansatz.n_params_per_layer(4, reference),)
+        assert seed.any()
+
+    @needs_ffsim
+    def test_shared_spin_params_seeds_spin_symmetric_amplitudes(self):
+        ansatz = LUCJAnsatz(shared_spin_params=True)
+        reference = ElectronCounts(2, 1, 1)
+
+        seed = ansatz.params_from_amplitudes(*one_pair_amplitudes(0.3), 4, reference)
 
         assert seed.shape == (ansatz.n_params_per_layer(4, reference),)
         assert seed.any()
 
-    def test_shared_spin_amplitudes_are_rejected(self):
+    @needs_ffsim
+    def test_shared_spin_params_rejects_spin_asymmetric_amplitudes(self):
         message = (
-            "the double factorisation gives each spin sector its own rotation, "
-            "which shared_spin_params cannot hold."
+            "shared_spin_params needs amplitudes that are the same for both spins."
         )
 
         with pytest.raises(AmplitudeSeedError, match=exact_match(message)):
             LUCJAnsatz(shared_spin_params=True).params_from_amplitudes(
+                *one_pair_amplitudes(0.3, single=0.05), 4, ElectronCounts(2, 1, 1)
+            )
+
+    @needs_ffsim
+    def test_an_ffsim_factorisation_failure_is_a_seed_error(self, mocker):
+        mocker.patch(
+            "ffsim.UCJOpSpinUnbalanced.from_t_amplitudes",
+            side_effect=ValueError("bad pairs"),
+        )
+        message = "ffsim cannot factorise the amplitudes: bad pairs"
+
+        with pytest.raises(AmplitudeSeedError, match=exact_match(message)):
+            LUCJAnsatz().params_from_amplitudes(
                 *one_pair_amplitudes(0.3), 4, ElectronCounts(2, 1, 1)
             )
 
-    def test_an_empty_opposite_spin_block_is_rejected(self):
+    @needs_ffsim
+    def test_more_alpha_beta_layers_than_layers_are_rejected(self):
+        message = "alpha_beta_layers (2) exceeds the 1 layers."
+
+        with pytest.raises(AmplitudeSeedError, match=exact_match(message)):
+            LUCJAnsatz(alpha_beta_layers=2).params_from_amplitudes(
+                *one_pair_amplitudes(0.3), 4, ElectronCounts(2, 1, 1)
+            )
+
+    @pytest.mark.parametrize(
+        "options, message",
+        [
+            ({"regularization": -1.0}, "regularization must be at least 0; got -1.0."),
+            (
+                {"regularization": 0.1, "refit": False},
+                "regularization needs refit=True.",
+            ),
+            (
+                {"alpha_beta_layers": -1},
+                "alpha_beta_layers must be an integer of at least 0; got -1.",
+            ),
+            (
+                {"alpha_beta_layers": True},
+                "alpha_beta_layers must be an integer of at least 0; got True.",
+            ),
+            (
+                {"alpha_beta_layers": 1, "shared_spin_params": True},
+                "alpha_beta_layers needs separate spin sectors, not "
+                "shared_spin_params.",
+            ),
+        ],
+        ids=[
+            "negative-regularization",
+            "regularization-without-refit",
+            "negative-split",
+            "boolean-split",
+            "split-with-shared",
+        ],
+    )
+    def test_rejects_inconsistent_seeding_options(self, options, message):
+        with pytest.raises(ValueError, match=exact_match(message)):
+            LUCJAnsatz(**options)
+
+    @needs_ffsim
+    def test_amplitudes_that_leave_every_parameter_at_zero_are_rejected(self):
         t1 = (np.zeros((0, 2)), np.zeros((0, 2)))
         t2 = (np.zeros((0, 0, 2, 2)),) * 3
         message = (
-            "the opposite-spin doubles block is empty, which leaves all-zero "
-            "parameters, a stationary point a gradient optimiser cannot leave."
+            "the amplitudes leave every parameter at zero, a stationary point a "
+            "gradient optimiser cannot leave."
         )
 
         with pytest.raises(AmplitudeSeedError, match=exact_match(message)):
             LUCJAnsatz().params_from_amplitudes(t1, t2, 4, ElectronCounts(0, 0, 0))
 
+    @needs_ffsim
     def test_an_unrealisable_rotation_is_rejected(self, mocker):
         mocker.patch(
-            "divi.qprog.algorithms._ansatze.fit_rotation_angles", return_value=None
+            "divi.qprog.algorithms._ansatze.decompose_orbital_rotation",
+            return_value=None,
         )
         message = (
             "a spin sector's orbital rotation cannot be realised by the rotation "
@@ -2415,78 +2519,79 @@ class TestLUCJAnsatz:
             atol=1e-12,
         )
 
+    @needs_ffsim
     @pytest.mark.parametrize("n_orb", [2, 3, 4, 5])
-    def test_rotation_angles_reproduce_a_target_orbital_rotation(
+    def test_decomposition_reproduces_a_target_orbital_rotation(
         self, default_test_simulator, n_orb
     ):
-        """Seeding needs the inverse of the rotation block: given a unitary, the
-        parameters whose gates realize it.
-
-        The target is a general unitary rather than a real rotation, because that
-        is what the block has to span -- a real rotation cannot supply the factor
-        of ``i`` the Jastrow needs. Checks both halves: that the solve hits the
-        target, and that the model it solves against is what the circuit emits. A
-        fit can be exact against the wrong convention.
-        """
+        """Checks the closed form against both the block's one-particle model
+        and the gates it emits: a decomposition can be exact against the wrong
+        convention."""
         target = unitary_group.rvs(n_orb, random_state=11)
 
-        params = fit_rotation_angles(target)
+        params = decompose_orbital_rotation(target)
         assert params is not None
         assert len(params) == n_rotation_params(n_orb, orbital_phases=True)
 
         np.testing.assert_allclose(
-            _rotation_one_particle(params, n_orb), target, atol=1e-6
+            compute_rotation_matrix(params, n_orb), target, atol=1e-12
         )
         for spin in (0, 1):
             np.testing.assert_allclose(
                 _one_particle_from_gates(default_test_simulator, params, n_orb, spin),
                 target,
-                atol=1e-6,
+                atol=1e-10,
             )
 
+    @needs_ffsim
     @pytest.mark.parametrize(
         "target", [np.eye(1), np.array([[1j]])], ids=["one", "phase"]
     )
-    def test_rotation_angles_handles_a_single_orbital(self, target):
-        """One orbital has no rotation to make, only a global phase, so the
-        parameter vector is empty."""
-        angles = fit_rotation_angles(target)
+    def test_decomposition_of_a_single_orbital_is_empty(self, target):
+        """One orbital has no rotation to make, only a global phase."""
+        angles = decompose_orbital_rotation(target)
         assert angles is not None
         assert len(angles) == 0
 
+    @needs_ffsim
     @pytest.mark.parametrize(
         "target",
         [
             -np.eye(2),
+            np.eye(4)[::-1].astype(complex),
             _near_identity_rotation(3, seed=0),
             _near_identity_rotation(4, seed=1),
         ],
-        ids=["minus-identity", "near-identity", "near-identity-random-start"],
+        ids=["minus-identity", "reversal", "near-identity", "near-identity-4"],
     )
-    def test_rotation_angles_realise_targets_beside_the_identity(self, target):
-        """``-I`` and near-identity targets are realised, and the fit is
-        reproducible."""
+    def test_decomposition_realises_targets_beside_the_identity(self, target):
         n_orb = target.shape[0]
-        angles = fit_rotation_angles(target)
+        angles = decompose_orbital_rotation(target)
         assert angles is not None
         np.testing.assert_allclose(
-            _rotation_one_particle(angles, n_orb), target, atol=1e-6
+            compute_rotation_matrix(angles, n_orb), target, atol=1e-12
         )
-        np.testing.assert_array_equal(fit_rotation_angles(target), angles)
 
-    def test_rotation_angles_honour_a_truncated_depth(self):
-        """A shallower network takes fewer parameters, and the fit must solve
-        against that network rather than the full one."""
+    @needs_ffsim
+    def test_decomposition_honours_a_truncated_depth(self):
+        """A target the shallow network reaches decomposes within it; a general
+        one does not fit."""
         n_orb, depth = 3, 1
         seeded = np.random.default_rng(4).uniform(
             -1, 1, n_rotation_params(n_orb, orbital_phases=True, depth=depth)
         )
-        target = _rotation_one_particle(seeded, n_orb, depth)
+        target = compute_rotation_matrix(seeded, n_orb, depth)
 
-        angles = fit_rotation_angles(target, depth=depth)
+        angles = decompose_orbital_rotation(target, depth=depth)
 
         assert angles is not None
         assert len(angles) == len(seeded)
         np.testing.assert_allclose(
-            _rotation_one_particle(angles, n_orb, depth), target, atol=1e-6
+            compute_rotation_matrix(angles, n_orb, depth), target, atol=1e-12
+        )
+        assert (
+            decompose_orbital_rotation(
+                unitary_group.rvs(n_orb, random_state=5), depth=depth
+            )
+            is None
         )

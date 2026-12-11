@@ -35,6 +35,11 @@ from divi.pipeline import sample_preprocessor
 from divi.pipeline.stages import QiskitSpecStage
 from divi.qprog import QuantumProgram
 from divi.qprog._program_checkpoint import ProgramCheckpoint
+from divi.qprog.algorithms._ansatze import (
+    build_ffsim_interaction_pairs,
+    check_refit_options,
+    lucj_jastrow_pairs,
+)
 from divi.qprog.checkpointing.write import fsync_directory
 from divi.qprog.problems import MolecularProblem
 from divi.reporting._events import AdvanceEvent, ShowEvent, discard_progress_event
@@ -301,28 +306,35 @@ class LUCJFragmentProgram(QuantumProgram):
 
 
 def build_lucj_interaction_pairs(
-    n_orbitals: int, interaction: LUCJInteraction = "heavy-hex"
-) -> tuple[
-    list[tuple[int, int]],
-    list[tuple[int, int]],
-    list[tuple[int, int]],
-]:
-    """Alpha-alpha, alpha-beta and beta-beta pairs of the local LUCJ graph.
+    n_orbitals: int,
+    interaction: LUCJInteraction = "heavy-hex",
+    *,
+    same_spin_pairs: Sequence[Sequence[int]] | None = None,
+    opposite_spin_pairs: Sequence[Sequence[int]] | None = None,
+    spin_balanced: bool = False,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    """``(aa, ab, bb)`` LUCJ pairs in ffsim's form; a spin-balanced operator
+    takes the first two.
 
-    Same-spin pairs join neighbouring orbitals; ``interaction`` picks the
+    Same-spin pairs default to neighbours; ``interaction`` gives the default
     opposite-spin ones.
 
     Raises:
-        ValueError: If ``interaction`` is neither ``"heavy-hex"`` nor ``"all"``.
+        ValueError: If ``interaction`` is neither ``"heavy-hex"`` nor ``"all"``,
+            or a pair is invalid.
     """
     if interaction not in ("heavy-hex", "all"):
         raise ValueError(
             f"interaction must be 'heavy-hex' or 'all'; got {interaction!r}."
         )
-    same_spin = list(itertools.pairwise(range(n_orbitals)))
-    stride = 4 if interaction == "heavy-hex" else 1
-    opposite_spin = [(p, p) for p in range(0, n_orbitals, stride)]
-    return same_spin, opposite_spin, same_spin.copy()
+    if opposite_spin_pairs is None:
+        stride = 4 if interaction == "heavy-hex" else 1
+        opposite_spin_pairs = [(p, p) for p in range(0, n_orbitals, stride)]
+    same, opposite = build_ffsim_interaction_pairs(
+        *lucj_jastrow_pairs(n_orbitals, same_spin_pairs, opposite_spin_pairs),
+        spin_balanced=spin_balanced,
+    )
+    return same, opposite, same.copy()
 
 
 def build_lucj_circuit(
@@ -606,6 +618,8 @@ def prepare_lucj_fragment(
         interaction="heavy-hex",
         n_reps=1,
         spin_balanced=False,
+        same_spin_pairs=None,
+        opposite_spin_pairs=None,
         refit=True,
         regularization=0.0,
         run_linear_method=run_linear_method,
@@ -618,6 +632,8 @@ def prepare_lucj(
     problem: MolecularProblem,
     *,
     interaction: LUCJInteraction = "heavy-hex",
+    same_spin_pairs: Sequence[Sequence[int]] | None = None,
+    opposite_spin_pairs: Sequence[Sequence[int]] | None = None,
     n_reps: int | tuple[int, int] = 1,
     spin_balanced: bool | None = None,
     refit: bool = True,
@@ -638,8 +654,11 @@ def prepare_lucj(
 
     Args:
         problem: The active-space Hamiltonian.
-        interaction: Opposite-spin pairs; same-spin pairs join neighbouring
-            orbitals.
+        interaction: Default opposite-spin pairs.
+        same_spin_pairs: Same-spin ``(orbital, orbital)`` pairs instead of
+            neighbours.
+        opposite_spin_pairs: Opposite-spin ``(alpha, beta)`` pairs instead of
+            ``interaction``'s.
         n_reps: LUCJ layers. An integer gives a spin-unbalanced operator's
             layers to alpha-beta or same-spin terms, whichever are larger; a
             balanced layer holds both. A pair ``(n_alpha_beta, n_same_spin)``
@@ -662,7 +681,7 @@ def prepare_lucj(
             integer of at least 1 nor a pair of integers, or the pair has a
             negative entry, sums to 0 or meets a spin-balanced operator; or if
             ``regularization`` is negative or not a number, or set without
-            ``refit``.
+            ``refit``; or if a pair is invalid.
         RuntimeError: If no mean field converges, or a stage produces
             non-finite values.
     """
@@ -674,6 +693,8 @@ def prepare_lucj(
             n_beta=problem.n_beta,
         ),
         interaction=interaction,
+        same_spin_pairs=same_spin_pairs,
+        opposite_spin_pairs=opposite_spin_pairs,
         n_reps=n_reps,
         spin_balanced=spin_balanced,
         refit=refit,
@@ -766,6 +787,8 @@ def _prepare_lucj(
     interaction: LUCJInteraction,
     n_reps: int | tuple[int, int],
     spin_balanced: bool | None,
+    same_spin_pairs: Sequence[Sequence[int]] | None,
+    opposite_spin_pairs: Sequence[Sequence[int]] | None,
     refit: bool,
     regularization: float,
     run_linear_method: bool,
@@ -780,10 +803,15 @@ def _prepare_lucj(
             "one-electron integrals."
         )
     n_layers = _resolve_lucj_layers(n_reps, spin_balanced)
-    if not regularization >= 0:
-        raise ValueError(f"regularization must be at least 0; got {regularization}.")
-    if regularization and not refit:
-        raise ValueError("regularization needs refit=True.")
+    check_refit_options(refit, regularization)
+    n_orbitals = spec.n_orbitals
+    pairs = build_lucj_interaction_pairs(
+        n_orbitals,
+        interaction,
+        same_spin_pairs=same_spin_pairs,
+        opposite_spin_pairs=opposite_spin_pairs,
+        spin_balanced=spin_balanced,
+    )
 
     report("Fragment ROHF")
     mean_field = _solve_fragment_rohf(problem.one_body, problem.two_body, spec)
@@ -794,9 +822,7 @@ def _prepare_lucj(
     sampled_problem = problem.rotate_orbitals(orbital_rotation)
 
     report("CCSD seed")
-    n_orbitals = spec.n_orbitals
     n_electrons = (spec.n_alpha, spec.n_beta)
-    pairs_aa, pairs_ab, pairs_bb = build_lucj_interaction_pairs(n_orbitals, interaction)
     build_operator: Callable[[np.ndarray], Any]
     if spin_balanced:
         coupled_cluster = run_fragment_coupled_cluster(
@@ -804,7 +830,7 @@ def _prepare_lucj(
         )
         t1, t2 = np.asarray(coupled_cluster.t1), np.asarray(coupled_cluster.t2)
         _require_finite_fragment_values((t1, t2), label="CCSD amplitudes", spec=spec)
-        balanced_pairs = (pairs_aa, pairs_ab)
+        balanced_pairs = pairs[:2]
         initial_params = ffsim.UCJOpSpinBalanced.from_t_amplitudes(
             t2,
             t1=t1,
@@ -831,22 +857,21 @@ def _prepare_lucj(
         _require_finite_fragment_values(
             (*t1_spins, *t2_spins), label="CCSD amplitudes", spec=spec
         )
-        unbalanced_pairs = (pairs_aa, pairs_ab, pairs_bb)
         initial_params = ffsim.UCJOpSpinUnbalanced.from_t_amplitudes(
             t2_spins,
             t1=t1_spins,
             n_reps=n_reps,
-            interaction_pairs=unbalanced_pairs,
+            interaction_pairs=pairs,
             optimize=refit,
             regularization=regularization,
-        ).to_parameters(interaction_pairs=unbalanced_pairs)
+        ).to_parameters(interaction_pairs=pairs)
 
         def build_operator(params: np.ndarray) -> Any:
             return ffsim.UCJOpSpinUnbalanced.from_parameters(
                 params,
                 norb=n_orbitals,
                 n_reps=n_layers,
-                interaction_pairs=unbalanced_pairs,
+                interaction_pairs=pairs,
                 with_final_orbital_rotation=True,
             )
 

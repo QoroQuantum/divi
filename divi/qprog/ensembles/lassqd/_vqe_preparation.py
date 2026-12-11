@@ -22,6 +22,7 @@ from divi.qprog.algorithms import (
     AmplitudeSeedError,
     Ansatz,
     ElectronCounts,
+    LUCJAnsatz,
 )
 from divi.qprog.optimizers import Optimizer
 from divi.qprog.problems import MolecularProblem
@@ -193,14 +194,14 @@ def _compute_seed_energy_gain(
     return reference - seeded
 
 
-def _compute_ccsd_seed_params(
+def _compute_ccsd_seeds(
     h_eff: np.ndarray,
     g_frag: np.ndarray,
     spec: FragmentSpec,
-    n_params: int,
+    n_layers: int,
     ansatz: Ansatz,
-) -> np.ndarray:
-    """Map a fragment's CCSD amplitudes onto an ansatz parameter vector.
+) -> list[np.ndarray]:
+    """Map a fragment's CCSD amplitudes onto candidate ansatz parameter vectors.
 
     A fresh fragment's first round is seeded from coupled-cluster amplitudes
     computed on its own effective integrals instead of the optimiser's random
@@ -222,12 +223,14 @@ def _compute_ccsd_seed_params(
         g_frag: Fragment's bare two-body integrals, shape
             ``(n_orbitals,) * 4``.
         spec: Fragment specification.
-        n_params: Length of the returned vector.
+        n_layers: Ansatz layers to seed.
         ansatz: The fragment's configured ansatz, whose options fix the
             parameter layout the seed has to fill.
 
     Returns:
-        A length-``n_params`` vector.
+        The ansatz's seed, then, for a refitting
+        :class:`~divi.qprog.algorithms.LUCJAnsatz`, the seed without refit,
+        which wins where a refit lands above the reference.
 
     Raises:
         _SeedUnavailable: If ``ansatz`` is not an
@@ -253,20 +256,21 @@ def _compute_ccsd_seed_params(
         coupled_cluster = _coupled_cluster(cc.CCSD, "CCSD", mean_field, spec)
         t1, t2 = _unrestricted_amplitudes(coupled_cluster)
 
+    seeders = [ansatz]
+    if isinstance(ansatz, LUCJAnsatz) and ansatz.refit:
+        plain = copy.copy(ansatz)
+        plain.refit, plain.regularization = False, 0.0
+        seeders.append(plain)
+    reference = ElectronCounts(spec.n_alpha + spec.n_beta, spec.n_alpha, spec.n_beta)
     try:
-        first_layer = ansatz.params_from_amplitudes(
-            t1,
-            t2,
-            2 * spec.n_orbitals,
-            ElectronCounts(spec.n_alpha + spec.n_beta, spec.n_alpha, spec.n_beta),
-        )
+        return [
+            seeder.params_from_amplitudes(
+                t1, t2, 2 * spec.n_orbitals, reference, n_layers
+            )
+            for seeder in seeders
+        ]
     except AmplitudeSeedError as error:
         raise _SeedUnavailable(str(error)) from error
-
-    seed = np.zeros(n_params)
-    take = min(n_params, len(first_layer))
-    seed[:take] = first_layer[:take]
-    return seed
 
 
 def build_fragment_vqe(
@@ -283,7 +287,8 @@ def build_fragment_vqe(
     """Build one fragment's VQE from its embedded problem.
 
     A fresh fragment (``fragment.params is None``) is seeded from its own CCSD
-    amplitudes via :func:`_compute_ccsd_seed_params`; a warm-started fragment uses
+    amplitudes via :func:`_compute_ccsd_seeds`, keeping the candidate that gains
+    most over the reference determinant; a warm-started fragment uses
     ``fragment.params`` and never calls CCSD.
 
     Seeding uses the spin-averaged embedding potential, which affects only the
@@ -305,7 +310,6 @@ def build_fragment_vqe(
         electron_counts = ElectronCounts(
             problem.n_electrons, problem.n_alpha, problem.n_beta
         )
-        n_params = n_layers * ansatz.n_params_per_layer(n_qubits, electron_counts)
         spin_asymmetry = float(np.abs(h_alpha - h_beta).max())
         if spin_asymmetry > _SEED_SPIN_ASYMMETRY_TOL:
             warn(
@@ -318,21 +322,26 @@ def build_fragment_vqe(
                 stacklevel=find_outside_divi_stacklevel(),
             )
         try:
-            seed_params = _compute_ccsd_seed_params(
+            seeds = _compute_ccsd_seeds(
                 0.5 * (h_alpha + h_beta),
                 problem.two_body,
                 fragment.spec,
-                n_params,
-                ansatz,
-            )
-            gain = _compute_seed_energy_gain(
-                seed_params,
-                problem.hamiltonian,
-                ansatz,
-                n_qubits,
                 n_layers,
-                electron_counts,
+                ansatz,
             )
+            gains = [
+                _compute_seed_energy_gain(
+                    seed,
+                    problem.hamiltonian,
+                    ansatz,
+                    n_qubits,
+                    n_layers,
+                    electron_counts,
+                )
+                for seed in seeds
+            ]
+            best = int(np.argmax(gains))
+            seed_params, gain = seeds[best], gains[best]
             if gain < _SEED_ACCEPTANCE_MARGIN:
                 raise _SeedUnavailable(
                     f"the seed gains {gain:.3e} Hartree over the reference "

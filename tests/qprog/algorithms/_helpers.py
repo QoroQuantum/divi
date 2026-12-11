@@ -11,11 +11,45 @@ import pytest
 from qiskit.circuit import QuantumCircuit
 
 from divi.backends.characterization import CharacterizationResult
+from divi.qprog.algorithms._ansatze import _rotation_schedule
 
 needs_qiskit_nature = pytest.mark.skipif(
     importlib.util.find_spec("qiskit_nature") is None,
     reason="requires the 'chem' extra",
 )
+
+needs_pyscf = pytest.mark.skipif(
+    importlib.util.find_spec("pyscf") is None,
+    reason="requires the 'chem' extra",
+)
+
+needs_ffsim = pytest.mark.skipif(
+    importlib.util.find_spec("ffsim") is None,
+    reason="requires the 'chem' extra",
+)
+
+
+def compute_rotation_matrix(params, n_orb: int, depth: int | None = None) -> np.ndarray:
+    """One-particle matrix one spin sector's LUCJ rotation block realises: gates
+    in schedule order, composing right to left, then the per-orbital phases."""
+    values = np.asarray(params, dtype=float)
+    schedule = _rotation_schedule(n_orb, depth)
+    n_gates = len(schedule)
+    # Zero-padded, so the sandwiched layout, which has no orbital phases, works.
+    orbital_phases = np.zeros(n_orb)
+    supplied = values[2 * n_gates :]
+    orbital_phases[: len(supplied)] = supplied
+    angles = values[0 : 2 * n_gates : 2]
+    gate_phases = values[1 : 2 * n_gates : 2]
+    cosines, sines = np.cos(angles / 2), np.sin(angles / 2)
+    upper = -1j * sines * np.exp(-1j * gate_phases)
+    lower = -1j * sines * np.exp(1j * gate_phases)
+    matrix = np.eye(n_orb, dtype=complex)
+    for index, orbital in enumerate(schedule):
+        row_a, row_b = matrix[orbital].copy(), matrix[orbital + 1].copy()
+        matrix[orbital] = cosines[index] * row_a + upper[index] * row_b
+        matrix[orbital + 1] = lower[index] * row_a + cosines[index] * row_b
+    return np.exp(1j * orbital_phases)[:, None] * matrix
 
 
 def gate_names(qc: QuantumCircuit) -> list[str]:

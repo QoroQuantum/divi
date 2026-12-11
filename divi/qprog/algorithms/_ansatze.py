@@ -38,8 +38,6 @@ from qiskit.circuit.library import (
 )
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import Clifford, SparsePauliOp
-from scipy.linalg import expm
-from scipy.optimize import least_squares
 
 from divi._optional import import_optional
 from divi._warnings import find_outside_divi_stacklevel
@@ -229,12 +227,14 @@ class AmplitudeSeededAnsatz(ReferenceStateAnsatz):
         t2: tuple[np.ndarray, np.ndarray, np.ndarray],
         n_qubits: int,
         reference: ElectronCounts,
+        n_layers: int = 1,
     ) -> np.ndarray:
-        """One layer's parameters realising unrestricted coupled-cluster amplitudes.
+        """Parameters of ``n_layers`` layers realising unrestricted
+        coupled-cluster amplitudes.
 
-        The correspondence is positional, so the amplitudes must come from a
-        solution in the orbitals the ansatz acts on. Later layers left at zero
-        leave the state unchanged.
+        Positional, so the amplitudes must be in the ansatz's orbitals. An
+        ansatz may seed only the first layer; zero layers leave the state
+        unchanged.
 
         Args:
             t1: ``(t1_alpha, t1_beta)`` in PySCF's UCCSD layout.
@@ -242,9 +242,10 @@ class AmplitudeSeededAnsatz(ReferenceStateAnsatz):
                 layout.
             n_qubits: Number of qubits in the circuit.
             reference: Electron counts of the reference determinant.
+            n_layers: Layers to return parameters for.
 
         Returns:
-            The parameters of one layer.
+            The parameters of all ``n_layers`` layers.
 
         Raises:
             AmplitudeSeedError: If the amplitudes cannot be mapped onto this
@@ -807,9 +808,10 @@ class UCCSDAnsatz(AmplitudeSeededAnsatz):
         t2: tuple[np.ndarray, np.ndarray, np.ndarray],
         n_qubits: int,
         reference: ElectronCounts,
+        n_layers: int = 1,
     ) -> np.ndarray:
-        """Each excitation takes its own amplitude: ``-t1`` for singles, ``+t2``
-        for doubles.
+        """Each excitation of the first layer takes its own amplitude: ``-t1``
+        for singles, ``+t2`` for doubles. Later layers stay at zero.
 
         The amplitudes become antisymmetric spin-orbital tensors, occupied spin
         orbitals before virtual ones, which are read back through the blocked
@@ -848,7 +850,7 @@ class UCCSDAnsatz(AmplitudeSeededAnsatz):
                 amplitudes.append(-t1_spin[occupied_indices[0], virtual_indices[0]])
             else:
                 amplitudes.append(t2_spin[tuple(occupied_indices + virtual_indices)])
-        return np.array(amplitudes)
+        return pad_first_layer(amplitudes, n_layers)
 
 
 class HartreeFockAnsatz(ReferenceStateAnsatz):
@@ -963,19 +965,20 @@ class UpCCDAnsatz(AmplitudeSeededAnsatz):
         t2: tuple[np.ndarray, np.ndarray, np.ndarray],
         n_qubits: int,
         reference: ElectronCounts,
+        n_layers: int = 1,
     ) -> np.ndarray:
-        """Each pair takes ``-2 arctan`` of its opposite-spin ``t2`` amplitude,
-        which reproduces the coupled-cluster pair state of a lone pair."""
+        """Each pair of the first layer takes ``-2 arctan`` of its opposite-spin
+        ``t2`` amplitude, which reproduces the coupled-cluster pair state of a
+        lone pair. Later layers stay at zero."""
         counts = self._require_reference(reference)
         pairs = _paired_doubles(n_qubits, counts)
         n_occupied = counts.n_electrons // 2
         t2_mixed = t2[1]
-        return np.array(
-            [
-                -2 * np.arctan(t2_mixed[i, i, a - n_occupied, a - n_occupied])
-                for i, a in pairs
-            ]
-        )
+        angles = [
+            -2 * np.arctan(t2_mixed[i, i, a - n_occupied, a - n_occupied])
+            for i, a in pairs
+        ]
+        return pad_first_layer(angles, n_layers)
 
 
 class QCCAnsatz(ReferenceStateAnsatz):
@@ -1060,8 +1063,9 @@ class QCCAnsatz(ReferenceStateAnsatz):
         return qc
 
 
-def _rotation_schedule(n_orb: int, depth: int | None = None) -> list[int]:
-    """Lower orbital of each Givens rotation in an orbital rotation.
+def _rotation_slots(n_orb: int, depth: int | None = None) -> list[tuple[int, int]]:
+    """``(half_layer, lower orbital)`` of each Givens rotation in an orbital
+    rotation, in emission order.
 
     The Clements brick-wall schedule: alternating half-layers of disjoint
     adjacent pairs. At the full ``depth`` of ``n_orb`` half-layers that is
@@ -1078,8 +1082,15 @@ def _rotation_schedule(n_orb: int, depth: int | None = None) -> list[int]:
             f"the network is redundant; got {depth}."
         )
     return [
-        p for half_layer in range(depth) for p in range(half_layer % 2, n_orb - 1, 2)
+        (half_layer, p)
+        for half_layer in range(depth)
+        for p in range(half_layer % 2, n_orb - 1, 2)
     ]
+
+
+def _rotation_schedule(n_orb: int, depth: int | None = None) -> list[int]:
+    """Lower orbital of each Givens rotation; see :func:`_rotation_slots`."""
+    return [orbital for _, orbital in _rotation_slots(n_orb, depth)]
 
 
 def n_rotation_params(
@@ -1103,76 +1114,39 @@ def n_rotation_params(
     return 2 * n_gates + (n_orb if orbital_phases else 0)
 
 
-def _rotation_one_particle(
-    params: npt.ArrayLike, n_orb: int, depth: int | None = None
-) -> np.ndarray:
-    """One-particle matrix one spin sector's rotation block realizes.
-
-    Gates apply in schedule order so their matrices compose right to left, and
-    the per-orbital phases apply last.
-    """
-    values = np.asarray(params, dtype=float)
-    schedule = _rotation_schedule(n_orb, depth)
-    n_gates = len(schedule)
-    # Zero-padded, so the sandwiched layout -- which carries no orbital phases --
-    # evaluates rather than raising on an empty diagonal.
-    orbital_phases = np.zeros(n_orb)
-    supplied = values[2 * n_gates :]
-    orbital_phases[: len(supplied)] = supplied
-    angles = values[0 : 2 * n_gates : 2]
-    gate_phases = values[1 : 2 * n_gates : 2]
-    cosines, sines = np.cos(angles / 2), np.sin(angles / 2)
-    upper = -1j * sines * np.exp(-1j * gate_phases)
-    lower = -1j * sines * np.exp(1j * gate_phases)
-    matrix = np.eye(n_orb, dtype=complex)
-    for index, orbital in enumerate(schedule):
-        row_a, row_b = matrix[orbital].copy(), matrix[orbital + 1].copy()
-        matrix[orbital] = cosines[index] * row_a + upper[index] * row_b
-        matrix[orbital + 1] = lower[index] * row_a + cosines[index] * row_b
-    return np.exp(1j * orbital_phases)[:, None] * matrix
-
-
-def fit_rotation_angles(
-    target: np.ndarray, *, tol: float = 1e-7, depth: int | None = None
+def decompose_orbital_rotation(
+    target: np.ndarray, *, depth: int | None = None
 ) -> np.ndarray | None:
-    """Parameters whose rotation block realizes ``target``, or ``None``.
+    """Rotation-block parameters realising unitary ``target``, or ``None`` if
+    it needs more than ``depth`` half-layers.
 
-    ``target`` is a unitary over spatial orbitals. A full-``depth`` block spans
-    that group, but not in closed form here: every gate in a given orbital pair
-    contributes the same generator, so the map's derivative at zero has rank
-    ``n_orb - 1`` rather than full rank. A small rotation between distant
-    orbitals therefore needs order-one angles that partly cancel, and the
-    parameters are recovered by a least-squares solve rather than read off.
-
-    Returns ``None`` if no start converges below ``tol``, leaving the caller to
-    fall back rather than seed from a wrong rotation. A truncated ``depth`` may
-    not reach ``target`` at all.
+    Places ffsim's Givens decomposition into the brick-wall schedule.
     """
     n_orb = target.shape[0]
-    n_params = n_rotation_params(n_orb, orbital_phases=True, depth=depth)
-    if n_params == 0:
+    if n_orb < 2:
         return np.zeros(0)
+    linalg = import_optional(
+        "ffsim.linalg", extra="chem", capability="LUCJAnsatz amplitude seeding"
+    )
+    slots = {slot: index for index, slot in enumerate(_rotation_slots(n_orb, depth))}
+    rotations, phases = linalg.givens_decomposition(np.asarray(target, dtype=complex))
 
-    def residual(params: np.ndarray) -> np.ndarray:
-        difference = _rotation_one_particle(params, n_orb, depth) - target
-        return np.concatenate([difference.real.ravel(), difference.imag.ravel()])
-
-    # A near-identity target is the hard case, not the easy one: zero parameters
-    # realize the identity exactly but sit at the rank-deficient point, so the
-    # solve can walk away from it. Return it directly when it already fits.
-    if np.max(np.abs(np.eye(n_orb) - target)) < tol:
-        return np.zeros(n_params)
-
-    # Fixed starts, so a seeded run is reproducible.
-    rng = np.random.default_rng(0)
-    starts = [np.zeros(n_params), np.full(n_params, 0.1)] + [
-        rng.uniform(-np.pi, np.pi, n_params) for _ in range(12)
-    ]
-    for start in starts:
-        solution = least_squares(residual, start)
-        if np.max(np.abs(residual(solution.x))) < tol:
-            return np.asarray(solution.x, dtype=float)
-    return None
+    params = np.zeros(n_rotation_params(n_orb, orbital_phases=True, depth=depth))
+    last_half_layer = np.full(n_orb, -1)
+    for cosine, sine, i, j in rotations:
+        orbital = min(i, j)
+        # The (orbital, orbital + 1) entry of the conjugated rotation ffsim applies.
+        upper = np.conj(sine) if i < j else -sine
+        half_layer = max(last_half_layer[orbital], last_half_layer[orbital + 1]) + 1
+        half_layer += (half_layer - orbital) % 2
+        index = slots.get((half_layer, orbital))
+        if index is None:
+            return None
+        last_half_layer[orbital] = last_half_layer[orbital + 1] = half_layer
+        params[2 * index] = 2 * np.arctan2(abs(upper), cosine)
+        params[2 * index + 1] = -np.angle(1j * upper)
+    params[2 * len(slots) :] = np.angle(phases)
+    return params
 
 
 def _emit_givens_rotation(
@@ -1273,6 +1247,59 @@ def lucj_jastrow_pairs(
     return same, opposite
 
 
+def build_ffsim_interaction_pairs(
+    same_spin_pairs: Sequence[Sequence[int]],
+    opposite_spin_pairs: Sequence[Sequence[int]],
+    *,
+    spin_balanced: bool,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """``(same, opposite)`` pairs in ffsim's form: unrepeated and ascending,
+    except opposite-spin pairs of a spin-unbalanced operator."""
+    same = list(dict.fromkeys((min(p, q), max(p, q)) for p, q in same_spin_pairs))
+    opposite = list(
+        dict.fromkeys(
+            (min(p, q), max(p, q)) if spin_balanced else (p, q)
+            for p, q in opposite_spin_pairs
+        )
+    )
+    return same, opposite
+
+
+def gather_pair_coefficients(
+    pairs: Sequence[tuple[int, int]], matrix: np.ndarray, *, ordered: bool
+) -> np.ndarray:
+    """``matrix``'s entry for each pair, zero where the pair repeats; an
+    unordered pair reads its ascending entry."""
+    seen = set()
+    values = np.zeros(len(pairs))
+    for index, pair in enumerate(pairs):
+        key = tuple(pair) if ordered else tuple(sorted(pair))
+        if key not in seen:
+            seen.add(key)
+            values[index] = np.real(matrix[key])
+    return values
+
+
+def check_refit_options(refit: bool, regularization: float) -> None:
+    """Raise ``ValueError`` unless ``regularization`` is a valid weight for
+    ``refit``."""
+    if not regularization >= 0:
+        raise ValueError(f"regularization must be at least 0; got {regularization}.")
+    if regularization and not refit:
+        raise ValueError("regularization needs refit=True.")
+
+
+def pad_first_layer(first_layer: Sequence[float], n_layers: int) -> np.ndarray:
+    """``first_layer`` followed by ``n_layers - 1`` zero layers.
+
+    Raises:
+        ValueError: If ``n_layers`` is less than 1.
+    """
+    if n_layers < 1:
+        raise ValueError(f"n_layers must be at least 1; got {n_layers}.")
+    return np.pad(first_layer, (0, (n_layers - 1) * len(first_layer)))
+
+
 def _lucj_orbital_count(n_qubits: int) -> int:
     if n_qubits % 2:
         raise ValueError(
@@ -1322,21 +1349,6 @@ def _layered(
     return [coupling for layer in layers for coupling in layer]
 
 
-def _one_body_from_excitations(
-    block: np.ndarray, n_orb: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Diagonalise the one-body operator an occupied-virtual block defines.
-
-    Returns ``(eigenvectors, eigenvalues)``.
-    """
-    n_occupied, n_virtual = block.shape
-    one_body = np.zeros((n_orb, n_orb))
-    one_body[:n_occupied, n_occupied : n_occupied + n_virtual] = block
-    one_body[n_occupied : n_occupied + n_virtual, :n_occupied] = block.T
-    eigenvalues, eigenvectors = np.linalg.eigh(one_body)
-    return eigenvectors, eigenvalues
-
-
 class LUCJAnsatz(AmplitudeSeededAnsatz):
     """Local unitary cluster Jastrow ansatz.
 
@@ -1367,6 +1379,12 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
             to every pair.
         opposite_spin_pairs: Replace the Jastrow's default on-site opposite-spin
             pairs with explicit ``(orbital, orbital)`` pairs.
+        refit: Refit the masked factorisation when seeding (ffsim's
+            ``optimize``). Its cost grows steeply with the orbital count;
+            ``False`` is the cheap path for large active spaces.
+        regularization: The refit's ffsim ``regularization``; needs ``refit``.
+        alpha_beta_layers: Layers given to alpha-beta terms when seeding; the
+            rest take same-spin ones. ``None`` lets ffsim choose.
 
     Assumes the interleaved Jordan-Wigner ordering of Divi's molecular
     Hamiltonians: qubit ``2p`` is the alpha spin-orbital of spatial orbital ``p`` and ``2p + 1`` is its beta
@@ -1385,6 +1403,11 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
     ``n_electrons``. A single spatial orbital offers no variational freedom:
     only the on-site diagonal term survives, and its value cannot change the
     state.
+
+    Raises:
+        ValueError: If ``regularization`` is negative or set without ``refit``,
+            or ``alpha_beta_layers`` is not a non-negative integer or meets
+            ``shared_spin_params``.
     """
 
     def __init__(
@@ -1395,12 +1418,34 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
         rotation_depth: int | None = None,
         same_spin_pairs: Sequence[Sequence[int]] | None = None,
         opposite_spin_pairs: Sequence[Sequence[int]] | None = None,
+        refit: bool = True,
+        regularization: float = 0.0,
+        alpha_beta_layers: int | None = None,
     ) -> None:
+        check_refit_options(refit, regularization)
+        if alpha_beta_layers is not None:
+            if (
+                isinstance(alpha_beta_layers, bool)
+                or not isinstance(alpha_beta_layers, Integral)
+                or alpha_beta_layers < 0
+            ):
+                raise ValueError(
+                    "alpha_beta_layers must be an integer of at least 0; got "
+                    f"{alpha_beta_layers!r}."
+                )
+            if shared_spin_params:
+                raise ValueError(
+                    "alpha_beta_layers needs separate spin sectors, not "
+                    "shared_spin_params."
+                )
         self.trailing_rotation = trailing_rotation
         self.shared_spin_params = shared_spin_params
         self.rotation_depth = rotation_depth
         self.same_spin_pairs = same_spin_pairs
         self.opposite_spin_pairs = opposite_spin_pairs
+        self.refit = refit
+        self.regularization = regularization
+        self.alpha_beta_layers = alpha_beta_layers
 
     def _layout(
         self, n_orb: int
@@ -1574,111 +1619,163 @@ class LUCJAnsatz(AmplitudeSeededAnsatz):
         t2: tuple[np.ndarray, np.ndarray, np.ndarray],
         n_qubits: int,
         reference: ElectronCounts,
+        n_layers: int = 1,
     ) -> np.ndarray:
-        """Map the amplitudes onto the parameters through a double factorisation.
+        """ffsim's CCSD-seeded LUCJ operator, mapped onto the parameters.
 
-        The leading singular triplet of the opposite-spin doubles, reshaped over
-        ``(occupied, virtual)`` pairs, gives one one-body operator per spin. Each
-        spin's eigenbasis is its rotation, the eigenvalues give
-        ``J_pq = sigma * d_p * d_q``, and ``t1`` supplies the trailing rotation.
-        Opposite-spin doubles are used because a spin-polarised reference with
-        one electron of a spin has no same-spin doubles; same-spin Coulomb
-        weights stay at zero.
-
-        The result is a starting point, not an encoding of the amplitudes: one
-        Jastrow layer holds only the leading factorisation term, ``J`` is
-        projected onto the layer's pair pattern, and the ``RZZ`` gates omit the
-        one-body remainder of ``exp(i J n_p n_q)``.
+        Factorised on this ansatz's pairs: spin-unbalanced, or spin-balanced
+        under ``shared_spin_params``. Exact only with ``trailing_rotation``,
+        which takes each layer's one-body phases and the final (``t1``)
+        rotation; under ``shared_spin_params`` also only if each opposite-spin
+        ``(p, q)`` is listed with ``(q, p)``. Repeated pairs get zero.
 
         Raises:
-            AmplitudeSeedError: If ``shared_spin_params`` is set, if the
-                opposite-spin doubles block is empty, or if a spin sector's
-                rotation cannot be realised.
+            AmplitudeSeedError: If ffsim rejects the amplitudes, they differ
+                between spins under ``shared_spin_params``,
+                ``alpha_beta_layers`` exceeds ``n_layers``, an opening
+                rotation exceeds ``rotation_depth``, or the seed is all zero.
         """
-        if self.shared_spin_params:
-            raise AmplitudeSeedError(
-                "the double factorisation gives each spin sector its own "
-                "rotation, which shared_spin_params cannot hold."
-            )
-
         n_orb = _lucj_orbital_count(n_qubits)
-        _, same_pairs, opposite_pairs, depth = self._layout(n_orb)
-        t1_alpha, t1_beta = t1
-        t2_opposite = np.asarray(t2[1])
-
-        n_occupied_alpha, n_occupied_beta, n_virtual_alpha, n_virtual_beta = (
-            t2_opposite.shape
+        n_sectors, same_pairs, opposite_pairs, depth = self._layout(n_orb)
+        coulomb, rotations, final = self._factorise_amplitudes(
+            t1, t2, n_layers, same_pairs, opposite_pairs
         )
-        if min(t2_opposite.shape) == 0:
-            raise AmplitudeSeedError(
-                "the opposite-spin doubles block is empty, which leaves all-zero "
-                "parameters, a stationary point a gradient optimiser cannot leave."
-            )
-
-        # Rectangular when the spin sectors differ in size.
-        matrix = t2_opposite.transpose(0, 2, 1, 3).reshape(
-            n_occupied_alpha * n_virtual_alpha, n_occupied_beta * n_virtual_beta
-        )
-        left, singular_values, right = np.linalg.svd(matrix)
-        scale = float(singular_values[0])
-
-        rotation_alpha, diagonal_alpha = _one_body_from_excitations(
-            left[:, 0].reshape(n_occupied_alpha, n_virtual_alpha), n_orb
-        )
-        rotation_beta, diagonal_beta = _one_body_from_excitations(
-            right[0, :].reshape(n_occupied_beta, n_virtual_beta), n_orb
-        )
-        # The beta rotation takes -i on its virtual orbitals to absorb the Jastrow's factor of i.
-        phase = np.ones(n_orb, dtype=complex)
-        phase[n_occupied_beta:] = -1j
-        rotation_beta = rotation_beta.astype(complex) * phase[:, None]
-
-        seed = np.zeros(self.n_params_per_layer(n_qubits, reference))
-        cursor = 0
         sandwiched = n_rotation_params(n_orb, orbital_phases=False, depth=depth)
-        for rotation in (rotation_alpha, rotation_beta):
-            # The block runs first, in exp(-K), so it realises the inverse; the
-            # conjugate transpose, not the transpose, pairs with the -i above.
-            angles = fit_rotation_angles(rotation.conj().T, depth=depth)
-            if angles is None:
-                raise AmplitudeSeedError(
-                    "a spin sector's orbital rotation cannot be realised by the "
-                    "rotation network."
+
+        layers = []
+        for layer, ((j_aa, j_ab, j_bb), rotation) in enumerate(zip(coulomb, rotations)):
+            opposite = gather_pair_coefficients(opposite_pairs, j_ab, ordered=True)
+            same = [
+                gather_pair_coefficients(same_pairs, matrix, ordered=False)
+                for matrix in (j_aa, j_bb)[:n_sectors]
+            ]
+            phases = np.zeros((2, n_orb))
+            for (p, q), value in zip(opposite_pairs, opposite):
+                phases[0, p] += value / 2
+                phases[1, q] += value / 2
+            for sector, values in enumerate(same):
+                for (p, q), value in zip(same_pairs, values):
+                    phases[sector, [p, q]] += value / 2
+
+            blocks = []
+            for sector in range(n_sectors):
+                # The opening block runs first, so it realises R^dagger.
+                angles = decompose_orbital_rotation(
+                    rotation[sector].conj().T, depth=depth
                 )
-            # The fit's per-orbital phases are dropped; the sandwich cancels them.
-            seed[cursor : cursor + sandwiched] = angles[:sandwiched]
-            cursor += sandwiched
-
-        # exp(i J n_p n_q) contributes exp(i J Z_p Z_q / 4), which is RZZ(-J / 2).
-        for p, q in opposite_pairs:
-            seed[cursor] = -0.5 * scale * diagonal_alpha[p] * diagonal_beta[q]
-            cursor += 1
-
-        # Same-spin Coulomb weights stay at zero.
-        cursor += 2 * len(same_pairs)
-
-        if self.trailing_rotation:
-            for t1_block in (t1_alpha, t1_beta):
-                generator = np.zeros((n_orb, n_orb))
-                n_occupied, n_virtual = t1_block.shape
-                generator[:n_occupied, n_occupied : n_occupied + n_virtual] = -t1_block
-                generator -= generator.T
-                angles = fit_rotation_angles(expm(generator), depth=depth)
                 if angles is None:
-                    # Only this block is lost; the rest of the seed stays useful.
-                    warn(
-                        "LUCJAnsatz could not realise a trailing rotation; "
-                        "seeding the rest and leaving it at the identity.",
-                        UserWarning,
-                        stacklevel=find_outside_divi_stacklevel(),
+                    raise AmplitudeSeedError(
+                        "a spin sector's orbital rotation cannot be realised by "
+                        "the rotation network."
                     )
-                    angles = np.zeros(
-                        n_rotation_params(n_orb, orbital_phases=True, depth=depth)
-                    )
-                seed[cursor : cursor + len(angles)] = angles
-                cursor += len(angles)
+                # Its per-orbital phases cancel around the diagonal Jastrow.
+                blocks.append(angles[:sandwiched])
+            blocks += [-opposite / 2, *(-values / 2 for values in same)]
 
+            if self.trailing_rotation:
+                for sector in range(n_sectors):
+                    closing = (
+                        rotation[sector]
+                        @ np.diag(np.exp(1j * phases[sector]))
+                        @ rotation[sector].conj().T
+                    )
+                    if layer == n_layers - 1:
+                        closing = final[sector] @ closing
+                    angles = decompose_orbital_rotation(closing, depth=depth)
+                    if angles is None:
+                        warn(
+                            "LUCJAnsatz could not realise a trailing rotation; "
+                            "seeding the rest and leaving it at the identity.",
+                            UserWarning,
+                            stacklevel=find_outside_divi_stacklevel(),
+                        )
+                        angles = np.zeros(
+                            n_rotation_params(n_orb, orbital_phases=True, depth=depth)
+                        )
+                    blocks.append(angles)
+            layers.append(np.concatenate(blocks))
+
+        seed = np.concatenate(layers)
+        if not seed.any():
+            raise AmplitudeSeedError(
+                "the amplitudes leave every parameter at zero, a stationary point "
+                "a gradient optimiser cannot leave."
+            )
         return seed
+
+    def _factorise_amplitudes(
+        self,
+        t1: tuple[np.ndarray, np.ndarray],
+        t2: tuple[np.ndarray, np.ndarray, np.ndarray],
+        n_layers: int,
+        same_pairs: list[tuple[int, int]],
+        opposite_pairs: list[tuple[int, int]],
+    ) -> tuple[Any, Any, Any]:
+        """ffsim's double factorisation as per-layer ``(J_aa, J_ab, J_bb)``,
+        per-layer ``(R_alpha, R_beta)`` and the final ``(F_alpha, F_beta)``.
+
+        Raises:
+            AmplitudeSeedError: As :meth:`params_from_amplitudes`, for the
+                amplitudes and ``alpha_beta_layers``.
+        """
+        ffsim = import_optional(
+            "ffsim", extra="chem", capability="LUCJAnsatz amplitude seeding"
+        )
+        same_ffsim, opposite_ffsim = build_ffsim_interaction_pairs(
+            same_pairs, opposite_pairs, spin_balanced=self.shared_spin_params
+        )
+        if self.shared_spin_params and not (
+            t1[0].shape == t1[1].shape
+            and np.allclose(t1[0], t1[1])
+            and np.allclose(t2[0], t2[2])
+        ):
+            raise AmplitudeSeedError(
+                "shared_spin_params needs amplitudes that are the same for both spins."
+            )
+        if self.alpha_beta_layers is not None and self.alpha_beta_layers > n_layers:
+            raise AmplitudeSeedError(
+                f"alpha_beta_layers ({self.alpha_beta_layers}) exceeds the "
+                f"{n_layers} layers."
+            )
+        try:
+            if self.shared_spin_params:
+                operator = ffsim.UCJOpSpinBalanced.from_t_amplitudes(
+                    t2[1],
+                    t1=t1[0],
+                    n_reps=n_layers,
+                    interaction_pairs=(same_ffsim, opposite_ffsim),
+                    optimize=self.refit,
+                    regularization=self.regularization,
+                )
+                return (
+                    [
+                        (same, opposite, same)
+                        for same, opposite in operator.diag_coulomb_mats
+                    ],
+                    [(rotation, rotation) for rotation in operator.orbital_rotations],
+                    (operator.final_orbital_rotation,) * 2,
+                )
+            operator = ffsim.UCJOpSpinUnbalanced.from_t_amplitudes(
+                t2,
+                t1=t1,
+                n_reps=(
+                    n_layers
+                    if self.alpha_beta_layers is None
+                    else (self.alpha_beta_layers, n_layers - self.alpha_beta_layers)
+                ),
+                interaction_pairs=(same_ffsim, opposite_ffsim, same_ffsim),
+                optimize=self.refit,
+                regularization=self.regularization,
+            )
+        except ValueError as error:
+            raise AmplitudeSeedError(
+                f"ffsim cannot factorise the amplitudes: {error}"
+            ) from error
+        return (
+            operator.diag_coulomb_mats,
+            operator.orbital_rotations,
+            operator.final_orbital_rotation,
+        )
 
 
 def _validate_reference_counts(

@@ -105,6 +105,28 @@ def test_lucj_interaction_pairs_match_the_reference_topology(
     )
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        pytest.param(
+            {"same_spin_pairs": [(2, 0), (0, 2)], "opposite_spin_pairs": [(1, 0)]},
+            ([(0, 2)], [(1, 0)], [(0, 2)]),
+            id="unbalanced",
+        ),
+        pytest.param(
+            {
+                "opposite_spin_pairs": [(1, 0), (0, 1), (2, 2)],
+                "spin_balanced": True,
+            },
+            ([(0, 1), (1, 2)], [(0, 1), (2, 2)], [(0, 1), (1, 2)]),
+            id="balanced",
+        ),
+    ],
+)
+def test_lucj_interaction_pairs_take_explicit_pairs_in_ffsims_form(options, expected):
+    assert build_lucj_interaction_pairs(3, **options) == expected
+
+
 def test_lucj_interaction_pairs_reject_an_unknown_topology():
     with pytest.raises(
         ValueError,
@@ -455,6 +477,22 @@ def test_spin_balanced_preparation_reports_an_unconverged_rhf(
         (2, 2, 0.0, {"interaction": "all"}, ffsim.UCJOpSpinBalanced, 1),
         (2, 2, 0.0, {"n_reps": 2}, ffsim.UCJOpSpinBalanced, 2),
         (3, 1, 0.0, {"n_reps": (1, 1)}, ffsim.UCJOpSpinUnbalanced, 2),
+        (
+            3,
+            1,
+            0.0,
+            {"same_spin_pairs": [(0, 3)], "opposite_spin_pairs": [(0, 1), (2, 3)]},
+            ffsim.UCJOpSpinUnbalanced,
+            1,
+        ),
+        (
+            2,
+            2,
+            0.0,
+            {"opposite_spin_pairs": [(1, 0), (1, 2), (2, 3)]},
+            ffsim.UCJOpSpinBalanced,
+            1,
+        ),
     ],
     ids=[
         "closed-shell",
@@ -464,6 +502,8 @@ def test_spin_balanced_preparation_reports_an_unconverged_rhf(
         "all-pairs",
         "two-layers",
         "layer-pair",
+        "explicit-pairs",
+        "explicit-balanced-pairs",
     ],
 )
 def test_prepare_lucj_builds_the_requested_operator(
@@ -475,11 +515,17 @@ def test_prepare_lucj_builds_the_requested_operator(
         n_beta,
         one_body_beta=water_active_space.one_body + beta_shift * np.eye(4),
     )
-    n_pair_lists = 2 if operator_type is ffsim.UCJOpSpinBalanced else 3
-    pairs = build_lucj_interaction_pairs(4, options.get("interaction", "heavy-hex"))
+    pairs = build_lucj_interaction_pairs(
+        4,
+        options.get("interaction", "heavy-hex"),
+        same_spin_pairs=options.get("same_spin_pairs"),
+        opposite_spin_pairs=options.get("opposite_spin_pairs"),
+        spin_balanced=operator_type is ffsim.UCJOpSpinBalanced,
+    )
 
     result = prepare_lucj(problem, **options)
 
+    n_pair_lists = 2 if operator_type is ffsim.UCJOpSpinBalanced else 3
     assert len(result.params) == operator_type.n_params(
         4,
         n_layers,
