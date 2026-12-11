@@ -7,6 +7,119 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0](https://github.com/QoroQuantum/divi/compare/v0.16.2...v0.17.0) (2026-12-11)
+
+
+### ✨ Added
+
+* **backends:** decode cloud histograms in the qhist format ([812a5dc](https://github.com/QoroQuantum/divi/commit/812a5dce1194efc3cdb9ab64cc4141e1175e6c44))
+* **backends:** validate QASM as the Qoro Service reads it and report cloud job errors ([4936aea](https://github.com/QoroQuantum/divi/commit/4936aeaf20283fbd0caf38a1ba2d7d8083ca4cc0))
+* **characterization:** expose the uniform-pick optimum probability ([32a6140](https://github.com/QoroQuantum/divi/commit/32a6140c6af0599490822eafa50e0f01c89ed47e))
+* **characterization:** sampling layer count, and characterise any diagonal QAOAProblem ([#111](https://github.com/QoroQuantum/divi/issues/111)) ([9f907c0](https://github.com/QoroQuantum/divi/commit/9f907c0ecbaf438efc9bdf86c04952ca7f26c5c2))
+* **circuits:** convert expectation-value circuits with qiskit_to_meta ([8a4e009](https://github.com/QoroQuantum/divi/commit/8a4e009e62e271274adf2cdd8abace8673d8873d))
+* **circuits:** emit barriers in QASM bodies ([e6e2b0f](https://github.com/QoroQuantum/divi/commit/e6e2b0fb874b8db4610e9019d6b06be342a0b9a0))
+* **ensembles:** record per-round wall-clock time ([3d5c1eb](https://github.com/QoroQuantum/divi/commit/3d5c1ebae72812e08e564c057e29358ea022b052))
+* **lassqd:** add spin closure and spin-flip states, speed up SQD solves ([f3c818a](https://github.com/QoroQuantum/divi/commit/f3c818a6a309ae4385709ab0decb2c03a5ec16a8))
+* **lassqd:** split LUCJ layers by spin channel and regularise the refit ([8aa6db9](https://github.com/QoroQuantum/divi/commit/8aa6db9a411b425b37ba590c38753078f6ea06c8))
+* **optimizers:** let BFGS and L-BFGS-B take the loss and gradient from one evaluation ([5a3dc2d](https://github.com/QoroQuantum/divi/commit/5a3dc2d600353d7aa42b7f5257ffbe0edad22b13))
+* **pipeline:** differentiate pipelines through a compiled reduction chain ([ac8c8f0](https://github.com/QoroQuantum/divi/commit/ac8c8f06311b213472b89a58c41c485e8e72bd96))
+* **pipeline:** key sampled results by the wires a circuit measures ([de184ec](https://github.com/QoroQuantum/divi/commit/de184ec29a724623bcdff58932c918e175364d9f))
+* **problems:** add transaction costs to PortfolioSelectionProblem ([d697c22](https://github.com/QoroQuantum/divi/commit/d697c221bd2c8669c24d69b7961c1cc2846b2684))
+* **qaoa:** characterise a QAOA program and start from its recommendation ([f799879](https://github.com/QoroQuantum/divi/commit/f7998799c4c897b5e7e93d344ae909f55b741d4a))
+* **qprog:** add ADAPT-VQE with qubit-excitation, Pauli and CEO pools ([#110](https://github.com/QoroQuantum/divi/issues/110)) ([3b299cc](https://github.com/QoroQuantum/divi/commit/3b299cc2da28f50fad5fb60d5492f50b726d9e4e))
+* **qprog:** add QSCI and a PySCF QSCISolver ([#108](https://github.com/QoroQuantum/divi/issues/108)) ([4df95a3](https://github.com/QoroQuantum/divi/commit/4df95a376201c62a768f45ea776ffb747a4fcca7))
+* **qprog:** add RotosolveOptimizer ([545cf74](https://github.com/QoroQuantum/divi/commit/545cf74ca7429c5f828bc1b666d4bbcedbe26d5a))
+* **qprog:** add UpCCDAnsatz and a ReferenceStateAnsatz base ([c09508f](https://github.com/QoroQuantum/divi/commit/c09508f03db90a24cae353043b198d09f8fbe40f))
+* **qprog:** build partition programs from a required program_factory ([71e60ef](https://github.com/QoroQuantum/divi/commit/71e60ef6c9ac91fb8f532734cd824e38a10b9fd5))
+* **qprog:** derive parameter-shift rules from circuit gates ([a5664b2](https://github.com/QoroQuantum/divi/commit/a5664b2d786255704f57d50bb72178afa6417012))
+* **qprog:** rank and repair solutions on decision-variable assignments ([f783c8e](https://github.com/QoroQuantum/divi/commit/f783c8ebe86f7bba711f4c6a513e68181253641d))
+* **qprog:** return SolutionEntry from partitioning ensembles ([cf4f012](https://github.com/QoroQuantum/divi/commit/cf4f012032153a6dc86551df6dae0f3f2989da1d))
+* **qprog:** seed LUCJ from ffsim's factorisation across all layers ([c01b12a](https://github.com/QoroQuantum/divi/commit/c01b12a17759073ffd1e928f2e35c4b846c26c52))
+* **qprog:** start populations within each parameter's period ([c1f548c](https://github.com/QoroQuantum/divi/commit/c1f548ccab6a092426873a32e16a6bdf01d9c6be))
+* **vqe:** measure spin-resolved reduced density matrices ([6f54eea](https://github.com/QoroQuantum/divi/commit/6f54eea72b456a46625ab11e3676b21def8d59b3))
+* **vqe:** solve PySCF active spaces with VQE through VQEFCISolver ([56ef18c](https://github.com/QoroQuantum/divi/commit/56ef18cc4f646593c2db793465a53b538929b6d0))
+
+
+### 🐛 Fixed
+
+* attribute warnings to the caller and quiet progress logging ([fda7a45](https://github.com/QoroQuantum/divi/commit/fda7a45678b9da16097324a8417490df8237e2a6))
+* **chemistry:** read bond deltas in the molecule's unit and expose VQE.problem ([dbbf7c2](https://github.com/QoroQuantum/divi/commit/dbbf7c2b52d7a30e2c1094da14c20ab04700d74c))
+* **circuits:** reject ZNE scale collapse before running circuits ([f681117](https://github.com/QoroQuantum/divi/commit/f68111708d2232887741a03b410eb6b2e6468022))
+* **ensembles:** document the custom-ensemble contract and make checkpoint hooks public ([b15be27](https://github.com/QoroQuantum/divi/commit/b15be2714aee3799fd930b5cf59d562ff3764b15))
+* **ensembles:** release sub-programs' cancellation event when a dispatch ends ([fa92cb4](https://github.com/QoroQuantum/divi/commit/fa92cb4c81eeae1a7d43fac50e33d7da67e83328))
+* keep dry-run error types, honour PCA plot limits, fall back on empty .env key ([b86cca1](https://github.com/QoroQuantum/divi/commit/b86cca1daace980d52f3232d7d9ee6f1d63d9195))
+* keep ZNE folds and QRMI candidate lists intact on the way to the backend ([0e3d3b9](https://github.com/QoroQuantum/divi/commit/0e3d3b90ac0dbeef2f51c29ab5cbe2e7a1e49a0f))
+* **optimizers:** give the overlap and term-split metric pipelines distinct cache keys ([afaedac](https://github.com/QoroQuantum/divi/commit/afaedac56a0da1a6a4e66e340ce566bf27fc5fd8))
+* **optimizers:** layer Fubini–Study blocks by circuit dependency depth ([6638739](https://github.com/QoroQuantum/divi/commit/6638739a321859c5636602885a1c2f5bbb9db139))
+* **optimizers:** measure ROSALIN's final iterate at the backend's shots ([4c7f30d](https://github.com/QoroQuantum/divi/commit/4c7f30d4b0ef30d1a355350cbc9235225e5eba6e))
+* **pipeline:** keep a plain run from reusing an estimator-sampled plan ([5684a6e](https://github.com/QoroQuantum/divi/commit/5684a6e13bece857e8ae8ad6cf6f84a5dd70c648))
+* **pipeline:** refuse a raw readout of an observable measured in several bases ([fefe107](https://github.com/QoroQuantum/divi/commit/fefe1073a6e2308bd32dced4c912fb39659f5b47))
+* **problems:** merge equivalent routing solutions and fix penalty terms ([7a399b7](https://github.com/QoroQuantum/divi/commit/7a399b73801211f7d4c60d279108dbedc29c187a))
+* **problems:** rank MaxCut and max-weight-cycle samples by objective ([9cac096](https://github.com/QoroQuantum/divi/commit/9cac096a65aeced5b819b7aecccb138d59007646))
+* **qasm:** bind parameter names only inside gate arguments ([6780fd1](https://github.com/QoroQuantum/divi/commit/6780fd112e7fa60738af1f3c6e36c7d72ed4efc7))
+* **qasm:** reject parameter names Qoro cloud would substitute elsewhere ([94f575a](https://github.com/QoroQuantum/divi/commit/94f575a4c02ab0a50c3c9ded574a3a7a5146a8bf))
+* **qprog:** build QCCAnsatz from odd-Y excitation entanglers ([084dfbb](https://github.com/QoroQuantum/divi/commit/084dfbbbd2e3e07e4902bb903b2bfae7313df82b))
+* **qprog:** differentiate non-linear data-binding losses per sample ([43efd00](https://github.com/QoroQuantum/divi/commit/43efd00e40f08a5e3250e3a19b0683dc5fb47ded))
+* **qprog:** rank PCE and penalty problems by feasible objective only ([1e63b54](https://github.com/QoroQuantum/divi/commit/1e63b54276f71202101a82b847f5e67578cc6e31))
+* **qprog:** report a consistent optimize_result with evaluation counts ([e866960](https://github.com/QoroQuantum/divi/commit/e866960b264a9e870dc98027693f7f1d5406378a))
+* **qprog:** smooth small result-handling and docs friction ([c35758d](https://github.com/QoroQuantum/divi/commit/c35758dd526414c0582ae8e1beb8f76ddb24bc30))
+* reject unmeasured sampling, warn on unstable ZNE and predict training labels ([48035ab](https://github.com/QoroQuantum/divi/commit/48035ab8b9f873ed89b485d0a4c74972db08057a))
+* resume past interrupted checkpoints, prune old ones and load QNNs without data ([6bbf58f](https://github.com/QoroQuantum/divi/commit/6bbf58f67520de6bba7cc9ddb96b51ea5168e5ab))
+
+
+### 🔄 Changed
+
+* **backends:** drop job_type from QoroService.submit_circuits ([44d3195](https://github.com/QoroQuantum/divi/commit/44d3195b8278b42d2e0197d3f801bbad3c975dce))
+* **backends:** skip per-circuit parsing and copying on the sampling path ([6037679](https://github.com/QoroQuantum/divi/commit/60376797802c33073ac083bb914657557399fa91))
+* **backends:** use native Maestro batching for noiseless estimates ([6331224](https://github.com/QoroQuantum/divi/commit/6331224387eda901047c7005ea54750c0c84c198))
+* **circuits:** convert Qiskit circuits through one qiskit_to_meta ([0c7964d](https://github.com/QoroQuantum/divi/commit/0c7964d07cd4844c162f7c7e638a969477da0572))
+* **circuits:** lower MetaCircuit bodies to the emitted gates on construction ([9ae14e5](https://github.com/QoroQuantum/divi/commit/9ae14e5cc94b0ff1a486077cd88106f270bd2f94))
+* define dead checks out of existence ([b478911](https://github.com/QoroQuantum/divi/commit/b478911c6f17014e2f5731d53443b94433ac9fe3))
+* define duplicated error paths out of existence ([378d0b3](https://github.com/QoroQuantum/divi/commit/378d0b3fd5ced1e9f8a57e2d577393557853f473))
+* drop private names from public signatures ([7eb4e02](https://github.com/QoroQuantum/divi/commit/7eb4e028a6b51f6495bd0fe7fe4508affcd5f090))
+* **ensembles:** split round checkpoints into start and completion models ([2878642](https://github.com/QoroQuantum/divi/commit/28786420b65567dbcda7fccb2ab14ad0aa5b0d53))
+* finish defining section-3 errors out of existence ([748c903](https://github.com/QoroQuantum/divi/commit/748c9030d9f4e90406629fdfd66c34f7d54d38f2))
+* merge duplicate checks and unify optimizer iteration defaults ([7f6b607](https://github.com/QoroQuantum/divi/commit/7f6b607910f24975c2d343da1d10a0ef651be9a2))
+* **optimizers:** keep resume state in each optimizer's checkpoint model ([8691417](https://github.com/QoroQuantum/divi/commit/86914177a9f543e7d2f638efffbd6aa1d93090e7))
+* **optimizers:** report success only when a convergence test passes ([92dfa80](https://github.com/QoroQuantum/divi/commit/92dfa800b9b0940b765e422dc07e21811696d05b))
+* **pipeline:** convert counts to expectation values in one pass per measurement group ([5ab4240](https://github.com/QoroQuantum/divi/commit/5ab424054701b596bcce7c989d4c89025eccc17b))
+* **pipeline:** group Pauli terms natively and pass measurement results as position dicts ([3eb119f](https://github.com/QoroQuantum/divi/commit/3eb119f42c93572c5511d5ad358ae5e6f76cd374))
+* **pipeline:** reduce stage results through a coordinate table ([1312ef7](https://github.com/QoroQuantum/divi/commit/1312ef73b7b6b2339d967daddad64f95112d0a89))
+* **pipeline:** reuse compiled circuit work across evaluations ([5f15bfb](https://github.com/QoroQuantum/divi/commit/5f15bfb0968c6b7b78b6720cac1a963dd9fa5dec))
+* **problems:** score portfolio objectives with a matrix product ([7188acc](https://github.com/QoroQuantum/divi/commit/7188acca9943d6fd1ea1d682c3d60b84bdd76608))
+* **problems:** score portfolio objectives with a matrix product ([3efb9ff](https://github.com/QoroQuantum/divi/commit/3efb9fff0299337531ede1972710413e7b09e0da))
+* **problems:** score portfolio swaps by delta and snapshot decomposer problems ([17f02e3](https://github.com/QoroQuantum/divi/commit/17f02e37838fcbc758f0ef47a00bba932d6e01f2))
+* **problems:** speed up TSP aggregation and feasible-solution ranking ([c58ef65](https://github.com/QoroQuantum/divi/commit/c58ef6524c4aeff2ad976e7841b20ad861b8cb2a))
+* **qprog:** consolidate the checkpointing API ([d16c743](https://github.com/QoroQuantum/divi/commit/d16c74338ad84cfde00eccc1aa1dcff6ebc9bb47))
+* **qprog:** cut per-run overhead in optimizers and checkpoints ([0bae07a](https://github.com/QoroQuantum/divi/commit/0bae07a658bda0e437aa2a947ee4a24bf04d6327))
+* **qprog:** differentiate every loss through its expectation values ([a41799a](https://github.com/QoroQuantum/divi/commit/a41799aeb37d424c3d6c472d0456990859286118))
+* **qprog:** evaluate loss gradients for a batch of parameter sets ([169ec64](https://github.com/QoroQuantum/divi/commit/169ec649941a72533818152e7f1d4586589f1728))
+* **qprog:** move LUCJ's Jordan-Wigner signs from the circuit onto the measured observables ([6c3440a](https://github.com/QoroQuantum/divi/commit/6c3440ad7824cab184034d31deea695f730bcb43))
+* **qprog:** report a non-finite best_loss instead of raising ([eb0c6eb](https://github.com/QoroQuantum/divi/commit/eb0c6eb195bd04cf1fd0f1fab7b9b1053f8462ce))
+* **qprog:** scope solution sampling to variational hosts ([adb233d](https://github.com/QoroQuantum/divi/commit/adb233d03c0cd384e3561a296264490b8868a9c4))
+* **qprog:** share top-solution ranking and vectorise feasibility checks ([cc9ad38](https://github.com/QoroQuantum/divi/commit/cc9ad383e965c3129f1a802356818dae6251b267))
+* **qsci:** group and look up configurations in a hash table ([022bc4c](https://github.com/QoroQuantum/divi/commit/022bc4c742058a66f6a5c713fc90b4f311d37cc3))
+* remove None and pass-through cases from five helpers ([dcffedc](https://github.com/QoroQuantum/divi/commit/dcffedcd90026fc8d2144bbada3a9800f7b605eb))
+* **reporting:** give each progress event kind its own class ([5ec97be](https://github.com/QoroQuantum/divi/commit/5ec97bef4b8e6b999bc1505209132ef6eaf7baa9))
+* **reporting:** stop wasting time in progress reporting ([30bb9d0](https://github.com/QoroQuantum/divi/commit/30bb9d000eda004c6ef7c14af82801e2353dbd6d))
+* scope cancellation and progress to each public call ([5647b8a](https://github.com/QoroQuantum/divi/commit/5647b8aad45af866e7d4d0721dec794743f0fab6))
+* share optimizer checkpointing and drop three error paths ([6ea5e37](https://github.com/QoroQuantum/divi/commit/6ea5e37c0470a0925697e4ac20a0f48c8cb1c449))
+* **viz:** take gradients and Hessians from the program ([c58f3cd](https://github.com/QoroQuantum/divi/commit/c58f3cd7cc5bea98b73fae73193c5d3614a6de7d))
+
+
+### 🔧 Internal
+
+* require qoro-maestro 0.3.19 ([6960c29](https://github.com/QoroQuantum/divi/commit/6960c290e38afc1191e531f8c320fd0d56e1ce81))
+
+
+### 📝 Documentation
+
+* add PySCF, UpCCD, QCC and LASSQD chemistry tutorials ([c64265f](https://github.com/QoroQuantum/divi/commit/c64265f5b3efbe91653042e00ac4da7beb929a13))
+* **backends:** say what Maestro sizes count keys by ([6fe7162](https://github.com/QoroQuantum/divi/commit/6fe7162a0ec17e628491667048fad94de573d41e))
+* consolidate guides and align API docstrings with the code ([047e10e](https://github.com/QoroQuantum/divi/commit/047e10e1c66dac32482c2be1ecc3c62e76db0d4e))
+* correct inaccurate claims and add a QSCI guide ([be91169](https://github.com/QoroQuantum/divi/commit/be91169b699defc3d2d701f3e5e4f25f3af5f882))
+* slim the optimizer guide and move per-class detail into docstrings ([6b79ac0](https://github.com/QoroQuantum/divi/commit/6b79ac04ad91d6e773314382d173c8d88837de0f))
+
 ## [0.16.2](https://github.com/QoroQuantum/divi/compare/v0.16.1...v0.16.2) (2026-11-19)
 
 ### ✨ Added
