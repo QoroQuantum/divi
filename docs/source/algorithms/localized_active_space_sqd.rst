@@ -19,8 +19,10 @@ The cycle repeats until the total energy converges.
 
 LASSQD requires the ``chem`` extra: ``pip install qoro-divi[chem]``. Build its
 input with :meth:`~divi.qprog.problems.MolecularProblem.from_molecule`, passed
-a PySCF ``gto.Mole`` or restricted mean-field object. LASSQD runs (or reuses)
-RHF, or ROHF for an open-shell molecule (``spin`` set on the ``gto.Mole``).
+a PySCF ``gto.Mole`` or restricted mean-field object. Unlike
+:class:`~divi.qprog.algorithms.VQE`, whose problems from ``from_molecule`` must
+be closed-shell, LASSQD also takes an open-shell molecule: it runs (or reuses)
+RHF, or ROHF when ``spin`` is set on the ``gto.Mole``.
 Each macro-cycle re-optimises the orbitals in the atomic-orbital basis, so a
 :class:`~divi.qprog.problems.MolecularProblem` built from a PennyLane
 ``qchem.Molecule`` or from bare integrals is rejected: neither carries one. A
@@ -32,12 +34,15 @@ only; its functional enters no energy.
 reporting and circuit batching are in
 :doc:`../execution_workflows/program_ensembles`.
 
-A Single Fragment: Comparable to FCI
---------------------------------------
+A Single Fragment
+-----------------
 
 With the whole active space in one fragment, the reassembled RDM is the
-fragment's own, so the energy is comparable to full configuration interaction
-(FCI) on the same active space:
+fragment's own. The calculation is then selected configuration interaction in
+the sampled subspace of the active space, with the orbitals re-optimised as in
+CASSCF;
+:class:`~divi.qprog.ensembles.lassqd.FixedOrbitals` keeps the orbitals fixed, as
+in CASCI.
 
 .. dashboard-example: lassqd-ground-state
 
@@ -60,13 +65,14 @@ fragment's own, so the energy is comparable to full configuration interaction
        seed=0,
        backend=MaestroSimulator(shots=500),
    )
-   print(type(ensemble.preparation).__name__)  # CCSDPreparation
+   print(type(ensemble.preparation).__name__)  # the default, CCSDPreparation
    ensemble.run(max_rounds=2)
    print(f"Energy: {ensemble.energy:.6f} Ha")
 
-The examples on this page run below :class:`~divi.qprog.ensembles.lassqd.SQDConfig`'s
-defaults (``n_batches=15``, ``batch_size=170``, ``n_recovery_iterations=6``)
-for speed.
+The examples on this page set fewer batches, smaller batches and fewer
+recovery iterations than :class:`~divi.qprog.ensembles.lassqd.SQDConfig`'s
+defaults (``n_batches=15``, ``batch_size=170``, ``n_recovery_iterations=6``),
+so each round diagonalises fewer and smaller subspaces.
 
 LUCJ, CCSD and VQE Preparation
 --------------------------------
@@ -81,8 +87,9 @@ fragment before a circuit is submitted. The LUCJ preparations fix the paper's
 topology, including its final orbital rotation and local interaction pairs.
 
 :class:`~divi.qprog.ensembles.lassqd.CCSDPreparation`, the default, samples the
-seeded operator without optimisation or a fragment statevector: its classical
-cost is CCSD's, with one sampling job per fragment per round.
+seeded operator without optimisation or a fragment statevector: preparing a
+fragment takes one CCSD solve and no optimisation loop, then one sampling job
+per fragment per round.
 
 :class:`~divi.qprog.ensembles.lassqd.LinearMethodPreparation` follows
 arXiv:2512.14936: ffsim optimises the seeded operator with the linear method
@@ -164,7 +171,8 @@ localised orbital to an atom-defined fragment, and rejects both knobs.
 
 **Spin.** ``local_spins`` gives signed ``2S`` values per atom-defined fragment,
 summing to the molecule's ``spin`` (zero when closed-shell). It requires
-``fragment_atoms``, since automatic graph-fragment order is unstable. It cannot
+``fragment_atoms``, since the order of automatic graph fragments is not fixed, so
+a list by position cannot name one. It cannot
 move an electron between fragments, as each fragment's electron count comes from
 the localised orbitals it receives; for a broken-symmetry open-shell singlet, or
 to choose which fragment carries a charge, use explicit
@@ -210,8 +218,8 @@ O2 then come from the same subspace as its ``M_S = 0`` triplet component:
 
 ``SQDConfig(spin_closure=True)`` adds, after recovery, every determinant that
 shares a significant determinant's spatial occupation and ``S_z``, so
-open-shell spin states are complete in the subspace. It can grow the subspace
-several times over; ``max_dim`` bounds it.
+open-shell spin states are complete in the subspace. The added determinants
+enlarge the subspace; ``max_dim`` bounds it.
 
 .. code-block:: python
 
@@ -255,16 +263,18 @@ at a saddle point, step off it and continue. Key results:
   round can be higher.
 - ``ensemble.workflow_state`` — orbitals, fragment states, and current/previous
   energies.
+- ``ensemble.energy_history`` — the total energy after each round.
 - ``ensemble.round_history`` — program count, circuit and backend-runtime
   deltas, and elapsed wall time.
 - ``ensemble.round_reports`` — energy change, SQD subspace sizes, orbital-solve
   diagnostics, and timings. ``report.summary()`` renders one line.
-- ``ensemble.stop_reason`` — ``COMPLETE``, ``MAX_ROUNDS``, ``FAILED``, or
-  ``CANCELLED``. ``COMPLETE`` means the energy stopped *changing*, not that it
+- ``ensemble.stop_reason`` — a
+  :class:`~divi.qprog.ensembles.WorkflowStatus`: ``COMPLETE``, ``MAX_ROUNDS``,
+  ``FAILED``, or ``CANCELLED``. ``COMPLETE`` means the energy stopped *changing*, not that it
   is accurate.
 
-An energy equal to the mean field means the subspace held only the reference
-determinant; the workflow warns.
+When a fragment's recovered subspace holds a single determinant, the workflow
+warns that the round captured no correlation energy for that fragment.
 
 Reports are recorded after reduction, so an interrupted reduction can appear in
 ``round_history`` without a report. Lifecycle and cancellation are in
@@ -561,8 +571,9 @@ set or, for SMD, its solvent named:
   its cavitation and dispersion term. :meth:`~divi.qprog.ensembles.lassqd.LASSQD.nevpt2`
   corrects the states in the converged field without feeding its correlated
   density back into it.
-- **Comparing with PySCF.** PySCF's ddCOSMO- or PCM-CASSCF updates the field
-  from a density that lags its converged one, so its energy can differ.
+- **Comparing with PySCF.** PySCF's ddCOSMO- or PCM-CASSCF builds the field
+  from intermediate densities rather than its converged one, so its energy can
+  differ.
 - **Checkpoints** keep the field, so a resumed run continues from it; one
   written with other solvent settings is refused. LASSQD works on a copy of the
   solvent model and leaves the one passed in untouched.
@@ -576,9 +587,10 @@ Accuracy Characteristics
 reproduces the RDMs of a product of fragment states, including the
 cross-fragment Coulomb and exchange blocks, so ``energy`` is a genuine
 expectation value and cannot fall below the exact CASSCF minimum for the same
-active space, or FCI in the full basis. CASCI on fixed orbitals is not a bound,
-since LASSQD re-optimises the orbitals. In a ``solvent`` the energy adds a
-solvation energy and is no bound.
+active space, or FCI in the full basis. It can fall below CASCI on the original
+fixed orbitals, because LASSQD re-optimises the orbitals; CASCI is therefore not
+a bound on it. In a ``solvent`` the energy adds a solvation energy and is no
+bound.
 
 **What fragmenting costs is inter-fragment correlation.** A product of fragment
 states cannot describe correlation *between* fragments.
@@ -626,8 +638,8 @@ descending weight, then this batch's halves by descending sample count.
 
 .. warning::
 
-   With both caps unset, the retained set and the subspace grow quadratically
-   every iteration, as the relative cutoff prunes little. Past 16384
+   With both caps unset, nothing bounds the retained strings, and the subspace,
+   their alpha × beta product, grows with the square of their number. Past 16384
    determinants a failed eigenvalue solve has no dense fallback.
 
 Retention also crosses macro-cycles: the strings retained from a fragment's best
@@ -685,7 +697,9 @@ Next Steps
 
 - The full tutorial in
   `tutorials/chemistry/lassqd_h4.py <https://github.com/QoroQuantum/divi/blob/main/tutorials/chemistry/lassqd_h4.py>`_
-  runs the two-fragment H4 example to convergence and compares against CASCI.
+  splits an H4 chain into fragments two ways, automatically and by orbital
+  occupancy, runs each for a capped number of rounds, and compares their lowest
+  energy and recovered correlation against CASCI.
 - `tutorials/chemistry/lassqd_ethylene_uvvis.py <https://github.com/QoroQuantum/divi/blob/main/tutorials/chemistry/lassqd_ethylene_uvvis.py>`_
   computes ethylene's π→π* excitation, oscillator strength and NEVPT2 correction
   on one fragment.

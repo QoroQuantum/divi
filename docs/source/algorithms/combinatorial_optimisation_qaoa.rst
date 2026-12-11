@@ -91,9 +91,8 @@ for portfolio selection with ``use_constrained_mixer=True``,
 QAOA always uses the problem's mixer, whatever the initial state. The
 constrained mixers of :class:`~divi.qprog.problems.MaxIndependentSetProblem`,
 :class:`~divi.qprog.problems.MinVertexCoverProblem` and
-:class:`~divi.qprog.problems.MaxCliqueProblem` are applied as one
-multi-controlled ``Rx`` per node, so their cost grows with each node's degree
-rather than exponentially in it; assigning ``QAOA.mixer_hamiltonian`` replaces
+:class:`~divi.qprog.problems.MaxCliqueProblem` are applied as one ``Rx`` per
+node, controlled on the nodes its constraint couples it to; assigning ``QAOA.mixer_hamiltonian`` replaces
 the problem's mixer. A :class:`~divi.qprog.initial_states.WState` or
 :class:`~divi.qprog.initial_states.DickeState` keeps its one-hot or fixed-weight
 subspace only if that mixer conserves it, e.g. an
@@ -138,8 +137,10 @@ Assuming ``QAOA`` is imported and ``problem`` is defined, pass it as
 .. note::
 
    Final sampling draws fresh Hamiltonian terms, so ``best_probs`` and
-   ``get_top_solutions`` are stochastic. A seed makes runs reproducible, but
-   ``run()`` and a later ``sample_solution()`` still use different samples.
+   ``get_top_solutions`` are stochastic. The ``QDrift`` seed fixes the sampled
+   terms; a repeatable run also needs the backend seed (see
+   :ref:`reproducibility`). ``run()`` and a later ``sample_solution()`` still use
+   different samples.
 
 For a full comparison of Exact Trotterization vs QDrift (including circuit depth and
 count), see the `qaoa_qdrift.py
@@ -160,19 +161,20 @@ Built-in graph problems include:
    * - Problem class
      - Description
    * - :class:`~divi.qprog.problems.MaxCutProblem`\ ``(graph)``
-     - Divides a graph into two subsets to maximise the total weight of the edges between
-       them. An edge without a weight counts ``1``, a negative weight penalises cutting
-       that edge, and self-loops are ignored.
+     - Objective: a split of the nodes into two subsets that maximises the total weight of
+       the edges between them. An edge without a weight counts ``1``, a negative weight penalises cutting
+       that edge, and self-loops are ignored. ``best_loss`` is minus the expected cut
+       weight, and a decoded solution lists the nodes on one side of the cut.
    * - :class:`~divi.qprog.problems.MaxCliqueProblem`\ ``(graph)``
-     - Finds the largest complete subgraph where every node is connected to every other.
+     - Objective: the largest complete subgraph, where every node is connected to every other.
    * - :class:`~divi.qprog.problems.MaxIndependentSetProblem`\ ``(graph)``
-     - Finds the largest set of vertices with no edges between them.
+     - Objective: the largest set of vertices with no edges between them.
    * - :class:`~divi.qprog.problems.MinVertexCoverProblem`\ ``(graph)``
-     - Finds the smallest set of vertices such that every edge is incident to at least one selected vertex.
+     - Objective: the smallest set of vertices such that every edge is incident to at least one selected vertex.
    * - :class:`~divi.qprog.problems.MaxWeightCycleProblem`\ ``(graph)``
-     - Selects node-disjoint directed cycles maximising the product of their edge weights.
+     - Objective: node-disjoint directed cycles maximising the product of their edge weights.
    * - :class:`~divi.qprog.problems.MaxWeightMatchingProblem`\ ``(graph)``
-     - Finds a set of edges with maximum total weight where no two edges share a node.
+     - Objective: the set of edges with maximum total weight where no two edges share a node.
 
 ``MaxCliqueProblem``, ``MaxIndependentSetProblem`` and ``MinVertexCoverProblem`` take
 ``use_constrained_mixer`` (default ``True``), which selects the problem's constrained
@@ -252,13 +254,14 @@ NumPy Array-based Input
    import numpy as np
    import dimod
    from divi.backends import MaestroSimulator
+   from divi.hamiltonians import qubo_to_matrix
    from divi.qprog.algorithms import QAOA
    from divi.qprog.problems import BinaryOptimizationProblem
    from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 
-   # Generate a random QUBO
+   # Generate a random QUBO; the matrix leaves out the BQM's constant offset
    bqm = dimod.generators.randint(5, vartype="BINARY", low=-10, high=10, seed=1997)
-   qubo_array = bqm.to_numpy_matrix()
+   qubo_array = qubo_to_matrix(bqm)
 
    qaoa_problem = QAOA(
        BinaryOptimizationProblem(qubo_array),
@@ -274,10 +277,10 @@ NumPy Array-based Input
    top_solutions = qaoa_problem.get_top_solutions(n=5, include_decoded=True)
    print(f"Solution: {top_solutions[0].decoded}")
    print(f"Best loss: {qaoa_problem.best_loss}")
-   print("\nTop 5 solutions by probability:")
+   print("\nTop 5 solutions by probability (energy excludes the BQM offset):")
    for i, sol in enumerate(top_solutions, 1):
        solution_array = np.array([int(bit) for bit in sol.bitstring])
-       energy = bqm.energy({var: int(val) for var, val in zip(sorted(bqm.variables), solution_array)})
+       energy = bqm.energy(dict(zip(sorted(bqm.variables), solution_array))) - bqm.offset
        print(f"{i}. {sol.bitstring}: {sol.prob:.2%} (energy: {energy:.4f})")
 
 BinaryQuadraticModel Input
@@ -445,7 +448,7 @@ Example
    qaoa.run()
 
    # HUBO solutions are dictionaries mapping variable names to binary values.
-   print(qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded)   # e.g. {"a": 1, "b": 0, "c": 1, "d": 1}
+   print(qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded)   # {label: 0 or 1} for "a" to "d"
 
 .. note::
 
@@ -479,7 +482,12 @@ runs directly with QAOA:
        backend=MaestroSimulator(),
    )
    qaoa.run()
-   print(f"Matching: {qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded}")
+   best = qaoa.get_top_solutions(n=1, include_decoded=True, feasibility="filter")[0]
+   print(f"Matching: {best.decoded}")
+
+By default ``get_top_solutions`` ranks samples by probability, so the first entry
+is the most likely sample, which need not be the lowest-energy one.
+``feasibility="filter"`` keeps the feasible samples and ranks them by energy.
 
 Edge-based partitioning is enabled with ``max_edges_per_partition``:
 

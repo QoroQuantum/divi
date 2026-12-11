@@ -12,18 +12,20 @@ The problem is built with one of these constructors:
   :class:`~divi.qprog.algorithms.HartreeFockAnsatz` or
   :class:`~divi.qprog.algorithms.UCCSDAnsatz`, which need it to build a
   reference determinant.
-- **A molecule** (PySCF or PennyLane) — call
+- **A closed-shell molecule** (PySCF or PennyLane) — call
   :meth:`~divi.qprog.problems.MolecularProblem.from_molecule`. Divi runs
   Hartree-Fock and supplies both the qubit Hamiltonian and the electron
-  counts.
+  counts. For an open-shell molecule use ``from_casci`` (below).
 - **An active space of a PySCF mean field** — call
   :meth:`~divi.qprog.problems.MolecularProblem.from_casci` with the number of
   active orbitals and electrons. The core is folded into the integrals, as in
   PySCF's ``mcscf.CASCI``; pass ``mo_coeff`` to take the active space from
   your own orbitals, such as those AVAS selects.
 - **Your own one-/two-electron integrals** — construct
-  ``MolecularProblem(one_body, two_body, n_alpha=..., n_beta=...)``
-  (:class:`~divi.qprog.problems.MolecularProblem`) directly.
+  ``MolecularProblem(one_body, two_body, n_alpha=..., n_beta=..., constant=...)``
+  (:class:`~divi.qprog.problems.MolecularProblem`) directly. ``constant`` is the
+  energy offset, such as nuclear repulsion (PySCF's ``mol.energy_nuc()``) plus any
+  frozen-core energy; leave it out and the energy omits it.
 
 :class:`~divi.qprog.problems.MolecularProblem` subclasses
 :class:`~divi.qprog.problems.HamiltonianProblem`, so the wrapper always carries
@@ -42,12 +44,12 @@ the ecosystem where it already lives:
      - PennyLane ``qchem.Molecule``
      - ``pennylane``
    * - ``MolecularProblem.from_molecule(molecule)``
-     - PySCF ``gto.Mole`` or restricted mean-field object
+     - Closed-shell PySCF ``gto.Mole`` or restricted closed-shell mean field
      - ``chem``
    * - ``MolecularProblem.from_casci(mean_field, n_orbitals, n_electrons)``
      - Converged PySCF mean field, optionally with ``mo_coeff``
      - ``chem``
-   * - ``MolecularProblem(one_body, two_body, n_alpha=.., n_beta=..)``
+   * - ``MolecularProblem(one_body, two_body, n_alpha=.., n_beta=.., constant=..)``
      - Raw one-/two-electron integrals, chemist order ``(pq|rs)``
      - ``chem`` (building the Hamiltonian uses OpenFermion)
    * - ``HamiltonianProblem(hamiltonian)``
@@ -105,16 +107,23 @@ Here's how to set up a basic :class:`~divi.qprog.algorithms.VQE` calculation for
    print(f"Ground state energy: {vqe_problem.best_loss:.6f} Ha")
    print(f"Total circuits executed: {vqe_problem.total_circuit_count}")
 
-   # Analyze probability distribution of eigenstates
-   top_eigenstates = vqe_problem.get_top_solutions(n=5)
-   print("\nTop 5 eigenstates by probability:")
-   for i, sol in enumerate(top_eigenstates, 1):
+   # Most probable determinants of the optimised state
+   top_determinants = vqe_problem.get_top_solutions(n=5)
+   print("\nTop 5 determinants by probability:")
+   for i, sol in enumerate(top_determinants, 1):
        print(f"{i}. {sol.bitstring}: {sol.prob:.2%}")
+
+Each bitstring is a computational-basis determinant, not an energy eigenstate.
+The register holds ``2 * n_orbitals`` qubits: qubit ``2p`` is the alpha
+spin-orbital of spatial orbital ``p`` and qubit ``2p + 1`` its beta partner, so
+the Hartree-Fock state of H2 reads ``1100``.
 
 ``best_loss`` is the expectation value of the problem's qubit Hamiltonian,
 constant term included. For a molecule it is the total energy: nuclear repulsion
 plus, for :meth:`~divi.qprog.problems.MolecularProblem.from_casci`, the
-energy of the frozen core.
+energy of the frozen core. On a sampling backend it is the lowest of many noisy
+estimates, so it can sit below the true energy at ``best_params``; see
+:ref:`analytic-vs-sampling`.
 
 PySCF and OpenFermion Inputs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -122,11 +131,14 @@ PySCF and OpenFermion Inputs
 Divi does not require converting between PennyLane, PySCF and OpenFermion
 inputs before building a problem for :class:`~divi.qprog.algorithms.VQE`.
 
-Pass a PySCF ``gto.Mole`` or restricted mean-field object to
+Pass a closed-shell PySCF ``gto.Mole`` or restricted closed-shell mean field to
 :meth:`~divi.qprog.problems.MolecularProblem.from_molecule`. RHF (or the given
 mean field) and the Jordan-Wigner Hamiltonian are computed on first access,
 which :class:`~divi.qprog.algorithms.VQE` triggers when it reads
 ``problem.hamiltonian`` at construction. This requires the ``chem`` extra.
+Open-shell molecules go through
+:meth:`~divi.qprog.problems.MolecularProblem.from_casci` (below), or through
+:doc:`localized_active_space_sqd`, whose constructor accepts them directly.
 
 OpenFermion ``QubitOperator`` inputs also require ``chem``. OpenFermion qubit
 ``q`` maps to Divi circuit qubit ``q``. Convert explicitly and wrap the result
@@ -171,6 +183,8 @@ For an open-shell molecule, pass a PySCF ROHF mean field to
    vqe.run()
    print(f"Alpha, beta electrons: {problem.n_alpha}, {problem.n_beta}")
 
+``HartreeFockAnsatz`` and ``UpCCDAnsatz`` are closed-shell only.
+
 Hamiltonian Input
 ^^^^^^^^^^^^^^^^^
 
@@ -179,8 +193,11 @@ Wrap a PennyLane or Qiskit Hamiltonian in
 :class:`~divi.qprog.algorithms.HartreeFockAnsatz`, which needs electron counts
 to build its reference determinant — a Hamiltonian with no chemistry meaning
 therefore needs either an explicit non-chemistry ansatz, such as
-:class:`~divi.qprog.algorithms.GenericLayerAnsatz`, or ``n_electrons`` (or
-``n_alpha``/``n_beta`` together, for a spin-polarised reference):
+:class:`~divi.qprog.algorithms.GenericLayerAnsatz`, or ``n_electrons``. The
+default ansatz is closed-shell only and raises ``ValueError`` for unequal
+``n_alpha`` and ``n_beta``; for an open-shell reference give ``n_alpha`` and
+``n_beta`` together and use :class:`~divi.qprog.algorithms.UCCSDAnsatz` or
+:class:`~divi.qprog.algorithms.LUCJAnsatz`:
 
 .. code-block:: python
 
@@ -426,7 +443,8 @@ from the measurement counts:
   noise.
 
 Optimisation methods that use each parameter's frequencies, such as
-:class:`~divi.qprog.optimizers.RotosolveOptimizer`, suit this mode well.
+:class:`~divi.qprog.optimizers.RotosolveOptimizer`, fit the energy along each
+parameter from a few evaluations and need no gradient estimate.
 ``shot_distribution="weighted_random"`` and shadow grouping are rejected on a
 sampling backend, since each draws random shot counts.
 
@@ -483,7 +501,7 @@ Divi uses `Z-matrices <https://en.wikipedia.org/wiki/Z-matrix_(chemistry)>`_ to 
        ansatze=[HartreeFockAnsatz(), UCCSDAnsatz()],
        optimizer=mc_optimizer,
        max_iterations=10,
-       backend=MaestroSimulator(shots=5000),
+       backend=MaestroSimulator(),
    )
 
    # Execute sweep
@@ -553,7 +571,7 @@ label instead of by position:
        ansatze=[HartreeFockAnsatz()],
        optimizer=MonteCarloOptimizer(population_size=10, n_best_sets=3),
        max_iterations=10,
-       backend=MaestroSimulator(shots=5000),
+       backend=MaestroSimulator(),
    )
    sweep.run()
 
@@ -611,7 +629,8 @@ Next Steps
   runs ``VQEFCISolver`` inside PySCF (``vqe_fcisolver_n2.py``,
   ``vqe_fcisolver_casscf_h2o.py``), compares ansätze (``vqe_upccd_lih.py``,
   ``vqe_qcc_entanglers_h2.py``) and grows one with ADAPT-VQE
-  (``adapt_vqe_lih.py``)
+  (``adapt_vqe_lih.py``); the QSCI tutorials ``qsci_lih.py`` and
+  ``qsci_fcisolver_n2.py`` are covered in :doc:`quantum_selected_ci`
 - Browse the :doc:`../api_reference/qprog/optimizers` for the available optimisation strategies, and
   :doc:`../execution_workflows/optimizers` for gradient sources and early stopping
 - Explore :doc:`improving_results_qem` for error mitigation

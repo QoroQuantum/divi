@@ -54,9 +54,9 @@ circuits.
 
 .. note::
 
-   :class:`~divi.qprog.algorithms.QAOA` generally has no exact *two-term*
-   parameter-shift rule because a shared layer angle drives many Hamiltonian
-   terms. For exact trotterization, Divi derives a generalised rule from the
+   A :class:`~divi.qprog.algorithms.QAOA` cost angle has an exact *two-term*
+   parameter-shift rule only when the Hamiltonian terms that share it, taken
+   together, have a single frequency. For exact trotterization, Divi derives a generalised rule from the
    circuit's gate frequencies [#wierichs2022]_. Adjoint differentiation needs
    no shift rule, so on a Maestro statevector QAOA also gets exact gradients
    for Hamiltonians whose frequencies admit none.
@@ -158,7 +158,7 @@ Pass an ``EarlyStopping`` instance to any variational algorithm:
 
    vqe.run()
    print(f"Stopped at iteration {vqe.current_iteration}")
-   print(f"Reason: {vqe.stop_reason}")        # e.g. "patience_exceeded"
+   print(f"Reason: {vqe.stop_reason}")        # e.g. StopReason.PATIENCE_EXCEEDED
    print(f"Converged: {vqe.optimize_result.success}")
 
 :class:`~divi.qprog.EarlyStopping` documents the three criteria (patience, gradient
@@ -189,7 +189,8 @@ ended the growth. The ``optimize_result`` attribute is always populated and its
 the optimizer's own (such as a SciPy method's tolerances), an early stop on
 ``GRADIENT_BELOW_THRESHOLD``, the end of AdaptVQE's growth on ``CONVERGED``, or
 a grid search that evaluated every point. Spending the iterations or the shot
-budget is not convergence, so most fixed-budget runs report ``False``. Neither
+budget is not convergence, so a fixed-budget run reports ``False`` unless a
+convergence test passed. Neither
 is an early stop on patience or ``COST_VARIANCE_SETTLED``: both only show the
 loss stopped moving, which also happens on a plateau or while early steps are
 still small.

@@ -72,7 +72,7 @@ By default, checkpoints are saved **every iteration**. Each checkpoint is stored
 A fresh run refuses a directory that already holds checkpoints; resume from it
 (see below) or pick another directory.
 
-A run always checkpoints its final iteration, even when that iteration does not land on a ``checkpoint_interval`` boundary, and whether it ended by converging, by early stopping, or by cancellation. Nothing between the last interval boundary and the end of the run is lost.
+A run always checkpoints its final iteration, even when that iteration does not land on a ``checkpoint_interval`` boundary, and whether it ended by converging, by early stopping, or by cancellation. Nothing between the last interval boundary and the end of the run is lost. A cancelled single program (for example by :kbd:`Ctrl-C`) raises :class:`~divi.exceptions.ExecutionCancelledError` from ``run()``; an ensemble's ``run()`` returns with ``stop_reason == WorkflowStatus.CANCELLED`` instead (see :doc:`program_ensembles`).
 
 Checkpoint Interval
 ^^^^^^^^^^^^^^^^^^^
@@ -123,7 +123,7 @@ Older checkpoints are removed each time a new one is written. The limit applies 
 Auto-Generated Checkpoint Directories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-You can automatically generate a timestamped checkpoint directory:
+You can automatically generate a timestamped checkpoint directory, created relative to the current working directory:
 
 .. invisible-code-block: python
 

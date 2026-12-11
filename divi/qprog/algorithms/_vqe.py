@@ -153,12 +153,13 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
 
     @property
     def eigenstate(self) -> npt.NDArray[np.int32] | None:
-        """Get the computed eigenstate as a NumPy array.
+        """Get the most probable basis state as a NumPy array of bits.
 
         Returns:
-            npt.NDArray[np.int32] | None: The array of bits of the lowest energy eigenstate,
-                or None if not computed. Entry ``i`` is qubit ``i``, so for
-                H2 the Hartree-Fock state reads ``[1, 1, 0, 0]``.
+            npt.NDArray[np.int32] | None: The computational-basis state most
+                probable in the optimised state, or None if not computed.
+                Entry ``i`` is qubit ``i``, so for H2 the Hartree-Fock
+                determinant reads ``[1, 1, 0, 0]``.
         """
         return self._results.get("eigenstate")
 

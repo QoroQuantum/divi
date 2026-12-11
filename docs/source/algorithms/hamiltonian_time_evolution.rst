@@ -299,7 +299,7 @@ collects results into a time-ordered mapping.
    trajectory.run()
 
    results = trajectory.aggregate_results()
-   # results: {0.01: 0.9996, 0.166: 0.944, ..., 3.14: 0.998}
+   # results: {time: ⟨Z⟩}, one entry per time point, in time order
 
    trajectory.visualize_results()   # plots ⟨Z⟩ vs time
 
@@ -318,9 +318,9 @@ the previous one with more steps added.
 
 A backend that supports it uses this structure: it prepares the initial state
 once, applies the same step over and over, and reads the observables whenever
-it reaches a time point.  The trajectory then costs about as much as
-simulating its last time point, instead of simulating every time point from
-the start.  On :class:`~divi.backends.MaestroSimulator` this happens when:
+it reaches a time point.  The trajectory then applies as many steps in total
+as its last time point needs, instead of re-applying every earlier step for
+each time point.  On :class:`~divi.backends.MaestroSimulator` this happens when:
 
 - an ``observable`` is set; the results are exact expectation values, with no
   shot noise;
@@ -357,8 +357,8 @@ Because the whole trajectory is then a single simulation, it cannot be
 cancelled part-way, shows no progress between time points, and is
 checkpointed only once it has finished.  Whether it evolves incrementally is
 decided when its programs are created, so a checkpoint only restores onto a
-backend that makes the same choice.  A fixed step also gives more Trotter
-error at early times than splitting each short time into ``n_steps`` steps.
+backend that makes the same choice.  Early time points get fewer
+Trotter steps than ``n_steps`` would give them, so a looser Trotter error bound.
 
 **Inspecting and batching**
 

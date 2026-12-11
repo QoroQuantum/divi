@@ -125,6 +125,12 @@ one solution.
 - Each group's default ``penalty_weight`` comes from its own costs; an explicit
   value goes to every group.
 
+.. warning::
+
+   With ``max_cities_per_partition=3``, the groups can all come out smaller than
+   three cities, which raises ``ValueError: No city cluster has three or more
+   cities``. Use 4 or more, or solve the problem without partitioning.
+
 .. skip: next
 
 .. code-block:: python
@@ -265,8 +271,8 @@ Relevant methods include:
 - :meth:`~divi.qprog.problems.TSPProblem.is_feasible` — check
   whether a bitstring represents a valid tour/route.
 - :meth:`~divi.qprog.problems.TSPProblem.repair_infeasible_bitstring` — project an
-  infeasible bitstring to the nearest valid solution using the
-  **Hungarian algorithm** (``scipy.optimize.linear_sum_assignment``).
+  infeasible bitstring to the valid tour closest to it in Hamming distance,
+  using the **Hungarian algorithm** (``scipy.optimize.linear_sum_assignment``).
 - :meth:`~divi.qprog.problems.TSPProblem.compute_energy` —
   evaluate the actual travel cost.
 

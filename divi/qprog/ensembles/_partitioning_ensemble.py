@@ -192,7 +192,9 @@ class PartitioningProgramEnsemble(ProgramEnsemble):
         Returns:
             The best :class:`~divi.qprog.mixins.SolutionEntry` (see
             :meth:`get_top_solutions`), or ``None`` if post-processing
-            rejects all candidates.
+            rejects all candidates. Its ``prob`` adds up the probabilities
+            of the combinations that post-processing maps to the same
+            solution, so it can reach ``1`` for a repaired portfolio.
         """
         results = self.get_top_solutions(1, strategy=strategy)
         if not results:

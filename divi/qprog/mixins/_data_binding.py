@@ -435,7 +435,8 @@ class DataBindingMixin(_MixinBase):
         """Predict for a feature batch with trained weights.
 
         Each row of ``features`` is bound into the composed circuit alongside the
-        weights and the cost observable's expectation is estimated from shots —
+        weights and the cost observable's expectation is evaluated on the
+        backend (exactly on analytic backends, from shots on sampling ones) —
         the same score the loss optimises. With the default ``"squared_error"``
         loss and two distinct training labels, the class is the label on the
         score's side of their midpoint; otherwise it is ``+1`` for a score of at

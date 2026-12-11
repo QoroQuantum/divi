@@ -11,8 +11,9 @@ divi-ai: AI Coding Assistant
 **divi-ai** is a coding assistant for Divi that runs directly in your terminal.
 It answers questions, generates code examples, and explains APIs — all using a
 local LLM on your machine. No API keys are required. An internet connection is
-needed initially to cache the generation and retrieval models. Once those
-models are cached, divi-ai works offline.
+needed initially to cache the generation and retrieval models, and the
+relevance model with the first question. Once all of them are cached, divi-ai
+runs offline.
 
 Installation
 ------------
@@ -34,7 +35,7 @@ download size and estimated RAM use. It detects your architecture and RAM and
 marks the models that fit with a check mark; the mark is a fit indicator, not a
 performance ranking. The ``4b`` model is pre-selected whenever it fits your
 system; otherwise the largest fitting model is pre-selected. Larger models
-generally give better answers and need more RAM. Run ``divi-ai --reselect-model``
+need more RAM and a larger download; the selector lists both. Run ``divi-ai --reselect-model``
 to see the current list.
 
 First Launch
@@ -124,9 +125,8 @@ Troubleshooting
 ---------------
 
 **llama-cpp-python fails to install**
-   ``llama-cpp-python`` has no prebuilt wheels on PyPI, so
-   ``pip install`` always downloads the source and compiles it, which requires
-   a C++ toolchain. The options are:
+   When ``pip install`` builds ``llama-cpp-python`` from source, it needs a
+   C++ toolchain. The options are:
 
    1. **Use a prebuilt CPU wheel from abetlen's index**, when one is available
       for your platform:
@@ -156,9 +156,8 @@ Troubleshooting
       **Windows: Strawberry Perl on PATH.** If a Windows source build
       fails and the build log shows ``C:/Strawberry/c/bin/gcc.exe`` or
       any path under ``C:\Strawberry``, CMake is picking up the MinGW
-      compiler bundled with Strawberry Perl instead of MSVC. The
-      vendored ``llama.cpp`` sources do not build cleanly with that
-      toolchain. Either remove ``C:\Strawberry\c\bin`` from ``PATH``
+      compiler bundled with Strawberry Perl instead of MSVC. To build
+      with MSVC, either remove ``C:\Strawberry\c\bin`` from ``PATH``
       in the current Command Prompt window, or launch an *x64 Native
       Tools Command Prompt for VS* before running pip.
 
@@ -201,7 +200,7 @@ Typical development workflow:
 
 ``--batch-size N``
    Embedding batch size (default: 4). Lower it if ``build`` runs out of
-   memory; raise it for throughput at higher peak RAM.
+   memory; raising it embeds more chunks per batch at higher peak RAM.
 
 ``--threads N``
    Number of threads used to index the documents (default: CPU count minus 2,

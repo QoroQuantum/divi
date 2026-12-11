@@ -134,7 +134,7 @@ parity observable (``Z ⊗ Z ⊗ … ⊗ Z``) that range is ``[-1, 1]``.  A
 
 **Low-dimensional inputs.** A custom
 :class:`~divi.qprog.algorithms.FeatureMap` subclass can map fewer inputs to more
-qubits (e.g. via data re-uploading); see `Feature Maps`_.
+qubits; see `Feature Maps`_.
 
 Feature Maps
 ------------
@@ -154,9 +154,11 @@ Both built-in maps consume **one feature per qubit**, so ``feature_batch`` must
 have ``n_qubits`` columns. More generally, its column count must equal
 ``feature_map.n_params(n_qubits)``; a mismatch raises ``ValueError`` at
 construction. Feature maps are *not* layered — a single application encodes the
-vector once. For data re-uploading (interleaving encoding with
-variational layers), subclass :class:`~divi.qprog.algorithms.FeatureMap` and
-implement ``n_params`` and ``build``.
+vector once, and the ansatz is applied after it. To write your own encoding,
+subclass :class:`~divi.qprog.algorithms.FeatureMap` and implement ``n_params``
+and ``build``. Data re-uploading (interleaving encoding with trainable layers)
+needs your own circuit: use ``CustomVQA`` with data binding
+(:doc:`../execution_workflows/framework_integration`).
 
 The Observable and the Loss
 ---------------------------
@@ -235,7 +237,9 @@ Fitted Bias
 Pass ``fit_bias=True`` to add a classical bias ``b`` to every prediction, so
 each sample predicts ``⟨H⟩ + b``, where ``⟨H⟩`` is the observable's expectation
 including any constant term. It lets the readout reach labels outside the
-observable's range, e.g. ``0`` / ``1`` labels with a ``[-1, 1]`` observable.
+observable's range, e.g. ``2`` / ``3`` labels with a ``[-1, 1]`` observable:
+the bias shifts the readout window, whose width stays that of the
+observable's range.
 
 ``b`` is **not** an optimizer parameter. For squared error it has a closed
 form: every cost evaluation uses ``mean(labels - ⟨H⟩)`` over the batch, the
@@ -257,7 +261,7 @@ the loss would always be zero.
    from divi.backends import MaestroSimulator
 
    X_train = np.array([[0.1, 0.2], [0.3, 0.5], [2.0, 2.1], [2.3, 2.4]])
-   y_train = np.array([0.0, 0.0, 1.0, 1.0])  # outside ⟨Z⟩'s reach without a bias
+   y_train = np.array([2.0, 2.0, 3.0, 3.0])  # outside ⟨Z⟩'s range [-1, 1]
 
    biased = QNN(
        n_qubits=2,
@@ -280,7 +284,7 @@ the loss would always be zero.
 
    b = biased.fitted_bias                                # bias at best_params
    scores = biased.predict(X_train, return_scores=True)  # ⟨H⟩ + b per row
-   classes = biased.predict(X_train)                     # 0 or 1 per row
+   classes = biased.predict(X_train)                     # 2 or 3 per row
 
 :attr:`~divi.qprog.mixins.DataBindingMixin.fitted_bias` holds ``b`` at
 ``best_params``:
@@ -301,7 +305,10 @@ mini-batches, assign the next batch (same column count, ``labels`` aligned) and
 call ``run()`` again with a larger ``max_iterations``: ``max_iterations`` is
 cumulative across ``run()`` calls. The next run continues from the optimizer's
 state when its ``has_resume_state`` is ``True``; otherwise it draws fresh
-starting parameters, so pass ``initial_params=program.final_params``.
+starting parameters, so pass ``initial_params=program.final_params``. Only
+optimizers that support checkpointing, such as
+:class:`~divi.qprog.optimizers.MonteCarloOptimizer`, carry resume state;
+``ScipyOptimizer`` does not.
 ``best_loss`` and ``best_params`` hold the lowest loss over all
 iterations whichever batch produced it, so losses from different batches
 compete; take the weights from ``final_params`` instead.
@@ -324,16 +331,41 @@ score. A program built without a ``feature_batch`` cannot ``run()`` or
 To resume training, pass ``feature_batch`` again, with the training ``labels``
 and loss arguments if the run was supervised. A checkpoint written mid-run does not store the fitted bias, so
 reading ``fitted_bias`` from one needs ``feature_batch`` and ``labels`` too.
-The optimizer must be a
-:class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
-:doc:`../execution_workflows/resuming_long_runs` for checkpoints in general.
+``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint; passing
+them raises ``TypeError``. Training with a checkpoint directory needs a
+:class:`~divi.qprog.optimizers.CheckpointableOptimizer` such as
+:class:`~divi.qprog.optimizers.MonteCarloOptimizer`; ``ScipyOptimizer`` raises
+``ValueError``. See :doc:`../execution_workflows/resuming_long_runs` for
+checkpoints in general.
 
 .. skip: next
 
 .. code-block:: python
 
-   # qnn_arguments: the constructor arguments used for training, minus the data.
-   reloaded = QNN.load_state(checkpoint_dir, backend=backend, **qnn_arguments)
+   from divi.qprog.checkpointing import CheckpointConfig
+   from divi.qprog.optimizers import MonteCarloOptimizer
+
+   # X_train, y_train, X_new and the imports as in the examples above.
+   circuit = dict(
+       n_qubits=2,
+       feature_map=AngleEmbedding(rotation="Y"),
+       ansatz=GenericLayerAnsatz(gate_sequence=[RYGate, RZGate], entangler=CXGate),
+       n_layers=2,
+   )
+   clf = QNN(
+       **circuit,
+       feature_batch=X_train,
+       labels=y_train,
+       optimizer=MonteCarloOptimizer(),
+       max_iterations=5,
+       backend=MaestroSimulator(),
+   )
+   clf.run(
+       perform_final_computation=False,
+       checkpoint_config=CheckpointConfig(checkpoint_dir="qnn_checkpoints"),
+   )
+
+   reloaded = QNN.load_state("qnn_checkpoints", backend=MaestroSimulator(), **circuit)
    classes = reloaded.predict(X_new)
 
 Next Steps

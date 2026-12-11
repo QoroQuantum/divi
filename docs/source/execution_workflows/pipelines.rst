@@ -153,7 +153,7 @@ tree output:
    from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
    from divi.qprog.problems import MolecularProblem
 
-   h2_molecule = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", unit="Bohr")
+   h2_molecule = gto.M(atom="H 0 0 -0.6614; H 0 0 0.6614", basis="sto-3g", unit="Bohr")
 
    vqe = VQE(
        MolecularProblem.from_molecule(h2_molecule),
@@ -166,8 +166,9 @@ tree output:
    format_dry_run(vqe.dry_run())
 
 ``format_dry_run`` prints a tree per pipeline showing the per-stage factor
-(fan-out or reduction) and metadata.  Here is the ``cost`` tree for the program
-above, with some metadata rows trimmed:
+(fan-out or reduction) and metadata.  Here is an abridged example of the
+``cost`` tree for the program above, with some metadata rows trimmed. Its
+numbers depend on the ansatz and the transpiler, so your output can differ:
 
 .. code-block:: text
 
@@ -268,7 +269,7 @@ custom routine, see :ref:`previewing a custom routine <custom-program-dry-run>`.
    # `factor` is the ratio of circuits out to circuits in, so a reduction reads as
    # a fraction: the ÷2.8 of the measurement stage is factor == 1 / 2.8.
    print([(s.name, s.factor) for s in cost.stages])
-   print(cost.total_circuits)        # 500 — one evaluation (this optimizer: one θ)
+   print(cost.total_circuits)        # e.g. 500 — one evaluation (this optimizer: one θ)
    print(cost.cadence)               # PipelineCadence.PER_EVALUATION
 
 A ``ONCE`` routine runs *at most* once — ``run(perform_final_computation=False)``

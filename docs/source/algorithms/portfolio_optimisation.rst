@@ -192,3 +192,6 @@ assets, and returns a :class:`~divi.qprog.mixins.SolutionEntry` whose
    ensemble.run()
    bitstring, prob, holdings, objective = ensemble.aggregate_results()
    print(f"Holdings: {holdings}, objective: {objective:.5f}, probability: {prob:.3g}")
+
+The probability adds up the probabilities of the cluster-solution combinations
+that repair maps to the same portfolio, so it can reach ``1``.

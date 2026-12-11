@@ -83,7 +83,10 @@ if __name__ == "__main__":
     classical = nx.max_weight_matching(G_match, maxcardinality=False)
     classical_weight = sum(G_match[u][v]["weight"] for u, v in classical)
 
-    matching = qaoa_match.get_top_solutions(n=1, include_decoded=True)[0].decoded
+    # The default ranking is by probability; "filter" ranks feasible samples by energy.
+    matching = qaoa_match.get_top_solutions(
+        n=1, include_decoded=True, feasibility="filter"
+    )[0].decoded
     print(f"Quantum matching: {matching}")
     print(f"Valid:            {is_valid_matching(matching)}")
     print(f"Best loss:        {qaoa_match.best_loss:.4f}")

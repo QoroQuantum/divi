@@ -1147,12 +1147,14 @@ class ProgramEnsemble(ABC):
             RuntimeError: If a round's programs fail. :attr:`stop_reason` and
                 :attr:`round_history` are populated before the exception
                 propagates, so catch it and inspect them to see which round
-                failed and why. An exception raised by :meth:`update_state` is
-                recorded the same way, so a ``FAILED`` round may still have
-                executed its circuits successfully. Also raised if an
-                ensemble is already running, or if a round has more than 256
-                programs and ``batch_config`` sets none of ``max_batch_size``,
-                ``max_concurrent_programs`` or ``BatchMode.OFF``.
+                failed and why. Also raised if an ensemble is already running,
+                or if a round has more than 256 programs and ``batch_config``
+                sets none of ``max_batch_size``, ``max_concurrent_programs``
+                or ``BatchMode.OFF``.
+            Exception: Anything :meth:`create_programs` or :meth:`update_state`
+                raises propagates as its own type and is recorded the same
+                way. A round that fails in :meth:`update_state` has still
+                executed its circuits.
         """
         if max_rounds is not None and (
             not isinstance(max_rounds, Integral) or max_rounds < 1

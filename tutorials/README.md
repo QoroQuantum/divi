@@ -1,6 +1,6 @@
 # Divi Tutorials
 
-This directory contains runnable Python examples demonstrating Divi's capabilities. Each example is self-contained and can be run independently.
+This directory contains runnable Python examples demonstrating Divi's capabilities. Each example can be run independently, from a clone of the Divi repository, since the examples share a helper module in this directory.
 
 ## Quick Start
 
@@ -101,7 +101,7 @@ Escape hatches and specialized algorithms beyond the core QAOA/VQE flow: run cir
 
 ## Requirements
 
-All examples require Divi to be installed:
+Clone the repository, then install Divi (from PyPI, or with `pip install -e .` inside the clone):
 
 ```bash
 pip install qoro-divi

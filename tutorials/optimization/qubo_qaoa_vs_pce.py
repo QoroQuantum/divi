@@ -12,8 +12,8 @@ Two ways to drive a QUBO through divi, side by side:
   as a dict keyed by the BQM variable names.
 * ``PCE(BinaryOptimizationProblem(qubo_to_matrix(bqm)))`` — Pauli Correlation
   Encoding takes the same ``BinaryOptimizationProblem`` wrapper, here built from
-  the QUBO's numpy-matrix form.  Solutions come back as bitstrings indexed by the
-  BQM's variable order.
+  the QUBO's numpy-matrix form.  Solutions come back as bitstrings in the BQM's
+  variable order (QAOA's bitstrings follow sorted label order instead).
 
 Using a hand-built BQM with named variables lets the tutorial demonstrate
 the variable-name → bit branching that QAOA's decoded solutions expose.
@@ -61,7 +61,7 @@ def _print_summary(
 
 
 def _print_top(label: str, top, variables: list, bqm) -> None:
-    print(f"\nTop-5 {label} solutions:")
+    print(f"\nTop-5 {label} solutions (bit order: {variables}):")
     print(f"  {'Rank':<6} {'Bitstring':<10} {'Probability':>12} {'Energy':>14}")
     print("  " + "-" * 46)
     for i, sol in enumerate(top, 1):
@@ -151,5 +151,6 @@ if __name__ == "__main__":
         classical_energy,
         classical_bitstring,
     )
-    _print_top("QAOA", qaoa_top, variables, bqm)
+    # QAOA bitstrings follow sorted label order; PCE's follow BQM order.
+    _print_top("QAOA", qaoa_top, sorted(variables), bqm)
     _print_top("PCE", pce_top, variables, bqm)

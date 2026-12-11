@@ -204,10 +204,10 @@ Signal Destruction and Automatic Fallback
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 QuEPP corrects the noisy quantum result by dividing by the empirical rescaling
-factor η.  When noise is so severe that η drops below a safety threshold
-(``min_eta=0.1``), the ``1/η`` correction would amplify noise rather than
-suppress it.  In this case QuEPP **falls back to the raw noisy value** for that
-observable group and emits a summary warning after the evaluation:
+factor η, which scales the statistical error of the corrected value by ``1/η``.
+When η is at or below a floor (``min_eta=0.1``), QuEPP **falls back to the raw
+noisy value** for that observable group and emits a summary warning after the
+evaluation:
 
 .. code-block:: text
 
@@ -235,9 +235,9 @@ Shallow Circuit Warning
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 QuEPP's correction relies on the CPT expansion being a small perturbation of the
-target circuit.  When the truncation order K replaces a large fraction of the
-non-Clifford rotations, path circuits differ too much from the target for
-reliable η estimation.  QuEPP emits a warning when ``K / n_rotations > 33%``:
+target circuit.  The larger the share of non-Clifford rotations that the
+truncation order K replaces, the further each path circuit is from the target.
+QuEPP warns when ``K / n_rotations > 33%``:
 
 .. code-block:: text
 

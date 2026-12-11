@@ -68,9 +68,6 @@ optimisation:
        measurements=[qp.expval(qp.Z(0) @ qp.Z(1) + 0.5 * qp.X(0))],
    )
 
-   # Freeze the Hamiltonian coefficient so only gate parameters are trainable
-   qscript.trainable_params = [0, 1]
-
    program = CustomVQA(
        qscript=qscript,
        optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
@@ -79,10 +76,10 @@ optimisation:
    program.run(perform_final_computation=False)
 
 In this example, the ``0.0`` values in ``ops`` are placeholders. ``CustomVQA``
-replaces trainable slots with internal symbols and optimises them. By default
-the optimizer sees a flat vector of those parameters; pass the optional
-``param_shape`` only to reshape them (for example, into per-layer angle
-matrices).
+optimises only the gate parameters; the Hamiltonian coefficient ``0.5`` stays
+fixed. By default the optimizer sees a flat vector of those parameters; pass
+the optional ``param_shape`` only to reshape them (for example, into per-layer
+angle matrices).
 
 ``CustomVQA`` also accepts a PennyLane ``QNode`` (its trainable arguments become
 the parameters) and a Qiskit ``QuantumCircuit``. A circuit's computational-basis
@@ -91,10 +88,8 @@ qubits, to minimise any other observable instead.
 
 .. note::
 
-   Add computational-basis measurements with explicit ``circuit.measure(i, i)``
-   on a circuit that has a classical register.  Avoid
-   ``QuantumCircuit.measure_all()`` — it inserts a ``barrier``, which the QASM
-   body emitter does not support, raising a ``ValueError``.
+   Add computational-basis measurements with ``circuit.measure_all()`` or an
+   explicit ``circuit.measure(i, i)`` on a circuit that has a classical register.
 
 Data Binding (Quantum Neural Networks)
 --------------------------------------

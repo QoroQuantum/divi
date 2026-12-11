@@ -79,14 +79,16 @@ examples.
 
 The properties most often read after ``run()``:
 
-- ``best_loss`` - The best (lowest) loss value found during optimisation
+- ``best_loss`` - The best (lowest) loss value found during optimisation. On a
+  sampling backend it is the lowest of many noisy estimates, so it can sit
+  below the true value (see :ref:`analytic-vs-sampling`)
 - ``best_params`` - The parameters that achieved ``best_loss`` (may differ from final parameters)
 - ``final_params`` - The parameters from the last optimisation iteration
 - :attr:`~divi.qprog.VariationalQuantumAlgorithm.losses_history` - Full loss
   history as ``list[dict]``; each entry maps a parameter-set index, as a
   string (``"0"``), to its loss for that iteration.  With population-based optimizers
-  (:class:`~divi.qprog.optimizers.MonteCarloOptimizer`, CMA-ES) this carries one
-  entry per population member per iteration
+  (:class:`~divi.qprog.optimizers.MonteCarloOptimizer`, CMA-ES) each iteration's
+  dict has one key per population member
 - :attr:`~divi.qprog.VariationalQuantumAlgorithm.min_losses_per_iteration` -
   Convenience property returning the minimum loss per iteration as
   ``list[float]``

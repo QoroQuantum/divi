@@ -210,19 +210,19 @@ QiskitSimulator
 
    from divi.backends import QiskitSimulator
 
-   # Reproducible noisy simulation
+   # Seeded noisy simulation
    backend = QiskitSimulator(
        shots=10000,
        n_processes=8,
        qiskit_backend="auto", # Auto-select a Qiskit fake backend by qubit count
-       simulation_seed=42     # Deterministic results for debugging
+       simulation_seed=42     # Fixes the simulator seed
    )
 
    # Noisy simulation to mimic real hardware
    from qiskit_ibm_runtime.fake_provider import FakeManilaV2
    backend = QiskitSimulator(
        shots=5000,
-       qiskit_backend=FakeManilaV2(),  # Use a fake backend with a realistic noise model
+       qiskit_backend=FakeManilaV2(),  # Use a fake backend's device-calibrated noise model
        n_processes=2
    )
 
@@ -243,7 +243,7 @@ Example with a noise model and ``optimization_level=0``:
    backend = QiskitSimulator(
        shots=5000,
        noise_model=noise_model,
-       optimization_level=0,  # keep executed circuits faithful to submitted ones
+       optimization_level=0,  # skip the transpiler's optimisation passes
    )
 
 .. _qrmi-backend:
@@ -557,8 +557,8 @@ your target is currently set to, nor which vendor a QPU system routes to
    blueprints = service.fetch_vendor_blueprints()
 
    # Read one option directly
-   print(blueprints["ibm"]["device"]["TRANSPILE_OPTIMIZATION_LEVEL"]["default"])  # 2
-   print(blueprints["ibm"]["device"]["TWIRLING_ENABLE_GATES"]["choices"])         # ['true', 'false']
+   print(blueprints["ibm"]["device"]["TRANSPILE_OPTIMIZATION_LEVEL"]["default"])  # for example 2
+   print(blueprints["ibm"]["device"]["TWIRLING_ENABLE_GATES"]["choices"])         # for example ['true', 'false']
 
    # Or list everything one vendor exposes
    for key, spec in blueprints["ibm"]["device"].items():

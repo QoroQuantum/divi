@@ -1,7 +1,7 @@
 Pauli Correlation Encoding (PCE)
 ================================
 
-Pauli Correlation Encoding solves QUBO and HUBO problems on far fewer qubits than QAOA by mapping each binary variable to a Pauli correlator. :class:`~divi.qprog.algorithms.ProgressivePCE` adds a continuation scheme that drives the relaxed variables to binary values.
+Pauli Correlation Encoding encodes QUBO and HUBO problems on fewer qubits than QAOA's one per variable by mapping each binary variable to a Pauli correlator. :class:`~divi.qprog.algorithms.ProgressivePCE` adds a continuation scheme that drives the relaxed variables to binary values.
 
 :class:`~divi.qprog.algorithms.PCE` takes a
 :class:`~divi.qprog.problems.BinaryOptimizationProblem` (see
@@ -32,8 +32,8 @@ to three circuits, one per Pauli letter, where the parity encodings measure one.
 - :class:`~divi.qprog.algorithms.SoftObjective` (the default) evaluates the
   problem on a smooth relaxation of each variable's expectation value,
   :math:`x_i = (1 + \tanh(\alpha \langle P_i \rangle)) / 2`. A larger ``alpha``
-  pushes the variables towards 0 and 1 at the cost of a flatter landscape. The
-  relaxation
+  pushes the variables towards 0 and 1, and the gradient vanishes where the
+  :math:`\tanh` saturates. The relaxation
   (:meth:`~divi.qprog.problems.BinaryOptimizationProblem.relaxed_energy`) is the
   multilinear extension of the objective and any ``penalty``, plus the exact
   square of each :class:`~divi.qprog.problems.LinearConstraint`'s violation.
@@ -122,8 +122,9 @@ optimizer can train on the exact gradient:
 Progressive Binarisation
 ------------------------
 
-A small ``alpha`` leaves variables fractional; a large one flattens the
-landscape. :class:`~divi.qprog.algorithms.ProgressivePCE` implements the
+A small ``alpha`` keeps the relaxed variables away from 0 and 1 unless
+:math:`|\langle P_i \rangle|` is close to 1; a large one saturates the
+:math:`\tanh`, where the gradient vanishes. :class:`~divi.qprog.algorithms.ProgressivePCE` implements the
 continuation scheme of Padín-Martínez et al. [#padinmartinez2026]_. Each step
 trains :class:`~divi.qprog.algorithms.SoftObjective`, warm-started from the
 previous step, then raises ``alpha`` so the unbinarised variable closest to
@@ -132,17 +133,16 @@ previous step, then raises ``alpha`` so the unbinarised variable closest to
 :math:`b_i` reaches ``threshold``, after ``max_steps``, or, with a warning,
 past ``max_alpha``.
 
-The encoding defaults to ``MultiBasisEncoding(order=2)``; Z-parity encodings
-usually binarise at the first step. ``max_iterations_per_step`` takes an
+The encoding defaults to ``MultiBasisEncoding(order=2)``.
+``max_iterations_per_step`` takes an
 integer or a callable ``(step) -> int``.
 
 The result is the last step. If that step's sign-rounded assignment breaks a
 :class:`~divi.qprog.problems.LinearConstraint`, it is instead the earlier step
 with the lowest-energy feasible assignment. With ``max_restarts``, a run with
 no feasible step restarts from ``initial_alpha`` and fresh parameters. Neither
-rule is in the paper; both target relaxations that park two variables at
-complementary fractional values until a large ``alpha`` step breaks the
-constraint. :attr:`~divi.qprog.algorithms.ProgressivePCE.result_step` names
+rule is in the paper; they cover runs whose last step's rounded assignment
+breaks a constraint. :attr:`~divi.qprog.algorithms.ProgressivePCE.result_step` names
 the step read out; :attr:`~divi.qprog.algorithms.ProgressivePCE.step_history`
 records every step. Checkpoints are written per step under ``step_NN``
 subdirectories, and :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state`

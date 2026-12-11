@@ -47,6 +47,8 @@ class CheckpointConfig:
     ) -> Self:
         """Create CheckpointConfig with auto-generated directory name.
 
+        The directory is relative to the current working directory.
+
         Args:
             checkpoint_interval (int): Save a checkpoint every N iterations.
                 Defaults to 1, every iteration.

@@ -83,8 +83,7 @@ candidate solutions through a ``strategy``, for every partitioned problem:
   ``beam_width=1`` is greedy; ``n_partition_candidates`` sets how many
   candidates each partition offers.
 - :class:`~divi.qprog.ensembles.HierarchicalStrategy` solves groups of
-  ``group_size`` partitions independently, then merges the groups pairwise. It
-  suits problems where a single left-to-right beam commits too early.
+  ``group_size`` partitions independently, then merges the groups pairwise.
 
 Raise ``beam_width`` or ``max_per_group`` for more solutions.
 
@@ -107,8 +106,8 @@ QUBO Partitioning (QAOA or PCE)
    Everything in this section — D-Wave's ``EnergyImpactDecomposer`` and
    ``SplatComposer``, Divi's
    :class:`~divi.qprog.problems.CommunityDecomposer`, and the ``decomposer``
-   argument itself — comes from the D-Wave ``hybrid`` package, which ships in
-   the ``qubo-decompose`` extra:
+   argument itself — needs the D-Wave ``hybrid`` package, which the
+   ``qubo-decompose`` extra installs:
    ``pip install "qoro-divi[qubo-decompose]"``. Plain QUBO and HUBO
    problems work on the core install — see :ref:`optional-extras`.
 
@@ -241,7 +240,8 @@ Structure-Aware Partitioning (Community Decomposer)
 Instead of the hybrid ``EnergyImpactDecomposer``, pass a
 :class:`~divi.qprog.problems.CommunityDecomposer` — a drop-in ``hybrid``
 decomposer that splits the QUBO by the *community structure* of its interaction
-graph, grouping strongly-coupled variables and cutting weak couplings.
+graph: it separates the graph's connected components, then clusters each one
+within the size budget by the chosen ``method``.
 
 It is configured with a :class:`~divi.qprog.problems.QUBOPartitioningConfig`:
 

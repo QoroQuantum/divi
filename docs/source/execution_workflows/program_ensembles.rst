@@ -166,10 +166,19 @@ cooperative: work already completing inside a backend may still return before
 shutdown, and a local simulator call already running a circuit cannot be
 interrupted.
 
+An ensemble's ``run()`` returns normally after a cancellation, with
+``stop_reason == WorkflowStatus.CANCELLED``. A single program's ``run()`` instead
+raises :class:`~divi.exceptions.ExecutionCancelledError`.
+
 .. _ensemble-checkpointing:
 
 Checkpointing Ensemble Workflows
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An ensemble with workflow state, such as ``SelfRefiningSweep`` above, raises
+``NotImplementedError`` when checkpointed until it implements
+``save_workflow_state`` and ``load_workflow_state`` (see below). The example
+assumes an ensemble that does.
 
 Pass a :class:`~divi.qprog.checkpointing.CheckpointConfig` to
 :meth:`~divi.qprog.ensembles.ProgramEnsemble.run` to checkpoint an entire
@@ -573,7 +582,7 @@ cross-partition terms early. It takes two parameters:
 
    from divi.qprog.ensembles import BeamSearchStrategy
 
-   # Balanced default: beam width 256, with 6 candidates per partition
+   # Default: beam width 256, with 6 candidates per partition
    bitstring, prob, solution, energy = qaoa_partition.aggregate_results()
 
    # Greedy: single best candidate per partition

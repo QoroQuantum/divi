@@ -6,17 +6,18 @@
 
 Two complementary walkthroughs sharing the CE-QAOA pattern:
 
-Part 1 — TSP (4 cities, asymmetric edge weights)
+Part 1 — TSP (4 cities, symmetric edge weights)
     1. Brute-force reference solution.
     2. Grid search over (gamma, beta) with loss landscape visualization.
     3. Parameter transfer: best grid angles → variational refinement.
     4. Feasibility statistics and Hungarian-algorithm repair.
 
-The 4-city instance is chosen so the (4-1)! = 6 feasible tours have
-*different* costs.  At 3 cities the constraint-preserving mixer keeps
-the state in a 2-d subspace where both tours have identical cost, so
-the grid-search landscape is degenerate and parameter transfer carries
-no signal — bumping to 4 cities makes both genuinely informative.
+The 4-city instance is chosen so the (4-1)! = 6 feasible tours, which pair
+up as three tours and their reverses, have three *different* costs.  At 3
+cities the constraint-preserving mixer keeps the state in a 2-d subspace
+where both tours have identical cost, so the grid-search landscape is
+degenerate and parameter transfer carries no signal — 4 cities give both a
+landscape that varies.
 
 Part 2 — CVRP (3 customers, 2 vehicles)
     1. One-hot encoding on a small instance.
@@ -49,8 +50,8 @@ from divi.qprog.problems import (
 from tutorials._backend import get_backend
 
 # ── TSP fixture ─────────────────────────────────────────────────────────
-# 4 cities with asymmetric edge weights so the 6 feasible tours have
-# distinct costs (85, 90, 95) — required for the grid landscape to vary.
+# Symmetric weights: a tour and its reverse tie, leaving three distinct
+# costs (85, 90, 95) among the 6 tours, so the grid landscape varies.
 TSP_COST_MATRIX = np.array(
     [
         [0, 10, 20, 15],
@@ -200,7 +201,7 @@ def _print_one_hot_routes(oh_sols):
         print(f"{i:<4} {display:<32} {cost:>6} {sol.prob:>7.2%}")
 
 
-def _print_encoding_comparison(ce_oh, ce_bin, bin_logical_qubits):
+def _print_encoding_comparison(ce_oh, ce_bin):
     print(f"\n{'Metric':<12} {'One-Hot':>10} {'Binary':>10}")
     print("-" * 36)
     print(f"{'Qubits':<12} {ce_oh.n_qubits:>10} {ce_bin.n_qubits:>10}")
@@ -210,9 +211,8 @@ def _print_encoding_comparison(ce_oh, ce_bin, bin_logical_qubits):
     )
     print(f"{'Best loss':<12} {ce_oh.best_loss:>10.4f} {ce_bin.best_loss:>10.4f}")
     print(
-        f"\n(Binary uses {bin_logical_qubits} logical qubits + "
-        f"{ce_bin.n_qubits - bin_logical_qubits} ancillas after HUBO quadratization; "
-        "savings only materialize at larger N — see projections table.)"
+        f"\n(Binary uses {ce_bin.n_qubits} qubits against {ce_oh.n_qubits} for "
+        "one-hot; see the projections table for larger N.)"
     )
 
 
@@ -374,7 +374,7 @@ def run_cvrp_walkthrough(backend) -> None:
 
     # ── 3) Encoding comparison table ──────────────────────────────────
     _section("CVRP — One-Hot vs Binary Comparison")
-    _print_encoding_comparison(ce_oh, ce_bin, problem_bin.binary_config.n_qubits)
+    _print_encoding_comparison(ce_oh, ce_bin)
 
     # ── 4) Qubit projections at scale ─────────────────────────────────
     _section("CVRP — Qubit Projections")

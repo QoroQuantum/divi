@@ -562,7 +562,8 @@ class MaestroSimulator(CircuitRunner):
     """A CircuitRunner backend powered by qoro-maestro, Qoro's C++ quantum simulator.
 
     Runs circuits on any of maestro's simulator and simulation types, and
-    estimates observables natively.
+    estimates observables natively. ``shots`` applies only to sampled bitstrings
+    and to runs with ``force_sampling=True``.
 
     All maestro-level configuration — including noise — is carried in a
     :class:`MaestroConfig` object rather than as loose keyword arguments; the

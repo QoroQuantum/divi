@@ -26,7 +26,7 @@ Why Divi?
   round measured, with automatic circuit batching and aggregation. Built-in workflows cover hyperparameter sweeps, graph
   partitioning, and time-evolution trajectories. See
   :doc:`execution_workflows/program_ensembles`.
-* **Swap backends without changing code** — develop and simulate locally with
+* **Swap backends without changing algorithm code** — develop and simulate locally with
   :class:`~divi.backends.MaestroSimulator`, use
   :class:`~divi.backends.QiskitSimulator` for Qiskit-native or
   device-calibrated noise models, and scale up on the cloud via
@@ -59,6 +59,7 @@ See :doc:`installation` for optional extras and nightly builds.
 
    algorithms/ground_state_energy_estimation_vqe
    algorithms/localized_active_space_sqd
+   algorithms/quantum_selected_ci
    algorithms/combinatorial_optimisation_qaoa
    algorithms/pce
    algorithms/portfolio_optimisation

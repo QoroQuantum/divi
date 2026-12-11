@@ -49,6 +49,13 @@ inputs come from the ``chem`` extra:
    print(f"Ground state energy: {vqe.best_loss:.6f} Hartree")
    print(f"Circuits executed: {vqe.total_circuit_count}")
 
+``MaestroSimulator`` evaluates energies directly, without shot sampling, so
+``shots`` only matters when the program samples bitstrings or sampling is
+forced; see :ref:`analytic-vs-sampling`. One iteration can run the circuits more
+than once, so the circuit count is not simply ``max_iterations`` times the
+circuits per evaluation; :doc:`execution_workflows/pipelines` explains the
+circuits per evaluation.
+
 Result attributes, parameter initialisation and the iteration budget are
 covered in :doc:`execution_workflows/core_concepts`.
 
@@ -67,8 +74,11 @@ Divi offers specialised algorithms for different problem types:
 
    .. code-block:: python
 
+      from divi.backends import MaestroSimulator
       from divi.qprog.algorithms import VQE, UCCSDAnsatz
       from divi.qprog.optimizers import MonteCarloOptimizer
+
+      # h2_problem comes from the first example
 
       vqe = VQE(
           h2_problem,
@@ -86,6 +96,7 @@ Divi offers specialised algorithms for different problem types:
    .. code-block:: python
 
       import networkx as nx
+      from divi.backends import MaestroSimulator
       from divi.qprog.algorithms import QAOA
       from divi.qprog.problems import MaxCutProblem
       from divi.qprog.optimizers import MonteCarloOptimizer
@@ -104,6 +115,9 @@ Divi offers specialised algorithms for different problem types:
       print(f"Best loss: {qaoa.best_loss:.4f}")
       best = qaoa.get_top_solutions(n=1, include_decoded=True)[0]
       print(f"Solution: {best.decoded}")
+
+   The loss is minus the expected cut weight, so a lower (more negative) loss
+   is a larger cut. The solution lists the nodes on one side of the cut.
 
 **PCE – QUBO/HUBO with Pauli Correlation Encoding**
    :class:`~divi.qprog.algorithms.PCE` covers QUBO and higher-order (HUBO) binary optimisation with parity-based encoding. PCE is a VQE variant; see :doc:`/algorithms/pce` for the encoding details.
@@ -221,7 +235,8 @@ Check Before You Run
    ├── MeasurementStage [obs_group] → 1
    └── Total (once): 1 circuit · 1,000 shots
 
-The tree is abridged. There is one tree per routine the program runs: ``cost``,
+The tree is an abridged example; its numbers depend on the ansatz and the
+transpiler. There is one tree per routine the program runs: ``cost``,
 which the optimizer re-evaluates, and ``sample``, the readout after training.
 ``Total`` is per evaluation, not per run. See :ref:`dry-run` for how to read
 the full report.

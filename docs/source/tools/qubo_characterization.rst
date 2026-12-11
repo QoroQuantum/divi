@@ -87,7 +87,8 @@ Shortcuts read individual values:
    * - ``recommended_lambda``
      - The recommended penalty weight, for a problem with a penalty.
    * - ``fixed_values``
-     - Variables fixed at values one optimum takes, as ``{index: value}``;
+     - Variables fixed at values that one optimum takes for all of them at
+       once, as ``{index: value}``;
        substituting them leaves a smaller problem with the same minimum.
    * - ``qaoa_initial_params(layers)``
      - The angles at a layer count (default: the recommended one), as one

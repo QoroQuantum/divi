@@ -9,11 +9,12 @@ finds minimum-energy paths between solutions.
 Divi's scan API is inspired by `orqviz <https://github.com/zapata-engineering/orqviz>`_
 (Zapata Engineering, Apache-2.0; see also `arXiv:2111.04695
 <https://arxiv.org/abs/2111.04695>`_), but the implementation is specific to
-Divi's program model, batching, and pipeline execution. Beyond orqviz-compatible
-scan geometry, ``divi.viz`` adds Hessian eigenvalue analysis, Fourier power
-spectra, gradient overlays, 3D rendering, trajectory overlays on PCA scans,
-and the Nudged Elastic Band algorithm — all evaluated through Divi's batched
-cost pipeline.
+Divi's program model, batching, and pipeline execution. Its scan geometry
+follows orqviz's conventions. ``divi.viz`` provides 1D, 2D, PCA and
+interpolation scans, Hessian eigenvalue analysis, Fourier power spectra,
+gradient overlays, 3D rendering, trajectory overlays on PCA scans, and the
+Nudged Elastic Band algorithm — all evaluated through Divi's batched cost
+pipeline.
 
 Scan Types
 ----------
@@ -46,7 +47,8 @@ Scan Types
 
 Every scan function returns a result object with a ``.plot()`` method for
 quick visualisation. Two-dimensional results also have ``.plot_3d()`` for
-surface rendering.
+surface rendering. The exception is :class:`~divi.viz.HessianResult`, which
+has no ``.plot()``.
 
 Basic Scans
 -----------
@@ -262,8 +264,8 @@ Via ``program.viz``, the center defaults to ``best_params``:
 
    # Eigenvalues are sorted ascending (smallest first).
    print("Eigenvalues:", hess.eigenvalues)
-   # Inverse condition number.
-   print("Condition ratio:", hess.eigenvalues[0] / hess.eigenvalues[-1])
+   # Ratio of smallest to largest eigenvalue; negative at a saddle point.
+   print("Eigenvalue ratio:", hess.eigenvalues[0] / hess.eigenvalues[-1])
 
    # Use steepest-curvature directions for a 2D scan.
    d1, d2 = hess.top_eigenvectors(k=2)
