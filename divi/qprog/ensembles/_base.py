@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Container, Hashable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
@@ -357,6 +358,9 @@ class RoundRecord:
     status: WorkflowStatus
     #: Formatted exception of a failed round, ``None`` otherwise.
     error: str | None = None
+    #: Seconds the round took in this process, excluding an interrupted attempt;
+    #: ``None`` if restored from a checkpoint that predates the field.
+    wall_time: float | None = None
 
 
 #: Largest ensemble size for which :meth:`ProgramEnsemble.run` will allocate
@@ -1206,6 +1210,7 @@ class ProgramEnsemble(ABC):
             self._round_index += 1
             circuits_before = self.total_circuit_count
             runtime_before = self.total_run_time
+            round_started = time.perf_counter()
             self._round_context = (self._round_index, max_rounds)
             self._round_cancelled = False
             program_count = len(self._programs) if use_caller_programs else 0
@@ -1243,6 +1248,7 @@ class ProgramEnsemble(ABC):
                         program_count,
                         circuits_before,
                         runtime_before,
+                        round_started,
                         status=WorkflowStatus.CANCELLED,
                     )
                     break
@@ -1251,6 +1257,7 @@ class ProgramEnsemble(ABC):
                     program_count,
                     circuits_before,
                     runtime_before,
+                    round_started,
                     status=WorkflowStatus.COMPLETE,
                 )
                 if checkpoint_root is not None:
@@ -1270,6 +1277,7 @@ class ProgramEnsemble(ABC):
                     program_count,
                     circuits_before,
                     runtime_before,
+                    round_started,
                     status=WorkflowStatus.CANCELLED,
                 )
                 break
@@ -1283,6 +1291,7 @@ class ProgramEnsemble(ABC):
                     program_count,
                     circuits_before,
                     runtime_before,
+                    round_started,
                     status=WorkflowStatus.FAILED,
                     error=error,
                 )
@@ -1388,6 +1397,7 @@ class ProgramEnsemble(ABC):
                 run_time=record["run_time"],
                 status=WorkflowStatus(record["status"]),
                 error=record.get("error"),
+                wall_time=record.get("wall_time"),
             )
             for record in history
         ]
@@ -1536,6 +1546,7 @@ class ProgramEnsemble(ABC):
         program_count: int,
         circuits_before: int,
         runtime_before: float,
+        started: float,
         *,
         status: WorkflowStatus,
         error: str | None = None,
@@ -1547,6 +1558,7 @@ class ProgramEnsemble(ABC):
             run_time=self.total_run_time - runtime_before,
             status=status,
             error=error,
+            wall_time=time.perf_counter() - started,
         )
 
     def _record_round(
@@ -1554,6 +1566,7 @@ class ProgramEnsemble(ABC):
         program_count: int,
         circuits_before: int,
         runtime_before: float,
+        started: float,
         *,
         status: WorkflowStatus,
         error: str | None = None,
@@ -1564,6 +1577,7 @@ class ProgramEnsemble(ABC):
                 program_count,
                 circuits_before,
                 runtime_before,
+                started,
                 status=status,
                 error=error,
             )

@@ -255,7 +255,8 @@ at a saddle point, step off it and continue. Key results:
   round can be higher.
 - ``ensemble.workflow_state`` — orbitals, fragment states, and current/previous
   energies.
-- ``ensemble.round_history`` — program count and circuit/runtime deltas.
+- ``ensemble.round_history`` — program count, circuit and backend-runtime
+  deltas, and elapsed wall time.
 - ``ensemble.round_reports`` — energy change, SQD subspace sizes, orbital-solve
   diagnostics, and timings. ``report.summary()`` renders one line.
 - ``ensemble.stop_reason`` — ``COMPLETE``, ``MAX_ROUNDS``, ``FAILED``, or

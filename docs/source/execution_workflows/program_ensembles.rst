@@ -277,8 +277,8 @@ After ``run()`` returns, three attributes describe the workflow:
   :class:`~divi.qprog.ensembles.RoundRecord` entries, one per round.
 
 Each record carries the round number, program count, the round's circuit and
-runtime *deltas*, a status, and — for a failed round — the formatted
-exception:
+backend-runtime *deltas*, its elapsed ``wall_time``, a status, and — for a
+failed round — the formatted exception:
 
 .. skip: next
 
@@ -288,7 +288,7 @@ exception:
 
    print(ensemble.stop_reason)     # e.g. WorkflowStatus.MAX_ROUNDS
    for record in ensemble.round_history:
-       print(record.number, record.program_count, record.circuit_count, record.status)
+       print(record.number, record.circuit_count, record.wall_time, record.status)
 
 ``total_circuit_count`` and ``total_run_time`` remain lifetime totals across
 every round and every run; the per-round deltas live in ``round_history``.

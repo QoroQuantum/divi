@@ -588,6 +588,22 @@ class TestEnsembleCheckpointing:
         assert [record.number for record in restored.round_history] == [1, 2]
         assert restored.program_ids_per_round == [["r1p0", "r1p1"], ["r2p0", "r2p1"]]
 
+    def test_a_checkpoint_without_wall_times_restores_them_as_none(
+        self, lifecycle_ensemble, tmp_path
+    ):
+        lifecycle_ensemble(n_rounds=3).run(
+            max_rounds=1, checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path)
+        )
+        completion = tmp_path / "round_001" / ROUND_COMPLETION_FILE
+        payload = json.loads(completion.read_text())
+        for record in payload["round_history"]:
+            del record["wall_time"]
+        completion.write_text(json.dumps(payload))
+
+        restored = lifecycle_ensemble(n_rounds=3).restore_state(tmp_path)
+
+        assert [record.wall_time for record in restored.round_history] == [None]
+
     def test_completed_round_restore_leaves_the_output_state_applied(
         self, lifecycle_ensemble, tmp_path
     ):
@@ -1265,6 +1281,16 @@ class TestRoundAccounting:
             assert record.circuit_count == _CIRCUITS_PER_ROUND
             assert record.run_time == pytest.approx(_RUNTIME_PER_ROUND)
 
+    def test_wall_time_is_the_rounds_elapsed_time(self, lifecycle_ensemble, mocker):
+        clock = mocker.patch.object(ensemble_module, "time")
+        clock.perf_counter.side_effect = [10.0, 12.5]
+        ensemble = lifecycle_ensemble(n_rounds=1)
+
+        ensemble.run()
+
+        (record,) = ensemble.round_history
+        assert record.wall_time == pytest.approx(2.5)
+
     def test_totals_accumulate_across_rounds(self, lifecycle_ensemble):
         ensemble = lifecycle_ensemble(n_rounds=3)
         ensemble.run()
@@ -1389,6 +1415,7 @@ class TestRoundFailureHandling:
         # FailingTestProgram raises before touching its counters.
         assert failed.circuit_count == 0
         assert failed.run_time == 0.0
+        assert failed.wall_time >= 0.0
         assert failed.error is not None
         assert failed.error.startswith("RuntimeError: Ensemble execution failed")
         # The program's own exception, not only the ensemble's wrapper.
@@ -1536,6 +1563,7 @@ class TestRoundFailureHandling:
         assert ensemble.stop_reason == WorkflowStatus.CANCELLED
         assert [r.status for r in ensemble.round_history] == [WorkflowStatus.CANCELLED]
         assert ensemble.round_history[0].program_count == 2
+        assert ensemble.round_history[0].wall_time >= 0.0
         # Only round 1 was materialized; no further round started.
         assert ensemble.program_ids_per_round == [["r1p0", "r1p1"]]
 
