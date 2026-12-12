@@ -34,6 +34,16 @@ EvaluateFn = Callable[[list[int]], float]
 _score = itemgetter(0)
 
 
+def _distinct(entries):
+    """Yield entries whose solution has not appeared yet, so repeats take no beam slots."""
+    seen = set()
+    for entry in entries:
+        key = tuple(entry[1])
+        if key not in seen:
+            seen.add(key)
+            yield entry
+
+
 def _fetch_candidates(
     prog_id: Any,
     program: SolutionSamplingMixin,
@@ -118,10 +128,16 @@ class BeamSearchStrategy(AggregationStrategy):
             partitions it can hold up to ``n_partition_candidates ** P`` entries.
             Pinning this below a wide beam is the cheap way to widen the search,
             since it keeps the branching factor small.
+        allow_skip: Also keep each partial solution unchanged at every partition
+            step, so a partition may stay at its value in ``initial_solution``
+            instead of taking one of its candidates. Useful when leaving a
+            partition untouched is often best (e.g. an all-zero portfolio
+            partition). Defaults to False.
     """
 
     beam_width: int | None = 256
     n_partition_candidates: int | None = 6
+    allow_skip: bool = False
 
     def __post_init__(self):
         if self.beam_width is not None and self.beam_width < 1:
@@ -154,7 +170,9 @@ class BeamSearchStrategy(AggregationStrategy):
                 continue
 
             def extensions():
-                for _, partial_solution, partial_prob in beam:
+                for score, partial_solution, partial_prob in beam:
+                    if self.allow_skip:
+                        yield score, partial_solution, partial_prob
                     for candidate in candidates:
                         extended = extend_fn(partial_solution, prog_id, candidate)
                         yield (
@@ -163,10 +181,11 @@ class BeamSearchStrategy(AggregationStrategy):
                             partial_prob * candidate.prob,
                         )
 
+            step = _distinct(extensions()) if self.allow_skip else extensions()
             if beam_width is None:
-                beam = sorted(extensions(), key=_score)
+                beam = sorted(step, key=_score)
             else:
-                beam = nsmallest(beam_width, extensions(), key=_score)
+                beam = nsmallest(beam_width, step, key=_score)
 
         return beam
 
