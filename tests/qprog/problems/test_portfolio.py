@@ -339,6 +339,74 @@ def test_repair_returns_no_energy_when_the_constraints_conflict():
     repaired, _, energy = problem.repair_infeasible_bitstring("0011")
     assert energy is None
     assert not problem.is_feasible(repaired)
+    assert problem.improve_bitstring("0011") == (
+        repaired,
+        problem.decode_fn(repaired),
+        None,
+    )
+
+
+IMPROVE_CASES = [
+    *SELECTION_CASES,
+    pytest.param(_make_allocation, 6, id="allocation-log"),
+    pytest.param(
+        lambda: _make_allocation(constraints=[ESG_72]), 6, id="allocation-log-esg"
+    ),
+    # Every 9-bit head, so broken walls are included.
+    pytest.param(
+        lambda: _make_allocation(encoding="domain_wall"),
+        9,
+        id="allocation-domain-wall",
+    ),
+    pytest.param(
+        lambda: _make_allocation(encoding="domain_wall", constraints=[ESG_72]),
+        9,
+        id="allocation-domain-wall-esg",
+    ),
+]
+
+
+@pytest.mark.parametrize("make, n_decision", IMPROVE_CASES)
+def test_improve_bitstring_is_feasible_and_no_worse_than_repair(make, n_decision):
+    problem = make()
+    for head in _bits(n_decision):
+        start = (
+            head
+            if problem.is_feasible(head)
+            else problem.repair_infeasible_bitstring(head)[0]
+        )
+        improved, decoded, energy = problem.improve_bitstring(head)
+        assert problem.is_feasible(improved), head
+        np.testing.assert_allclose(decoded, problem.decode_fn(improved))
+        assert energy == pytest.approx(problem.compute_energy(improved))
+        assert energy <= problem.compute_energy(start) + 1e-12, head
+
+
+@pytest.mark.parametrize("make, n_decision", IMPROVE_CASES)
+def test_improve_bitstring_ends_where_no_feasible_transfer_lowers_the_objective(
+    make, n_decision
+):
+    problem = make()
+    for head in _bits(n_decision):
+        units = problem._units(problem.improve_bitstring(head)[0])
+        transfers = _enumerate_transfers(problem, units, 1)
+        if transfers is None:
+            continue
+        current = problem._objective(units)
+        for moved in transfers[2]:
+            if problem.is_feasible(problem._encode_assignment(moved)):
+                assert problem._objective(moved) >= current - 1e-12, head
+
+
+def test_improve_bitstring_moves_a_feasible_portfolio_to_a_better_one():
+    problem = PortfolioSelectionProblem(
+        [1.0, 0.5, 0.0], np.zeros((3, 3)), 1, risk_tolerance=1.0
+    )
+    assert problem.is_feasible("001")
+    improved, held, energy = problem.improve_bitstring("001")
+    assert improved == "100"
+    assert held == [0]
+    assert energy == pytest.approx(-1.0)
 
 
 def _random_constraints(rng, n, total, cap):
