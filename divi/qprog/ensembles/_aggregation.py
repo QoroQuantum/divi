@@ -34,6 +34,16 @@ EvaluateFn = Callable[[list[int]], float]
 _score = itemgetter(0)
 
 
+def _distinct(entries):
+    """Yield entries whose solution has not appeared yet, so repeats take no beam slots."""
+    seen = set()
+    for entry in entries:
+        key = tuple(entry[1])
+        if key not in seen:
+            seen.add(key)
+            yield entry
+
+
 def _fetch_candidates(
     prog_id: Any,
     program: SolutionSamplingMixin,
@@ -171,10 +181,11 @@ class BeamSearchStrategy(AggregationStrategy):
                             partial_prob * candidate.prob,
                         )
 
+            step = _distinct(extensions()) if self.allow_skip else extensions()
             if beam_width is None:
-                beam = sorted(extensions(), key=_score)
+                beam = sorted(step, key=_score)
             else:
-                beam = nsmallest(beam_width, extensions(), key=_score)
+                beam = nsmallest(beam_width, step, key=_score)
 
         return beam
 
