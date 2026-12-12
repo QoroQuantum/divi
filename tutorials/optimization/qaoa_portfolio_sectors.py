@@ -181,7 +181,7 @@ def run_qaoa(problem, backend, label, best, worst, spread):
         seed=1,
     )
     qaoa.run(initial_params=linear_ramp(2, spread))
-    samples = qaoa.get_top_solutions(n=0, include_decoded=True)
+    samples = qaoa.get_top_solutions(n=None, include_decoded=True)
     ok = [s for s in samples if balanced(s.decoded)]
     share = sum(s.prob for s in ok)
     hit = sum(s.prob for s in ok if tuple(s.decoded) == best)
