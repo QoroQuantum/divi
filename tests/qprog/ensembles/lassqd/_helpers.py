@@ -64,7 +64,8 @@ _SQD_FIELDS = {field.name for field in fields(SQDConfig)}
 
 #: The tail of the error for an extension that could outgrow the solver.
 UNBOUNDED_ADVICE = (
-    f"past the {_DENSE_MAX_DIM} the solver handles unbounded. Set "
+    f"past the {_DENSE_MAX_DIM} below which a failed iterative solve can fall "
+    "back to a dense one. Set "
     "SQDConfig.max_dim to cap each spin sector "
     f"(max_dim={isqrt(_DENSE_MAX_DIM)} keeps it within {_DENSE_MAX_DIM}), or "
     "extension=None for plain SQD."
@@ -300,8 +301,8 @@ def orbital_rotation_case():
     rng = np.random.default_rng(20250801)
     fragments = []
     for spec in specs:
-        strings_alpha = _sector_strings(spec.n_orbitals, spec.n_alpha)
-        strings_beta = _sector_strings(spec.n_orbitals, spec.n_beta)
+        strings_alpha = enumerate_sector_strings(spec.n_orbitals, spec.n_alpha)
+        strings_beta = enumerate_sector_strings(spec.n_orbitals, spec.n_beta)
         amplitudes = rng.standard_normal((len(strings_alpha), len(strings_beta)))
         amplitudes /= np.linalg.norm(amplitudes)
         rdm1, rdm2, rdm1_alpha, rdm1_beta = compute_spatial_rdms(
@@ -342,13 +343,18 @@ def orbital_solver(request):
     return request.param
 
 
-def _sector_strings(n_orb, n_electrons):
-    """Every occupation string of one spin sector, ascending as SQD orders them."""
-    strings = (
+def enumerate_sector_strings(n_orb, n_electrons, seed=None):
+    """Every occupation string of one spin sector, or with ``seed`` a random two
+    thirds of them, ascending as SQD orders them."""
+    strings = [
         "".join("1" if p in occupied else "0" for p in range(n_orb))
         for occupied in itertools.combinations(range(n_orb), n_electrons)
-    )
-    return sorted(strings, key=ci_string_to_int)
+    ]
+    if seed is not None:
+        rng = np.random.default_rng(seed)
+        size = max(1, 2 * len(strings) // 3)
+        strings = [strings[i] for i in rng.choice(len(strings), size, replace=False)]
+    return tuple(sorted(strings, key=ci_string_to_int))
 
 
 def build_energy_rdms(n_orb, n_core, rdm1_active, rdm2_active):
@@ -411,8 +417,8 @@ def fci_roots_by_multiplicity(one_body, two_body, n_alpha, n_beta, constant=0.0)
     multiplicity ``2S + 1`` and ascending within each."""
     n_orb = one_body.shape[0]
     nelec = (n_alpha, n_beta)
-    dimension = len(_sector_strings(n_orb, n_alpha)) * len(
-        _sector_strings(n_orb, n_beta)
+    dimension = len(enumerate_sector_strings(n_orb, n_alpha)) * len(
+        enumerate_sector_strings(n_orb, n_beta)
     )
     energies, vectors = fci.direct_spin1.kernel(
         one_body, two_body, n_orb, nelec, nroots=dimension
@@ -446,6 +452,20 @@ def assert_roots_match(found, expected, states, energy=attrgetter("energy")):
             spin_square_of(multiplicity),
             atol=1e-6,
         )
+
+
+def assert_states_agree(found, expected, energy):
+    """The same ``(multiplicity, index)`` states, with ``energy(state)`` within
+    1e-9 and ``<S^2>`` within 1e-8."""
+    assert [(s.multiplicity, s.index) for s in found] == [
+        (s.multiplicity, s.index) for s in expected
+    ]
+    np.testing.assert_allclose(
+        [energy(s) for s in found], [energy(s) for s in expected], atol=1e-9
+    )
+    np.testing.assert_allclose(
+        [s.spin_square for s in found], [s.spin_square for s in expected], atol=1e-8
+    )
 
 
 #: Energy and MO-coefficient trace of ``exact_sampler_lassqd`` over 4

@@ -11,18 +11,19 @@ import signal
 import warnings
 from pathlib import Path
 
-# Pin BLAS to one thread per process. Must be set before numpy loads, since BLAS
+# Pin BLAS and numba to one thread per process. Must be set before numpy loads, since BLAS
 # reads its thread count at library load. Under ``-n auto`` each xdist worker
 # would otherwise spawn one BLAS thread per core, oversubscribing the machine by
 # the square of the core count and making the parallel suite slower than serial.
-for _blas_threads_var in (
+for _threads_var in (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
+    "NUMBA_NUM_THREADS",
 ):
-    os.environ.setdefault(_blas_threads_var, "1")
+    os.environ.setdefault(_threads_var, "1")
 
 # PySCF reads its configuration once, on first import.
 os.environ["PYSCF_CONFIG_FILE"] = str(Path(__file__).with_name("pyscf_conf.py"))

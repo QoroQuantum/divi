@@ -13,12 +13,14 @@ density-matrix reconstruction.
 import itertools
 import warnings
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from math import comb, isqrt
 from typing import Literal
 
+import numba
 import numpy as np
+import numpy.typing as npt
 import scipy.linalg
 import scipy.optimize
 import scipy.sparse.linalg
@@ -374,6 +376,390 @@ def project_onto_determinants(
     return assemble(h_entries), assemble(s2_entries)
 
 
+def _enumerate_string_links(
+    bits: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``(target, source, pair, sign)`` for every single excitation ``E_pq``,
+    ``p != q``, between the strings given as rows of a 0/1 matrix:
+    ``E_pq |source> = sign |target>`` with ``pair = p * n_orb + q``."""
+    n_strings, n_orb = bits.shape
+    occupied = bits.astype(bool)
+    source, created, annihilated = np.nonzero(
+        occupied[:, None, :] & ~occupied[:, :, None]
+    )
+
+    moved = bits[source].copy()
+    moved[np.arange(source.size), annihilated] = 0
+    moved[np.arange(source.size), created] = 1
+
+    def keys(rows):
+        packed = np.ascontiguousarray(np.packbits(rows, axis=1))
+        return packed.view(np.dtype((np.void, packed.shape[1]))).ravel()
+
+    known, wanted = keys(bits), keys(moved)
+    order = np.argsort(known, kind="stable")
+    found = np.minimum(np.searchsorted(known[order], wanted), n_strings - 1)
+    present = known[order][found] == wanted
+    source, created, annihilated = (
+        source[present],
+        created[present],
+        annihilated[present],
+    )
+
+    below = np.cumsum(bits, axis=1, dtype=np.int32) - bits
+    exponent = np.abs(below[source, created] - below[source, annihilated]) - (
+        annihilated < created
+    )
+    return (
+        order[found[present]],
+        source,
+        created * n_orb + annihilated,
+        1.0 - 2.0 * (exponent % 2),
+    )
+
+
+def _group_links(
+    key: np.ndarray,
+    n_groups: int,
+    first: np.ndarray,
+    second: np.ndarray,
+    third: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``(offsets, first, second, third)`` sorted by ``key``,
+    ``offsets[k]:offsets[k + 1]`` holding group ``k``."""
+    order = np.argsort(key, kind="stable")
+    offsets = np.searchsorted(key[order], np.arange(n_groups + 1))
+    return offsets, first[order], second[order], third[order]
+
+
+class _MatrixFreeOperator(scipy.sparse.linalg.LinearOperator):
+    """A symmetric operator applied by a function to ``(n, k)`` blocks, carrying
+    the diagonal and the off-diagonal sum of squares per row that the root
+    solver's preconditioner and lower bound need."""
+
+    def __init__(
+        self,
+        apply: Callable[[np.ndarray], np.ndarray],
+        diagonal: np.ndarray,
+        off_diagonal_squares: np.ndarray | None = None,
+    ):
+        super().__init__(np.float64, (diagonal.size, diagonal.size))
+        self._apply = apply
+        self._diagonal = diagonal
+        self.off_diagonal_squares = off_diagonal_squares
+
+    def _matvec(self, x: np.ndarray) -> np.ndarray:
+        return self._matmat(np.reshape(x, (-1, 1))).ravel()
+
+    def _matmat(self, block: np.ndarray) -> np.ndarray:
+        return self._apply(np.ascontiguousarray(block, dtype=np.float64))
+
+    def _rmatvec(self, x: np.ndarray) -> np.ndarray:
+        return self._matvec(x)
+
+    def _rmatmat(self, block: np.ndarray) -> np.ndarray:
+        return self._matmat(block)
+
+    def diagonal(self) -> np.ndarray:
+        return self._diagonal
+
+
+class _ProductSubspace:
+    """``H`` and ``S^2`` on the product of two sector string lists, applied
+    from the strings' own excitations instead of determinant pairs.
+
+    ``H = H_alpha + H_beta + sum (pq|rs) E^alpha_pq E^beta_rs``. Each same-spin
+    part is a sparse matrix over one sector's strings. The opposite-spin part's
+    ``p == q`` terms fold into the diagonal and into occupation-weighted single
+    excitations of the other sector, so only pairs of single excitations that
+    stay inside each list are visited. ``S^2`` is its diagonal plus
+    ``-sum_{p != q} E^alpha_qp E^beta_pq``. Memory scales with the strings and
+    their excitations, not the determinant pairs.
+    """
+
+    def __init__(
+        self,
+        strings_alpha: Sequence[str],
+        strings_beta: Sequence[str],
+        h_spin: np.ndarray,
+        g_spin: np.ndarray,
+        n_orb: int,
+    ):
+        alpha_bits = _bit_matrix(strings_alpha, n_orb)
+        beta_bits = _bit_matrix(strings_beta, n_orb)
+        self.shape = (len(strings_alpha), len(strings_beta))
+        alpha_occs = _occupations_from_bit_matrix(alpha_bits)
+        beta_occs = _occupations_from_bit_matrix(beta_bits)
+        alpha_part = project_onto_determinants(
+            [(occ, ()) for occ in alpha_occs],
+            [spatial_to_spin_occupations(occ, (), n_orb) for occ in alpha_occs],
+            h_spin,
+            g_spin,
+            n_orb,
+        )[0]
+        beta_part = project_onto_determinants(
+            [((), occ) for occ in beta_occs],
+            [spatial_to_spin_occupations((), occ, n_orb) for occ in beta_occs],
+            h_spin,
+            g_spin,
+            n_orb,
+        )[0]
+        self._n_orb = n_orb
+        # (pq|rs), the opposite-spin Coulomb block of g_spin.
+        self._coulomb = np.ascontiguousarray(
+            g_spin[:n_orb, n_orb:, :n_orb, n_orb:]
+            .transpose(0, 2, 1, 3)
+            .reshape(n_orb**2, n_orb**2)
+        )
+        self._alpha_same = _off_diagonal(alpha_part)
+        self._beta_same = _off_diagonal(beta_part)
+        # Links grouped by target string, so each kernel row has one writer;
+        # beta's also by pair, for S^2's exchange partners.
+        alpha_target, alpha_source, alpha_pair, alpha_sign = _enumerate_string_links(
+            alpha_bits
+        )
+        self._alpha = _group_links(
+            alpha_target, self.shape[0], alpha_source, alpha_pair, alpha_sign
+        )
+        beta_target, beta_source, beta_pair, beta_sign = _enumerate_string_links(
+            beta_bits
+        )
+        self._beta = _group_links(
+            beta_target, self.shape[1], beta_source, beta_pair, beta_sign
+        )
+        self._beta_by_pair = _group_links(
+            beta_pair, n_orb**2, beta_target, beta_source, beta_sign
+        )
+
+        alpha_occupation = alpha_bits.astype(float)
+        beta_occupation = beta_bits.astype(float)
+        # The p == q terms: E^alpha_pq weighted by sum_r (pq|rr) n^beta_r, the
+        # mirror for beta, and sum_pr (pp|rr) n^alpha_p n^beta_r on the diagonal.
+        stays = np.arange(n_orb) * (n_orb + 1)
+        self._alpha_weights = np.ascontiguousarray(
+            alpha_occupation @ self._coulomb[stays, :]
+        )
+        self._beta_weights = np.ascontiguousarray(
+            beta_occupation @ self._coulomb[:, stays].T
+        )
+        self._diagonal = np.ascontiguousarray(
+            alpha_part.diagonal()[:, None]
+            + beta_part.diagonal()[None, :]
+            + alpha_occupation @ self._coulomb[np.ix_(stays, stays)] @ beta_occupation.T
+        )
+        n_alpha, n_beta = int(alpha_bits[0].sum()), int(beta_bits[0].sum())
+        spin_z = 0.5 * (n_alpha - n_beta)
+        self._spin_square_diagonal = (
+            spin_z * (spin_z + 1.0) + n_beta - alpha_occupation @ beta_occupation.T
+        ).ravel()
+        # Each off-diagonal S^2 entry is +-1, so applying the exchange with unit
+        # signs to -1 everywhere counts them.
+        rows, source, pair, sign = self._alpha
+        bounds, target, beta_source, beta_sign = self._beta_by_pair
+        self._spin_exchanges = _apply_spin_exchange(
+            -np.ones((*self.shape, 1)),
+            rows,
+            source,
+            pair,
+            np.ones_like(sign),
+            bounds,
+            target,
+            beta_source,
+            np.ones_like(beta_sign),
+            n_orb,
+        ).ravel()
+
+    @property
+    def hamiltonian(self) -> _MatrixFreeOperator:
+        return _MatrixFreeOperator(self._apply_hamiltonian, self._diagonal.ravel())
+
+    @property
+    def spin_square(self) -> _MatrixFreeOperator:
+        return _MatrixFreeOperator(
+            self._apply_spin_square, self._spin_square_diagonal, self._spin_exchanges
+        )
+
+    def _apply_hamiltonian(self, block: np.ndarray) -> np.ndarray:
+        return _apply_product_hamiltonian(
+            block.reshape(*self.shape, -1),
+            self._diagonal,
+            *self._alpha_same,
+            *self._beta_same,
+            *self._alpha,
+            *self._beta,
+            self._coulomb,
+            self._alpha_weights,
+            self._beta_weights,
+        ).reshape(block.shape)
+
+    def _apply_spin_square(self, block: np.ndarray) -> np.ndarray:
+        exchanged = _apply_spin_exchange(
+            block.reshape(*self.shape, -1),
+            *self._alpha,
+            *self._beta_by_pair,
+            self._n_orb,
+        )
+        return self._spin_square_diagonal[:, np.newaxis] * block + exchanged.reshape(
+            block.shape
+        )
+
+
+def _off_diagonal(
+    matrix: scipy.sparse.csr_array,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(indptr, indices, data)`` of ``matrix`` without its diagonal."""
+    off = scipy.sparse.csr_array(matrix - scipy.sparse.diags_array(matrix.diagonal()))
+    off.eliminate_zeros()
+    return off.indptr, off.indices, off.data
+
+
+@numba.njit(parallel=True, cache=True)
+def _apply_product_hamiltonian(
+    vectors: npt.NDArray[np.float64],
+    diagonal: npt.NDArray[np.float64],
+    alpha_same_rows: npt.NDArray[np.int32],
+    alpha_same_columns: npt.NDArray[np.int32],
+    alpha_same_values: npt.NDArray[np.float64],
+    beta_same_rows: npt.NDArray[np.int32],
+    beta_same_columns: npt.NDArray[np.int32],
+    beta_same_values: npt.NDArray[np.float64],
+    alpha_rows: npt.NDArray[np.int64],
+    alpha_source: npt.NDArray[np.int64],
+    alpha_pair: npt.NDArray[np.int64],
+    alpha_sign: npt.NDArray[np.float64],
+    beta_rows: npt.NDArray[np.int64],
+    beta_source: npt.NDArray[np.int64],
+    beta_pair: npt.NDArray[np.int64],
+    beta_sign: npt.NDArray[np.float64],
+    coulomb: npt.NDArray[np.float64],
+    alpha_weights: npt.NDArray[np.float64],
+    beta_weights: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """``H C`` for a block of ``(n_alpha, n_beta, k)`` vectors, from the
+    diagonal, the off-diagonal same-spin matrices and the single excitations,
+    each alpha row computed by one thread."""
+    n_beta, n_columns = vectors.shape[1], vectors.shape[2]
+    sigma = np.empty(vectors.shape)
+    # pyrefly: ignore[not-iterable]  # numba.prange is iterable inside @njit
+    for row in numba.prange(vectors.shape[0]):
+        for b in range(n_beta):
+            for c in range(n_columns):
+                sigma[row, b, c] = diagonal[row, b] * vectors[row, b, c]
+        for i in range(alpha_same_rows[row], alpha_same_rows[row + 1]):
+            column, value = alpha_same_columns[i], alpha_same_values[i]
+            for b in range(n_beta):
+                for c in range(n_columns):
+                    sigma[row, b, c] += value * vectors[column, b, c]
+        for i in range(alpha_rows[row], alpha_rows[row + 1]):
+            source, pair, sign = alpha_source[i], alpha_pair[i], alpha_sign[i]
+            for b in range(n_beta):
+                weight = sign * beta_weights[b, pair]
+                for c in range(n_columns):
+                    sigma[row, b, c] += weight * vectors[source, b, c]
+                for j in range(beta_rows[b], beta_rows[b + 1]):
+                    weight = sign * beta_sign[j] * coulomb[pair, beta_pair[j]]
+                    column = beta_source[j]
+                    for c in range(n_columns):
+                        sigma[row, b, c] += weight * vectors[source, column, c]
+        for b in range(n_beta):
+            for j in range(beta_same_rows[b], beta_same_rows[b + 1]):
+                column, value = beta_same_columns[j], beta_same_values[j]
+                for c in range(n_columns):
+                    sigma[row, b, c] += value * vectors[row, column, c]
+            for j in range(beta_rows[b], beta_rows[b + 1]):
+                weight = beta_sign[j] * alpha_weights[row, beta_pair[j]]
+                column = beta_source[j]
+                for c in range(n_columns):
+                    sigma[row, b, c] += weight * vectors[row, column, c]
+    return sigma
+
+
+@numba.njit(parallel=True, cache=True)
+def _apply_spin_exchange(
+    vectors: npt.NDArray[np.float64],
+    alpha_rows: npt.NDArray[np.int64],
+    alpha_source: npt.NDArray[np.int64],
+    alpha_pair: npt.NDArray[np.int64],
+    alpha_sign: npt.NDArray[np.float64],
+    beta_bounds: npt.NDArray[np.int64],
+    beta_target: npt.NDArray[np.int64],
+    beta_source: npt.NDArray[np.int64],
+    beta_sign: npt.NDArray[np.float64],
+    n_orb: int,
+) -> npt.NDArray[np.float64]:
+    """``-sum_{p != q} E^alpha_qp C E^beta_pq^T`` over the links, for a block of
+    ``(n_alpha, n_beta, k)`` vectors."""
+    n_columns = vectors.shape[2]
+    sigma = np.zeros(vectors.shape)
+    # pyrefly: ignore[not-iterable]  # numba.prange is iterable inside @njit
+    for row in numba.prange(vectors.shape[0]):
+        for i in range(alpha_rows[row], alpha_rows[row + 1]):
+            created, annihilated = divmod(alpha_pair[i], n_orb)
+            partner = annihilated * n_orb + created
+            source, sign = alpha_source[i], alpha_sign[i]
+            for j in range(beta_bounds[partner], beta_bounds[partner + 1]):
+                weight = sign * beta_sign[j]
+                target, column = beta_target[j], beta_source[j]
+                for c in range(n_columns):
+                    sigma[row, target, c] -= weight * vectors[source, column, c]
+    return sigma
+
+
+def project_onto_subspace(
+    strings_alpha: Sequence[str],
+    strings_beta: Sequence[str],
+    h_spin: np.ndarray,
+    g_spin: np.ndarray,
+    n_orb: int,
+) -> tuple[
+    scipy.sparse.csr_array | _MatrixFreeOperator,
+    scipy.sparse.csr_array | _MatrixFreeOperator,
+]:
+    """The Hamiltonian and ``S^2`` on the alpha x beta product of two string
+    lists, alpha-major.
+
+    Sparse matrices from :func:`project_onto_determinants` below
+    ``_MATRIX_FREE_MIN`` determinants; above it, operators applied without
+    determinant-pair matrices, for :func:`solve_lowest_roots`.
+    """
+    if len(strings_alpha) * len(strings_beta) < _MATRIX_FREE_MIN:
+        dets, dets_spin = subspace_determinants(strings_alpha, strings_beta, n_orb)
+        return project_onto_determinants(dets, dets_spin, h_spin, g_spin, n_orb)
+    subspace = _ProductSubspace(strings_alpha, strings_beta, h_spin, g_spin, n_orb)
+    return subspace.hamiltonian, subspace.spin_square
+
+
+def subtract_from_diagonal(
+    operator: scipy.sparse.csr_array | _MatrixFreeOperator,
+    value: float,
+) -> scipy.sparse.csr_array | _MatrixFreeOperator:
+    """``operator - value * I``, in the form ``operator`` came in."""
+    if isinstance(operator, _MatrixFreeOperator):
+        return _MatrixFreeOperator(
+            lambda block: operator.matmat(block) - value * block,
+            operator.diagonal() - value,
+            operator.off_diagonal_squares,
+        )
+    # pyrefly: ignore[unsupported-operation]  # scipy leaves _shape unannotated
+    return operator - value * scipy.sparse.eye_array(operator.shape[0], format="csr")
+
+
+def _sum_row_squares(
+    operator: scipy.sparse.csr_array | _MatrixFreeOperator,
+) -> np.ndarray:
+    """``sum_j A_ij A_ji`` per row, the diagonal of ``A @ A``.
+
+    Raises:
+        ValueError: If a matrix-free ``operator`` does not carry its
+            off-diagonal squares.
+    """
+    if isinstance(operator, _MatrixFreeOperator):
+        if operator.off_diagonal_squares is None:
+            raise ValueError("The operator does not carry its off-diagonal squares.")
+        return operator.diagonal() ** 2 + operator.off_diagonal_squares
+    return np.asarray(operator.multiply(operator.T).sum(axis=1)).ravel()
+
+
 #: Subspace size from which the ground root is found iteratively rather than
 #: densely.
 _ITERATIVE_SUBSPACE_MIN = 512
@@ -385,9 +771,10 @@ _ITERATIVE_TOLERANCE = 1e-10
 #: Iteration cap for the single-root Davidson solve.
 _DAVIDSON_MAX_CYCLES = 500
 
-#: Fixed-seed noise on the Davidson start, so a determinant that is itself an
-#: eigenvector cannot trap the solve.
+#: Norm of the fixed-seed noise on the Davidson start, so a determinant that is
+#: itself an eigenvector cannot trap the solve.
 _START_NOISE = 1e-3
+
 
 #: Residual norm an iterative solve's roots must reach.
 _RESIDUAL_TOL = 1e-7
@@ -402,10 +789,14 @@ _BLOCK_MAX_ITERATIONS = 2_000
 #: matrix of this size is 2 GiB, and the solve holds several.
 _DENSE_MAX_DIM = 16_384
 
+#: Subspace size from which :func:`project_onto_subspace` applies ``H`` and
+#: ``S^2`` without determinant-pair matrices, where the dense fallback ends.
+_MATRIX_FREE_MIN = _DENSE_MAX_DIM + 1
+
 
 def solve_lowest_roots(
-    h_proj: scipy.sparse.csr_array,
-    deviation: scipy.sparse.csr_array,
+    h_proj: scipy.sparse.csr_array | _MatrixFreeOperator,
+    deviation: scipy.sparse.csr_array | _MatrixFreeOperator,
     lambda_penalty: float,
     n_roots: int = 1,
     *,
@@ -416,8 +807,9 @@ def solve_lowest_roots(
 
     ``H + lambda * deviation ** 2`` is diagonalised densely below
     ``_ITERATIVE_SUBSPACE_MIN`` determinants and iteratively above. The
-    iterative lowest root must not exceed the smallest diagonal entry; a root
-    above it, or a solve that does not converge, falls back to the dense form.
+    iterative lowest root must not exceed the smallest diagonal entry, within
+    ``_ITERATIVE_TOLERANCE``; a root above it, or a solve that does not
+    converge, falls back to the dense form.
 
     With ``spin`` given, roots whose ``<S^2>`` lies nearer another spin's
     ``S(S+1)`` are skipped while ``n_roots`` of the target spin remain, and the
@@ -425,8 +817,9 @@ def solve_lowest_roots(
     lowest skipped roots fill in, off-spin.
 
     The single-root solve is Davidson from the lowest-diagonal determinant. A
-    block solve (LOBPCG from a fixed-seed random block wider than ``n_roots``)
-    also reaches degenerate roots and spin sectors that determinant misses.
+    block solve, Davidson from a fixed-seed random block with LOBPCG on a wider
+    block as its fallback, also reaches degenerate roots and spin sectors that
+    determinant misses, and takes over when the single-root solve fails.
     Repeats agree up to floating-point noise from threaded BLAS.
 
     Args:
@@ -472,31 +865,34 @@ def solve_lowest_roots(
         return values[kept], vectors[:, kept], on_spin.sum() >= n_roots
 
     block = block or n_roots > 1
-    if dimension >= _ITERATIVE_SUBSPACE_MIN:
+    penalized = scipy.sparse.linalg.aslinearoperator(h_proj)
+    if lambda_penalty:
         spin_deviation = scipy.sparse.linalg.aslinearoperator(deviation)
-        penalized = scipy.sparse.linalg.aslinearoperator(h_proj) + lambda_penalty * (
-            spin_deviation @ spin_deviation
-        )
-        diagonal = (
-            h_proj.diagonal()
-            + lambda_penalty
-            * np.asarray(deviation.multiply(deviation.T).sum(axis=1)).ravel()
-        )
+        penalized = penalized + lambda_penalty * (spin_deviation @ spin_deviation)
+    if dimension >= _ITERATIVE_SUBSPACE_MIN:
+        diagonal = h_proj.diagonal()
+        if lambda_penalty:
+            diagonal = diagonal + lambda_penalty * _sum_row_squares(deviation)
+        # A determinant that is itself an eigenvector meets the bound exactly.
+        bound = diagonal.min() + _ITERATIVE_TOLERANCE
         if not block:
-            solved = _davidson_root(penalized, diagonal)
-            if solved is not None and solved[0][0] <= diagonal.min():
+            solved = _davidson_roots(penalized, diagonal, _reference_start(diagonal))
+            if solved is not None and solved[0][0] <= bound:
                 values, vectors, enough = select(*solved)
                 if enough:
                     return values, vectors
-                # The lowest root has another spin; look deeper with a block.
-                block = True
+            # Davidson stalled or met another spin; look deeper with a block.
+            block = True
         n_solved, filled_in = n_roots, None
-        # LOBPCG needs the space several blocks wide.
+        # LOBPCG, the fallback, needs the space several blocks wide.
         while block and 5 * (n_solved + _BLOCK_MARGIN) < dimension:
-            solved = _block_roots(
-                penalized, dimension, n_solved, n_solved + _BLOCK_MARGIN
-            )
-            if solved is None or solved[0][0] > diagonal.min():
+            start = np.random.default_rng(0).standard_normal((dimension, n_solved))
+            solved = _davidson_roots(penalized, diagonal, start)
+            if solved is None or solved[0][0] > bound:
+                solved = _block_roots(
+                    penalized, dimension, n_solved, n_solved + _BLOCK_MARGIN
+                )
+            if solved is None or solved[0][0] > bound:
                 break
             values, vectors, enough = select(*solved)
             if enough:
@@ -513,16 +909,31 @@ def solve_lowest_roots(
                 "SQDConfig.max_dim to bound the subspace."
             )
 
-    values, vectors, _ = select(
-        *scipy.linalg.eigh(
-            (h_proj + lambda_penalty * (deviation @ deviation)).toarray()
-        )
-    )
+    values, vectors, _ = select(*scipy.linalg.eigh(_densify(penalized)))
     return values, vectors
 
 
+#: Columns of the identity applied per pass when densifying an operator.
+_DENSIFY_COLUMNS = 512
+
+
+def _densify(operator: scipy.sparse.linalg.LinearOperator) -> np.ndarray:
+    """``operator`` as a dense matrix, applied to the identity a block of
+    columns at a time."""
+    dimension = operator.shape[0]
+    dense = np.empty((dimension, dimension))
+    for start in range(0, dimension, _DENSIFY_COLUMNS):
+        stop = min(start + _DENSIFY_COLUMNS, dimension)
+        columns = np.zeros((dimension, stop - start))
+        columns[np.arange(start, stop), np.arange(stop - start)] = 1.0
+        dense[:, start:stop] = operator.matmat(columns)
+    return dense
+
+
 def _nearest_spin(
-    vectors: np.ndarray, deviation: scipy.sparse.csr_array, spin: float
+    vectors: np.ndarray,
+    deviation: scipy.sparse.csr_array | _MatrixFreeOperator,
+    spin: float,
 ) -> np.ndarray:
     """For each column of ``vectors``, the ``S`` whose ``S(S+1)`` is nearest its
     ``<S^2>``, in steps of one from ``spin``."""
@@ -543,25 +954,36 @@ def _spin_of(spin_square):
     return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(spin_square, 0.0)) - 1.0)
 
 
-def _davidson_root(
-    penalized: scipy.sparse.linalg.LinearOperator, diagonal: np.ndarray
+def _davidson_roots(
+    penalized: scipy.sparse.linalg.LinearOperator,
+    diagonal: np.ndarray,
+    start: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    """Lowest root by Davidson from the lowest-diagonal determinant, or ``None``."""
-    start = _START_NOISE * np.random.default_rng(0).standard_normal(len(diagonal))
-    start[int(np.argmin(diagonal))] = 1.0
+    """Lowest ``start.shape[1]`` roots by Davidson from the columns of
+    ``start``, or ``None`` unless every one converges."""
+    n_roots = start.shape[1]
     converged, values, vectors = lib.davidson1(
-        lambda columns: [penalized.matvec(column) for column in columns],
-        start,
+        lambda columns: penalized.matmat(np.array(columns).T).T,
+        list(start.T),
         diagonal,
         tol=_ITERATIVE_TOLERANCE,
         tol_residual=_RESIDUAL_TOL,
         max_cycle=_DAVIDSON_MAX_CYCLES,
-        nroots=1,
+        nroots=n_roots,
         verbose=0,
     )
-    if values is None or not converged[0]:
+    if values is None or not np.all(converged):
         return None
-    return np.array([values[0]]), np.asarray(vectors[0])[:, np.newaxis]
+    return np.atleast_1d(values), np.reshape(vectors, (n_roots, -1)).T
+
+
+def _reference_start(diagonal: np.ndarray) -> np.ndarray:
+    """The lowest-diagonal determinant plus fixed-seed noise of norm
+    ``_START_NOISE``, as a one-column block."""
+    noise = np.random.default_rng(0).standard_normal(len(diagonal))
+    start = _START_NOISE / np.linalg.norm(noise) * noise
+    start[int(np.argmin(diagonal))] = 1.0
+    return start[:, np.newaxis]
 
 
 def _block_roots(
@@ -961,7 +1383,8 @@ def validate_sqd_for_fragment(
         raise ValueError(
             f"SQDConfig.extension={config.extension!r} can grow this fragment's "
             f"subspace to its full {full_size} determinants, past the "
-            f"{_DENSE_MAX_DIM} the solver handles unbounded. Set "
+            f"{_DENSE_MAX_DIM} below which a failed iterative solve can fall "
+            "back to a dense one. Set "
             f"SQDConfig.max_dim to cap each spin sector (max_dim="
             f"{isqrt(_DENSE_MAX_DIM)} keeps it within {_DENSE_MAX_DIM}), "
             "or extension=None for plain SQD."
@@ -1711,17 +2134,14 @@ class SQDSolver:
         strings_alpha, strings_beta = sectors
         alpha_bits = _bit_matrix(strings_alpha, self.n_orb)
         beta_bits = _bit_matrix(strings_beta, self.n_orb)
-        dets, dets_spin = subspace_determinants(strings_alpha, strings_beta, self.n_orb)
-
-        h_proj, s2_proj = project_onto_determinants(
-            dets, dets_spin, h_spin, g_spin, self.n_orb
+        h_proj, s2_proj = project_onto_subspace(
+            strings_alpha, strings_beta, h_spin, g_spin, self.n_orb
         )
-        identity = scipy.sparse.eye_array(len(dets), format="csr")
         solved = []
         for multiplicity, n_roots in states.items():
             # A subspace too small for every root reports the roots it holds.
             n_roots = min(n_roots, len(strings_alpha) * len(strings_beta))
-            deviation = s2_proj - spin_square_of(multiplicity) * identity
+            deviation = subtract_from_diagonal(s2_proj, spin_square_of(multiplicity))
             values, vectors = solve_lowest_roots(
                 h_proj,
                 deviation,
