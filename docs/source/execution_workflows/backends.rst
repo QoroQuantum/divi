@@ -178,6 +178,10 @@ force sampling to include them (see :ref:`analytic-vs-sampling`).
 :attr:`~divi.backends.MaestroConfig.noise_realizations` and
 :attr:`~divi.backends.MaestroConfig.noise_seed` are passed to those entry
 points; see their reference entries for what happens when they are unset.
+Shots that share a sampled noise realisation are correlated, so a shot-noise
+variance estimated from their counts (``return_variance=True``) is optimistic.
+Set ``noise_realizations`` to the shot count for independent shots when you
+need calibrated error bars.
 
 .. code-block:: python
 

@@ -41,6 +41,7 @@ from divi.pipeline._layout import (
 from divi.pipeline._postprocessing import (
     _counts_to_cost_variance,
     _counts_to_wrs_cost_variance,
+    _read_wrs_values,
 )
 from divi.pipeline._shadows import (
     _FIXED_SHADOW_STRATEGIES,
@@ -1094,34 +1095,33 @@ class MeasurementStage(BundleStage):
         batch: MetaCircuitBatch,
         row_node: Mapping[NodeKey, NodeKey],
         row_plans: Mapping[NodeKey, _GroupShotPlan | None],
-    ) -> dict[tuple, CostVariance]:
-        """Estimate variance according to this stage's sampling strategy."""
+    ) -> dict[tuple[NodeKey, ...], CostVariance]:
+        """Estimate variance according to this stage's sampling strategy; the
+        cost values of rows that share one random group draw form one block."""
         group_of = {key: dict(key)[OBS_GROUP_AXIS] for key in raw}
-        if any(
-            plan is not None and plan.is_selection_random for plan in row_plans.values()
-        ):
-            return _counts_to_wrs_cost_variance(
+        sampled = {key: plan for key, plan in row_plans.items() if plan is not None}
+        if any(plan.is_selection_random for plan in sampled.values()):
+            reads = _read_wrs_values(
                 raw,
                 batch,
                 row_node,
                 {
                     key: plan.term_weights_by_group[group_of[key]]
-                    for key, plan in row_plans.items()
-                    if plan is not None
+                    for key, plan in sampled.items()
                 },
-                {
-                    key: plan.empty_draws
-                    for key, plan in row_plans.items()
-                    if plan is not None
-                },
+            )
+            return _counts_to_wrs_cost_variance(
+                reads,
+                {key: plan.empty_draws for key, plan in sampled.items()},
+                {key: id(plan) for key, plan in sampled.items()},
             )
         term_factors: dict[int, dict[int, CostVariance]] = {}
         factors_by_row: dict[NodeKey, CostVariance] = {}
-        for key, plan in row_plans.items():
-            if plan is not None:
-                factors = term_factors.setdefault(id(plan), plan.compute_term_factors())
-                factors_by_row[key] = factors.get(group_of[key], 1.0)
-        return _counts_to_cost_variance(raw, batch, row_node, factors_by_row)
+        for key, plan in sampled.items():
+            factors = term_factors.setdefault(id(plan), plan.compute_term_factors())
+            factors_by_row[key] = factors.get(group_of[key], 1.0)
+        variances = _counts_to_cost_variance(raw, batch, row_node, factors_by_row)
+        return {(key,): variance for key, variance in variances.items()}
 
     def reduce(
         self,

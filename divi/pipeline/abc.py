@@ -320,6 +320,10 @@ class PipelineEnv:
         default=None, init=False, repr=False
     )
 
+    _shares_repeated_circuits: bool = field(default=False, init=False, repr=False)
+    """Whether a circuit that differs from another only in its parameter set is
+    submitted once, both rows reading its result."""
+
     cancellation_event: Event = field(default_factory=Event)
     """Threading event signalling cancellation (set by Ctrl+C or a
     ProgramEnsemble)."""
@@ -355,12 +359,12 @@ class PipelineEnv:
     """
 
     collect_variance: bool = False
-    """When ``True``, measurement stages also estimate the shot-noise variance of
-    each cost value from raw counts and write it to ``artifacts['cost_variance']``
-    (``{result_key: variance}``, keyed as the cost values are before the stages
-    after measurement reduce them); a tuple of several observables gets their
-    covariance matrix. Off by default — the estimate costs nothing extra in
-    circuits but adds a small classical post-processing pass."""
+    """When ``True``, the run also estimates each result's shot-noise variance
+    from raw counts, propagated through the stages after the measurement, and
+    writes it to ``artifacts['cost_variance']`` (``{result_key: variance}``,
+    keyed as the results are); a result of several numbers gets their
+    covariance matrix. It is ``nan``, with a warning, where it cannot be
+    propagated. Off by default; it adds no circuits."""
 
     axes_to_preserve: tuple[str, ...] = ()
     """Stage axes that should not be reduced away. Advanced callers use this
@@ -575,6 +579,11 @@ class Stage(ABC, Generic[InT, OutT]):
         no derivative, before any circuit is submitted. Accepts every run by
         default."""
 
+    def reject_curvature(self, env: PipelineEnv) -> None:
+        """Raise a :class:`ContractViolation` if a run of this stage in ``env`` has
+        a gradient but no Hessian, before any circuit is submitted. Accepts every
+        run by default."""
+
     def introspect(
         self, batch: MetaCircuitBatch, env: PipelineEnv, token: StageToken
     ) -> dict[str, Any]:
@@ -648,8 +657,10 @@ class BundleStage(Stage[MetaCircuitBatch, MetaCircuitBatch], ABC):
         batch: MetaCircuitBatch,
         row_node: Mapping[NodeKey, NodeKey],
         row_plans: Mapping[NodeKey, Any],
-    ) -> dict[tuple, CostVariance] | None:
-        """Estimate cost variance when this stage owns measurement semantics.
+    ) -> dict[tuple[NodeKey, ...], CostVariance] | None:
+        """Estimate cost variance when this stage owns measurement semantics:
+        independent blocks, each keyed by the cost keys it covers and holding
+        their joint covariance.
 
         ``row_node`` maps each raw branch key to its node's key in ``batch``;
         ``row_plans`` maps it to the entry's plan for the branch's parameter set.

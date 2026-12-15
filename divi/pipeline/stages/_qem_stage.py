@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import warnings
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
+from qiskit.circuit import Parameter
 from qiskit.quantum_info import SparsePauliOp
 
 from divi._warnings import find_outside_divi_stacklevel
@@ -37,6 +38,7 @@ from divi.pipeline._layout import (
     build_vector_template,
     count_numbers,
     cumulate,
+    gather_slots,
     is_vector,
 )
 from divi.pipeline.abc import (
@@ -54,6 +56,10 @@ from divi.pipeline.abc import (
 from divi.pipeline.stages._pauli_twirl_stage import PauliTwirlStage
 
 QEM_AXIS = "qem"
+
+#: The context key under which the stage records the circuit's parameters, in
+#: the column order of the parameter sets.
+_PARAMETER_ORDER = "parameter_order"
 
 
 def _find_extrapolation_channels(
@@ -108,6 +114,88 @@ def _build_extrapolation_affine(
     member_weights = np.empty(len(groups.rows))
     member_weights[groups.sort_members(labels)] = np.concatenate(weights)
     return build_member_sum_affine(groups, member_weights, channels)
+
+
+def _read_parameter_values(
+    context: QEMContext, env: PipelineEnv, param_set: int
+) -> dict[Parameter, float]:
+    """The circuit's parameters of ``context`` mapped to row ``param_set`` of
+    ``env.param_sets``."""
+    values = np.asarray(env.param_sets[param_set], dtype=float)
+    return dict(zip(context[_PARAMETER_ORDER], values.tolist()))
+
+
+@dataclass(frozen=True, eq=False)
+class _ExactReduction(_Dense):
+    """The protocol's own ``reduce`` per group, pulled back through its Jacobian
+    in the results, and differentiated in the parameters through its context."""
+
+    def pull_back(
+        self,
+        x: npt.NDArray[np.float64],
+        cotangent: npt.NDArray[np.float64],
+        env: PipelineEnv,
+    ) -> npt.NDArray[np.float64]:
+        """The cotangent of the input ``x`` for the output's ``cotangent``, one
+        column each when it holds several."""
+        stage = cast(QEMStage, self.stage)
+        pulled = np.zeros((len(x), *cotangent.shape[1:]))
+        for group, seed, rows, results, context in self._probe_ordered_groups(
+            x, cotangent, env
+        ):
+            bound = stage._bind_context(context, env, self.groups.read_param_set(group))
+            jacobian = np.asarray(stage.protocol.compute_jacobian(results, bound))
+            pulled[gather_slots(self.groups.layout, np.asarray(rows))] = np.tensordot(
+                jacobian.reshape(len(jacobian), -1), seed, axes=(0, 0)
+            )
+        return pulled
+
+    def compute_parameter_gradient(
+        self,
+        x: npt.NDArray[np.float64],
+        cotangent: npt.NDArray[np.float64],
+        env: PipelineEnv,
+    ) -> dict[int, npt.NDArray[np.float64]]:
+        """``cotangent`` times the output's derivative in the parameters through
+        the protocol's context, at fixed results ``x``, by parameter set."""
+        stage = cast(QEMStage, self.stage)
+        gradients: dict[int, npt.NDArray[np.float64]] = {}
+        for group, seed, _, results, context in self._probe_ordered_groups(
+            x, cotangent, env
+        ):
+            param_set = self.groups.read_param_set(group)
+            if param_set is None:
+                raise ContractViolation(
+                    "Pipeline derivatives need each result to carry its parameter "
+                    "set; add a ParameterBindingStage."
+                )
+            jacobian = stage.protocol.compute_parameter_jacobian(
+                results, context, _read_parameter_values(context, env, param_set)
+            )
+            if jacobian is not None:
+                gradients[param_set] = gradients.get(param_set, 0.0) + seed @ jacobian
+        return gradients
+
+    def _probe_ordered_groups(
+        self,
+        x: npt.NDArray[np.float64],
+        cotangent: npt.NDArray[np.float64],
+        env: PipelineEnv,
+    ) -> Iterator[tuple[int, npt.NDArray[np.float64], list, list, QEMContext]]:
+        """Each group ``cotangent`` seeds: its seed, its rows and results in axis
+        order, as :meth:`QEMStage.reduce` takes them, and its unbound context."""
+        contexts = self.groups.select_entries(self.stage, self.token)
+        for group, seed, rows, children, _ in self._probe_seeded_groups(
+            x, cotangent, env
+        ):
+            ordered = sorted(zip(children, rows))
+            yield (
+                group,
+                seed,
+                [row for _, row in ordered],
+                [children[label] for label, _ in ordered],
+                contexts[group],
+            )
 
 
 class QEMStage(BundleStage):
@@ -230,8 +318,7 @@ class QEMStage(BundleStage):
             for label, ctx in zip(
                 _list_item_labels(parent_key, meta), ctxs, strict=True
             ):
-                if ctx.get("symbolic"):
-                    ctx["parameter_order"] = meta.parameters
+                ctx[_PARAMETER_ORDER] = meta.parameters
                 contexts[label] = ctx
             new_meta = meta.set_circuit_bodies(bodies)
             override = self._resolve_observable_override(ctxs)
@@ -322,40 +409,16 @@ class QEMStage(BundleStage):
             info["classical_estimate"] = round(float(weights @ classical), 6)
         return info
 
-    def _bind_symbolic_context(
+    def _bind_context(
         self, ctx: QEMContext, env: PipelineEnv, param_set: int | None
     ) -> QEMContext:
-        """``ctx`` with symbolic QuEPP weights evaluated at row ``param_set`` of
-        ``env.param_sets``.
-
-        When QuEPP runs before ParameterBindingStage, weights are stored as
-        symbolic expressions. This substitutes that row into a copy, slot by
-        ``per_obs`` slot, matching values to symbols through the circuit's own
-        parameter order.
-        """
-        if not ctx.get("symbolic"):
-            return ctx
+        """``ctx`` bound by the protocol to row ``param_set`` of
+        ``env.param_sets``; unbound when the group belongs to no parameter set."""
         if param_set is None:
-            raise ContractViolation(
-                "Symbolic QuEPP weights need the parameter set of the group being "
-                "reduced, but it belongs to none. Run ParameterBindingStage in the "
-                "pipeline so each result carries its parameter set."
-            )
-        param_values = np.asarray(env.param_sets, dtype=float)[param_set]
-        bound = dict(ctx)
-        symbols = bound.get("weight_symbols", [])
-        value_by_parameter = dict(zip(bound["parameter_order"], param_values))
-        symbol_values = [value_by_parameter[symbol] for symbol in symbols]
-        per_obs = bound.get("per_obs")
-        if per_obs:
-            bound_per_obs = []
-            for entry in per_obs:
-                bound_entry = replace(entry)
-                QuEPP._evaluate_symbolic_weights(bound_entry, symbols, symbol_values)
-                bound_per_obs.append(bound_entry)
-            bound["per_obs"] = bound_per_obs
-        bound["symbolic"] = False
-        return bound
+            return ctx
+        return self.protocol.bind_parameters(
+            ctx, _read_parameter_values(ctx, env, param_set)
+        )
 
     def reduce(
         self,
@@ -371,7 +434,7 @@ class QEMStage(BundleStage):
         ``token`` is the ``QEMContext`` of the group's input item.
         """
         ordered = [results[idx] for idx in sorted(results)]
-        ctx = self._bind_symbolic_context(token, env, key.get(PARAM_SET_AXIS))
+        ctx = self._bind_context(token, env, key.get(PARAM_SET_AXIS))
         if self._detect_per_obs(ordered[0]):
             reduced = {
                 obs_idx: self.protocol.reduce([d[obs_idx] for d in ordered], ctx)
@@ -385,6 +448,17 @@ class QEMStage(BundleStage):
         self, groups: _Groups, token: StageToken, env: PipelineEnv
     ) -> list[_Operation] | None:
         protocol = self.protocol
+        if type(protocol).compute_jacobian is not QEMProtocol.compute_jacobian:
+            layout = groups.layout
+            if not all(
+                is_vector(layout.templates[template_id])
+                for template_id in set(layout.template_ids[groups.rows].tolist())
+            ):
+                raise _DenseOnly(
+                    f"{type(protocol).__name__}'s results are not numbers or "
+                    "lists of numbers"
+                )
+            return [_ExactReduction(self, token, groups)]
         if not isinstance(protocol, ZNE) or type(protocol).reduce is not ZNE.reduce:
             raise _DenseOnly(f"{type(protocol).__name__} has no linear map of its own")
         contexts = groups.select_entries(self, token)
@@ -416,15 +490,15 @@ class QEMStage(BundleStage):
         ]
 
     def reject_derivative(self, env: PipelineEnv) -> None:
-        """Refuse QuEPP, whose weights depend on the parameters, and a protocol that
-        needs bound parameters, whose circuits change with them."""
-        if isinstance(self.protocol, QuEPP):
-            raise ContractViolation(
-                "QuEPP cannot be differentiated: its weights depend on the parameters."
-            )
-        if self.protocol.requires_bound_params:
-            raise ContractViolation(
-                f"{type(self.protocol).__name__} needs bound parameters, so "
-                "its circuits change with the parameters and it cannot be "
-                "differentiated."
-            )
+        """Refuse a protocol that refuses to be differentiated."""
+        try:
+            self.protocol.reject_derivative()
+        except ValueError as exc:
+            raise ContractViolation(str(exc)) from exc
+
+    def reject_curvature(self, env: PipelineEnv) -> None:
+        """Refuse a protocol that refuses second derivatives."""
+        try:
+            self.protocol.reject_curvature()
+        except ValueError as exc:
+            raise ContractViolation(str(exc)) from exc

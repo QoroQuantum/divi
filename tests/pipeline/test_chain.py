@@ -6,8 +6,10 @@
 ``reduce``, what it reuses, and what it refuses to compile."""
 
 import warnings
+from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 
@@ -18,8 +20,9 @@ from qiskit.circuit import Parameter, ParameterVector
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.circuits import MetaCircuit
-from divi.circuits.qem import _NoMitigation
+from divi.circuits import MetaCircuit, quepp
+from divi.circuits.qem import QEMProtocol, _NoMitigation
+from divi.circuits.quepp import QuEPP
 from divi.circuits.zne import ZNE, LinearExtrapolator, RichardsonExtrapolator
 from divi.hamiltonians.trotterization import (
     TrotterizationResult,
@@ -34,7 +37,9 @@ from divi.pipeline._chain import (
     _Pointwise,
 )
 from divi.pipeline._compilation import batch_lineage
-from divi.pipeline.abc import _read_param_set_index
+from divi.pipeline._execution import _default_execute_fn
+from divi.pipeline._layout import gather_slots
+from divi.pipeline.abc import PARAM_SET_AXIS, _read_param_set_index
 from divi.pipeline.stages import (
     CircuitSpecStage,
     DataBindingStage,
@@ -48,15 +53,23 @@ from divi.pipeline.stages import (
 )
 from divi.pipeline.stages._data_binding_stage import DATA_AXIS
 from divi.pipeline.stages._measurement_stage import MeasurementToken
-from tests._helpers import exact_match
+from divi.pipeline.stages._qem_stage import _ExactReduction
+from tests._helpers import (
+    build_two_qubit_rotation_circuit,
+    compute_central_difference_gradient,
+    exact_match,
+)
 
 from ._helpers import (
     FOUR_QUBIT_HAMILTONIAN,
+    RICHARDSON_WEIGHTS,
     DummySpecStage,
     FanoutAndSumStage,
+    MaxExtrapolator,
     build_zne_pipeline,
     fill_measurement_groups,
     histogram_execute_fn,
+    meta_from_circuit,
     meta_with_observable,
     ones_execute_fn,
     run_differentially,
@@ -552,13 +565,6 @@ def test_data_reductions_match_each_stages_own_reduce(
     assert_ops(pipeline, *ops)
 
 
-class _MaxExtrapolator:
-    """An extrapolator that is not linear in its results."""
-
-    def extrapolate(self, scale_factors, results):
-        return max(results)
-
-
 class _ShiftedZNE(ZNE):
     """A ZNE whose ``reduce`` is not the built-in one."""
 
@@ -571,7 +577,7 @@ class _ShiftedZNE(ZNE):
     [
         pytest.param(_NoMitigation(), id="no-mitigation"),
         pytest.param(
-            ZNE([1, 3, 5], extrapolator=_MaxExtrapolator()),
+            ZNE([1, 3, 5], extrapolator=MaxExtrapolator()),
             id="non-linear-extrapolator",
         ),
         pytest.param(
@@ -1054,8 +1060,96 @@ def _quartic_error(prediction: float, label: float) -> float:
     return (prediction - label) ** 4
 
 
+def _run_and_capture_chain(mocker, pipeline, env, execute_fn=histogram_execute_fn):
+    """The chain, level values and run env of ``pipeline``'s run on
+    ``execute_fn``."""
+    prepare = mocker.spy(CircuitPipeline, "_prepare_chain")
+    pipeline.run("x", env, execute_fn=execute_fn)
+    chain, values = prepare.spy_return
+    run_env = prepare.call_args.args[2]
+    mocker.stop(prepare)
+    return chain, values, run_env
+
+
 def _mean_square(values) -> float:
     return float(np.mean(values**2))
+
+
+class _ProductProtocol(QEMProtocol):
+    """Multiplies the values of two copies of the circuit, with the exact Jacobian
+    of that product."""
+
+    @property
+    def name(self) -> str:
+        return "product"
+
+    def expand(self, dag, observable=None, *, rng=None):
+        return (dag, deepcopy(dag)), {}
+
+    def reduce(self, quantum_results, context):
+        first, second = np.asarray(quantum_results, dtype=float).reshape(2, -1)
+        return (first * second).tolist()
+
+    def compute_jacobian(self, quantum_results, context):
+        first, second = np.asarray(quantum_results, dtype=float).reshape(2, -1)
+        diagonal = np.arange(len(first))
+        jacobian = np.zeros((len(first), 2, len(first)))
+        jacobian[diagonal, 0, diagonal] = second
+        jacobian[diagonal, 1, diagonal] = first
+        return jacobian.reshape(len(first), *np.shape(quantum_results))
+
+
+@pytest.mark.parametrize(
+    ("protocol", "spied", "check"),
+    [
+        pytest.param(
+            QuEPP(sampling="exhaustive", truncation_order=2, n_twirls=0),
+            (quepp, "_compute_eta"),
+            lambda spy: all(eta is not None for eta, _ in spy.spy_return_list),
+            id="quepp-follows-its-median",
+        ),
+        pytest.param(
+            _ProductProtocol(),
+            (_ProductProtocol, "compute_jacobian"),
+            lambda spy: spy.called,
+            id="custom-protocol",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("suppress_quepp_warnings")
+def test_an_exact_reduction_pulls_back_through_its_jacobian_on_sampled_results(
+    mocker, sampling_test_simulator, protocol, spied, check
+):
+    meta = meta_from_circuit(
+        build_two_qubit_rotation_circuit(),
+        observable=SparsePauliOp.from_list([("ZZ", 0.9), ("XI", 0.25), ("IZ", -0.4)]),
+    )
+    pipeline = CircuitPipeline(
+        stages=[DummySpecStage(meta=meta), QEMStage(protocol), MeasurementStage()],
+        suppress_performance_warnings=True,
+    )
+    chain, values, env = _run_and_capture_chain(
+        mocker,
+        pipeline,
+        PipelineEnv(backend=sampling_test_simulator),
+        execute_fn=_default_execute_fn,
+    )
+    spy = mocker.spy(*spied)
+    cotangent = np.random.default_rng(0).normal(size=len(values[-1]))
+
+    pulled = chain.pull_back(values, cotangent, env)[0]
+
+    assert any(isinstance(level, _ExactReduction) for level in chain.levels)
+    assert check(spy)
+    np.testing.assert_allclose(
+        pulled,
+        compute_central_difference_gradient(
+            lambda points: [cotangent @ chain.forward(p, env)[-1] for p in points],
+            values[0],
+            1e-6,
+        ),
+        atol=1e-6,
+    )
 
 
 @pytest.mark.parametrize(
@@ -1092,10 +1186,7 @@ def test_chain_derivatives_match_finite_differences_of_the_forward(
     mocker, make_sampling_env, build_case, operation
 ):
     pipeline, env = build_case(make_sampling_env)
-    prepare = mocker.spy(CircuitPipeline, "_prepare_chain")
-    pipeline.run("x", env, execute_fn=histogram_execute_fn)
-    chain, values = prepare.spy_return
-    run_env = prepare.call_args.args[2]
+    chain, values, run_env = _run_and_capture_chain(mocker, pipeline, env)
     assert any(isinstance(level, operation) for level in chain.levels)
     rng = np.random.default_rng(0)
     tangents = rng.normal(size=(2, len(values[0])))
@@ -1180,3 +1271,261 @@ def test_a_dense_stages_derivative_probes_do_not_repeat_its_warnings(
 
     assert plain >= len(_PARAM_SETS)
     assert count_warnings() == plain
+
+
+def _build_measured_blocks(chain, variance_of_key):
+    """An independent block of what the measurement stage leaves for each of its
+    rows."""
+    table = chain.measured_table
+    keys = (table.build_key(row) for row in range(table.n_rows))
+    return {(key,): variance_of_key(key) for key in keys}
+
+
+def _vary_by_scale_and_set(key):
+    """A variance that differs for every ZNE scale and parameter set."""
+    labels = dict(key)
+    return 0.01 * (1 + labels["qem_zne"] + 3 * labels[PARAM_SET_AXIS])
+
+
+def _index_by_param_set(covariances):
+    """``covariances`` keyed by their parameter set alone."""
+    return {_read_param_set_index(key): value for key, value in covariances.items()}
+
+
+def _build_zne_chain(mocker, make_sampling_env, extrapolator):
+    pipeline = _build_ansatz_pipeline(
+        QEMStage(ZNE([1, 3, 5], extrapolator=extrapolator))
+    )
+    env = make_sampling_env(1000, seed=1, param_sets=_PARAM_SETS)
+    return _run_and_capture_chain(mocker, pipeline, env)
+
+
+def test_zne_covariance_is_the_extrapolation_weights_squared(mocker, make_sampling_env):
+    chain, values, env = _build_zne_chain(
+        mocker, make_sampling_env, RichardsonExtrapolator()
+    )
+    blocks = _build_measured_blocks(chain, _vary_by_scale_and_set)
+
+    covariances = chain.propagate_covariance(values, blocks, env)
+
+    expected = np.zeros(len(_PARAM_SETS))
+    for (key,), variance in blocks.items():
+        labels = dict(key)
+        expected[labels[PARAM_SET_AXIS]] += (
+            RICHARDSON_WEIGHTS[labels["qem_zne"]] ** 2 * variance
+        )
+    assert chain.find_numerical_stage() is None
+    assert _index_by_param_set(covariances) == (
+        pytest.approx(dict(enumerate(expected)), rel=1e-12)
+    )
+
+
+def test_a_nan_block_reaches_only_the_outputs_that_read_it(mocker, make_sampling_env):
+    chain, values, env = _build_zne_chain(
+        mocker, make_sampling_env, RichardsonExtrapolator()
+    )
+    blocks = _build_measured_blocks(
+        chain, lambda key: np.nan if _read_param_set_index(key) == 1 else 0.01
+    )
+
+    covariances = chain.propagate_covariance(values, blocks, env)
+
+    by_set = _index_by_param_set(covariances)
+    assert np.isnan(by_set[1])
+    assert np.isfinite(by_set[0]) and np.isfinite(by_set[2])
+
+
+def test_a_cached_chain_propagates_the_same_covariance(mocker, make_sampling_env):
+    pipeline = _build_ansatz_pipeline(
+        QEMStage(ZNE([1, 3, 5], extrapolator=RichardsonExtrapolator()))
+    )
+
+    def propagate():
+        env = make_sampling_env(1000, seed=1, param_sets=_PARAM_SETS)
+        chain, values, run_env = _run_and_capture_chain(mocker, pipeline, env)
+        blocks = _build_measured_blocks(chain, _vary_by_scale_and_set)
+        return chain, chain.propagate_covariance(values, blocks, run_env)
+
+    first_chain, first = propagate()
+    second_chain, second = propagate()
+
+    assert second_chain is first_chain
+    assert second == first
+
+
+def test_a_numerical_dense_stage_is_named_instead_of_propagated(
+    mocker, make_sampling_env
+):
+    chain, _, _ = _build_zne_chain(mocker, make_sampling_env, MaxExtrapolator())
+
+    assert isinstance(chain.find_numerical_stage(), QEMStage)
+
+
+def test_a_squared_error_loss_matches_the_closed_form_variance(
+    mocker, make_sampling_env
+):
+    pipeline = _build_data_pipeline(
+        "mean", sample_loss=resolve_sample_loss("squared_error")
+    )
+    env = _build_data_env(make_sampling_env, labels=np.array([0.0, 0.5, 1.0]))
+    chain, values, run_env = _run_and_capture_chain(mocker, pipeline, env)
+    shot_variance = 0.04
+    blocks = _build_measured_blocks(chain, lambda _: shot_variance)
+
+    covariances = chain.propagate_covariance(values, blocks, run_env)
+
+    index = next(
+        i for i, level in enumerate(chain.levels) if isinstance(level, _Pointwise)
+    )
+    residuals = values[index] - chain.levels[index].args[0]
+    labels = chain.levels[index].labels
+    n_samples = 3
+    expected = {
+        int(label): max(
+            0.0,
+            float(
+                np.sum(
+                    4 * residuals[labels == label] ** 2 * shot_variance
+                    - 2 * shot_variance**2
+                )
+            )
+            / n_samples**2,
+        )
+        for label in np.unique(labels)
+    }
+    assert _index_by_param_set(covariances) == (pytest.approx(expected, rel=1e-10))
+
+
+_PAIR_OF_OBSERVABLES = (
+    FOUR_QUBIT_HAMILTONIAN,
+    SparsePauliOp.from_list([("ZIII", 0.7), ("IXXI", -0.4)]),
+)
+
+
+def _build_zne_pair_case(make_sampling_env, simulator):
+    pipeline = _build_ansatz_pipeline(
+        QEMStage(ZNE([1, 3, 5])), observable=_PAIR_OF_OBSERVABLES
+    )
+    env = make_sampling_env(1000, seed=1, param_sets=_PARAM_SETS)
+    return pipeline, env, histogram_execute_fn
+
+
+def _build_twirl_variance_case(make_sampling_env, simulator):
+    return *_build_twirl_case(make_sampling_env), histogram_execute_fn
+
+
+def _build_twirled_quepp_pair_case(make_sampling_env, simulator):
+    meta = meta_from_circuit(
+        build_two_qubit_rotation_circuit(),
+        observable=(
+            SparsePauliOp.from_list([("ZZ", 0.9), ("XI", 0.25), ("IZ", -0.4)]),
+            SparsePauliOp.from_list([("XX", 0.6), ("ZI", 0.3)]),
+        ),
+    )
+    pipeline = CircuitPipeline(
+        stages=[
+            DummySpecStage(meta=meta),
+            QEMStage(QuEPP(sampling="exhaustive", truncation_order=2, n_twirls=0)),
+            PauliTwirlStage(n_twirls=2, seed=1),
+            MeasurementStage(),
+        ],
+        suppress_performance_warnings=True,
+    )
+    return pipeline, PipelineEnv(backend=simulator), _default_execute_fn
+
+
+def _build_blocks_by_param_set(chain):
+    """One block per parameter set over all of its measured rows, with a random
+    covariance, so every number of a set covaries with the others."""
+    table, layout = chain.measured_table, chain.measured_layout
+    keys_by_set = defaultdict(list)
+    for row in range(table.n_rows):
+        key = table.build_key(row)
+        keys_by_set[_read_param_set_index(key)].append((key, layout.sizes[row]))
+    rng = np.random.default_rng(5)
+    blocks = {}
+    for members in keys_by_set.values():
+        size = sum(int(row_size) for _, row_size in members)
+        spread = rng.normal(size=(size, size)) * 0.03
+        blocks[tuple(key for key, _ in members)] = spread @ spread.T
+    return blocks
+
+
+@pytest.mark.parametrize(
+    "build_case",
+    [
+        pytest.param(_build_zne_pair_case, id="zne-pair-of-observables"),
+        pytest.param(_build_twirl_variance_case, id="twirls"),
+        pytest.param(_build_twirled_quepp_pair_case, id="twirled-quepp-pair"),
+    ],
+)
+@pytest.mark.usefixtures("suppress_quepp_warnings")
+def test_covariance_is_the_measured_covariance_through_the_jacobian(
+    mocker, make_sampling_env, sampling_test_simulator, build_case
+):
+    pipeline, env, execute_fn = build_case(make_sampling_env, sampling_test_simulator)
+    chain, values, run_env = _run_and_capture_chain(
+        mocker, pipeline, env, execute_fn=execute_fn
+    )
+    blocks = _build_blocks_by_param_set(chain)
+    stop = chain.measured_level
+
+    covariances = chain.propagate_covariance(values, blocks, run_env)
+
+    jacobian = compute_central_difference_gradient(
+        lambda points: [
+            _chain._apply_in_turn(chain.levels[stop:], x, run_env)[-1] for x in points
+        ],
+        values[stop],
+        1e-6,
+    )
+    table = chain.measured_table
+    row_of = {frozenset(table.build_key(row)): row for row in range(table.n_rows)}
+    measured = np.zeros((len(values[stop]),) * 2)
+    for keys, covariance in blocks.items():
+        rows = np.array([row_of[frozenset(key)] for key in keys])
+        numbers = gather_slots(chain.measured_layout, rows)
+        measured[np.ix_(numbers, numbers)] = covariance
+    expected = jacobian @ measured @ jacobian.T
+    offsets = chain.layout.offsets
+    assert chain.find_numerical_stage() is None
+    for row in range(chain.table.n_rows):
+        numbers = slice(int(offsets[row]), int(offsets[row + 1]))
+        np.testing.assert_allclose(
+            np.atleast_2d(covariances[chain.table.build_key(row)]),
+            expected[numbers, numbers],
+            rtol=1e-6,
+            atol=1e-10,
+        )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        pytest.param(
+            lambda blocks: dict(list(blocks.items())[1:]),
+            "No shot-noise variance for result {key!r}.",
+            id="missing",
+        ),
+        pytest.param(
+            lambda blocks: {keys: np.eye(2) for keys in blocks},
+            "The shot-noise variance of results {keys!r} has shape (2, 2), but "
+            "they hold 1 numbers.",
+            id="wrong-shape",
+        ),
+    ],
+)
+def test_blocks_that_do_not_match_the_measured_rows_are_refused(
+    mocker, make_sampling_env, change, message
+):
+    chain, values, env = _build_zne_chain(
+        mocker, make_sampling_env, RichardsonExtrapolator()
+    )
+    blocks = _build_measured_blocks(chain, lambda _: 0.01)
+    (first,) = next(iter(blocks))
+
+    with pytest.raises(
+        ContractViolation,
+        match=exact_match(message.format(key=first, keys=(first,))),
+    ):
+        chain.propagate_covariance(values, change(blocks), env)

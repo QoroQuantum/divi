@@ -23,7 +23,6 @@ from divi.hamiltonians import BinaryPolynomialProblem
 from divi.hamiltonians._polynomial import _compute_hard_cvar_energy_jit
 from divi.hamiltonians._term_ops import ObservableLike
 from divi.pipeline import CircuitPreprocessor, ResultFormat, cost_preprocessor
-from divi.pipeline._numerical_derivatives import compute_numeric_loss_curvature
 from divi.pipeline.stages import MeasurementStage
 from divi.qprog import VariationalQuantumAlgorithm
 from divi.qprog.mixins import (
@@ -134,6 +133,14 @@ def _soft_relaxation(
     ``exp(-2|u|)``."""
     decay = np.exp(-2.0 * np.abs(u))
     return np.where(u >= 0, 1.0, decay) / (1.0 + decay), decay
+
+
+#: First step of the central differences of an objective's gradient.
+_CURVATURE_STEP = 1e-5
+#: Most steps tried, each a tenth of the last, before the smallest is kept.
+_CURVATURE_REFINEMENTS = 7
+#: Relative agreement of two estimates in turn that ends the refinement.
+_CURVATURE_RTOL = 1e-6
 
 
 class PCEObjective:
@@ -611,22 +618,14 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         *,
         shots: int | None = None,
         estimator_samples: int | Sequence[int] | None = None,
-        collect_variance: bool = False,
         **kwargs,
     ) -> dict[int, float]:
         """Score every parameter set with the objective.
 
         Raises:
-            ValueError: If shot-noise variances are requested (PCE's loss is a
-                non-linear function of the measurements), or a
-                :class:`SampleObjective` meets an expectation-value backend.
+            ValueError: If a :class:`SampleObjective` meets an expectation-value
+                backend.
         """
-        if collect_variance:
-            raise ValueError(
-                "PCE does not provide shot-noise variances of its loss, so "
-                "shot-adaptive optimizers (RosalinOptimizer, QUIVEROptimizer "
-                "with adaptive shots) cannot drive it."
-            )
         objective = self.objective
         if isinstance(objective, SampleObjective):
             if self.backend.supports_expval:
@@ -648,13 +647,40 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 for idx, histogram in histograms.items()
             }
         param_sets = np.atleast_2d(np.asarray(param_sets, dtype=np.float64))
-        expectations = self._variable_expectations(
-            param_sets, shots=shots, estimator_samples=estimator_samples
+        values = self.evaluate(
+            param_sets,
+            self.cost_preprocessor(),
+            shots=shots,
+            estimator_samples=estimator_samples,
         )
         self._cost_expectations = {
-            _params_key(row): z for row, z in zip(param_sets, expectations)
+            _params_key(row): np.atleast_1d(np.asarray(values[idx], dtype=np.float64))
+            for idx, row in enumerate(param_sets)
         }
-        return self._score_losses(dict(enumerate(expectations)))[0]
+        return self._score_losses(values)[0]
+
+    def _evaluate_cost_variances(
+        self,
+        param_sets: np.ndarray,
+        *,
+        shots: int | None = None,
+        estimator_samples: int | Sequence[int] | None = None,
+    ) -> tuple[dict[int, float], dict[int, float]]:
+        """Each parameter set's score and its shot-noise variance.
+
+        Raises:
+            ValueError: If the objective scores samples.
+        """
+        if isinstance(self.objective, SampleObjective):
+            raise ValueError(
+                f"PCE with {type(self.objective).__name__} does not provide "
+                "shot-noise variances of its loss, so shot-adaptive "
+                "optimizers (RosalinOptimizer, QUIVEROptimizer with adaptive "
+                "shots) cannot drive it."
+            )
+        return super()._evaluate_cost_variances(
+            param_sets, shots=shots, estimator_samples=estimator_samples
+        )
 
     def _score_losses(
         self, values: Mapping[int, Any]
@@ -678,11 +704,31 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self, value: Any, jacobian: npt.NDArray[np.float64]
     ) -> npt.NDArray[np.float64]:
         """The objective's curvature in the variables' expectations, carried
-        through their Jacobian."""
+        through their Jacobian: central differences of its gradient along each
+        column, the step shrunk tenfold until two estimates in turn agree."""
         objective = self._differentiable_objective()
-        return compute_numeric_loss_curvature(
-            lambda z: objective.score(z, self.problem), np.atleast_1d(value), jacobian.T
-        )
+        z = np.atleast_1d(np.asarray(value, dtype=np.float64))
+        norms = np.linalg.norm(jacobian, axis=0)
+        units = jacobian / np.where(norms > 0, norms, 1.0)
+        step, previous = _CURVATURE_STEP, None
+        for _ in range(_CURVATURE_REFINEMENTS):
+            curved = norms * np.column_stack(
+                [
+                    (
+                        objective.gradient(z + step * unit, self.problem)
+                        - objective.gradient(z - step * unit, self.problem)
+                    )
+                    / (2 * step)
+                    for unit in units.T
+                ]
+            ).reshape(len(z), -1)
+            scale = float(np.abs(curved).max(initial=0.0))
+            if previous is not None and np.allclose(
+                curved, previous, rtol=_CURVATURE_RTOL, atol=_CURVATURE_RTOL * scale
+            ):
+                break
+            step, previous = step / 10, curved
+        return jacobian.T @ curved
 
     def _build_loss_seeds(self, param_sets: npt.NDArray[np.float64]) -> Any:
         """The seeds of the objective's derivative, as the base program builds

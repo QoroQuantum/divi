@@ -35,7 +35,7 @@ from scipy.optimize import minimize
 from scipy.stats import norm
 
 from divi._warnings import find_outside_divi_stacklevel
-from divi.pipeline import CircuitPreprocessor, ResultFormat
+from divi.pipeline import CircuitPreprocessor
 from divi.pipeline._grouping import _compute_measurement_groups
 from divi.pipeline._shot_distribution import _weighted_distribution
 from divi.qprog._early_stopping import CONVERGENCE_REASONS, EarlyStopping, StopReason
@@ -795,8 +795,7 @@ class AdaptVQE(VQE):
             TypeError: If ``ansatz``, ``n_layers`` or ``max_iterations`` is
                 passed.
             ValueError: If an option is out of range, or a sampling backend gets
-                ``shot_distribution="weighted_random"``, a shadow grouping or an
-                error-mitigation protocol.
+                ``shot_distribution="weighted_random"`` or a shadow grouping.
         """
         for fixed, replacement in (
             ("ansatz", "pool"),
@@ -861,12 +860,6 @@ class AdaptVQE(VQE):
                     "AdaptVQE on a sampling backend measures by commuting groups; "
                     f"grouping_strategy={self._grouping_strategy!r} is not "
                     "supported."
-                )
-            if self._build_mitigation_stages(ResultFormat.EXPVALS):
-                raise ValueError(
-                    "AdaptVQE on a sampling backend takes its uncertainties from "
-                    "the measurement counts, which error mitigation does not "
-                    "carry; pass no qem_protocol."
                 )
 
     @property
@@ -1001,11 +994,22 @@ class AdaptVQE(VQE):
         self, preprocessor: CircuitPreprocessor, params, shots: int
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """Values and covariance of a preprocessor's observables at ``params``,
-        measured with ``shots`` in total."""
+        measured with ``shots`` in total.
+
+        Raises:
+            ValueError: If the measurement gives no shot-noise covariance.
+        """
         values, covariances = self.evaluate(
             np.atleast_2d(params), preprocessor, shots=shots, return_variance=True
         )
-        return np.asarray(values[0], dtype=np.float64), np.atleast_2d(covariances[0])
+        covariance = np.atleast_2d(covariances[0])
+        if not np.isfinite(covariance).all():
+            raise ValueError(
+                "AdaptVQE on a sampling backend screens candidates by the "
+                "shot-noise covariance of its estimates, which this program's "
+                "measurement does not give; the preceding warning says why."
+            )
+        return np.asarray(values[0], dtype=np.float64), covariance
 
     def _find_max_gradient(self, gradients: npt.NDArray[np.float64]) -> float:
         """The largest candidate gradient magnitude, ``0`` with no candidates."""

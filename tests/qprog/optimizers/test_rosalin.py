@@ -13,7 +13,7 @@ from qiskit.quantum_info import SparsePauliOp
 
 from divi.pipeline import ContractViolation
 from divi.qprog import ParameterSpace, StopReason
-from divi.qprog.algorithms import QNN, VQE, AngleEmbedding, GenericLayerAnsatz
+from divi.qprog.algorithms import PCE, QNN, VQE, AngleEmbedding, GenericLayerAnsatz
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import RosalinOptimizer
 from divi.qprog.optimizers._rosalin import (
@@ -21,7 +21,7 @@ from divi.qprog.optimizers._rosalin import (
     _compute_icans_shots_and_gains,
     _fit_shots_to_budget,
 )
-from divi.qprog.problems import HamiltonianProblem
+from divi.qprog.problems import BinaryOptimizationProblem, HamiltonianProblem
 from tests._helpers import exact_match
 from tests.qprog._helpers import build_unknown_frequencies_message
 from tests.qprog.optimizers._checkpointing_contracts import (
@@ -575,6 +575,27 @@ def test_rosalin_rejects_an_analytic_backend(dummy_expval_backend):
             "Random estimator sampling requires a sampling backend; "
             f"{type(dummy_expval_backend).__name__} computes expectation values "
             "analytically and does not consume shots."
+        ),
+    ):
+        program.dry_run()
+
+
+def test_rosalin_rejects_a_loss_that_is_not_linear_in_the_measurements(
+    sampling_test_simulator,
+):
+    program = PCE(
+        problem=BinaryOptimizationProblem(np.array([[1.0, 0.2], [0.2, 2.0]])),
+        ansatz=GenericLayerAnsatz([RYGate]),
+        optimizer=_rosalin(),
+        backend=sampling_test_simulator,
+    )
+
+    with pytest.raises(
+        ContractViolation,
+        match=exact_match(
+            "RosalinOptimizer applies the parameter-shift rule to the loss, but "
+            "PCE's loss is not linear in the measured expectation values. Use "
+            "SPSAOptimizer or a gradient-free optimizer."
         ),
     ):
         program.dry_run()

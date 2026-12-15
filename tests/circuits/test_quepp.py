@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import stim
 from qiskit import QuantumCircuit
-from qiskit.circuit import Parameter, ParameterExpression
+from qiskit.circuit import Parameter, ParameterExpression, ParameterVector
 from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
@@ -30,6 +30,8 @@ from divi.circuits.quepp import (
     _build_clifford_segments,
     _build_path_dag,
     _coerce_angle,
+    _compute_eta,
+    _compute_eta_slopes,
     _decompose_controlled_rotations,
     _enumerate_paths_dfs,
     _extract_rotation_gates,
@@ -48,7 +50,12 @@ from divi.circuits.quepp import (
 )
 from divi.pipeline import CircuitPipeline, PipelineEnv
 from divi.pipeline.stages import CircuitSpecStage, MeasurementStage, QEMStage
-from tests._helpers import exact_match, same_unitary
+from tests._helpers import (
+    build_two_qubit_rotation_circuit,
+    compute_central_difference_gradient,
+    exact_match,
+    same_unitary,
+)
 from tests.pipeline._helpers import DummySpecStage, meta_from_circuit
 
 _Z0 = SparsePauliOp("Z")
@@ -1311,7 +1318,6 @@ class TestSymbolicExpand:
         p = QuEPP(sampling="exhaustive", truncation_order=1, n_twirls=0)
         _, ctx = p.expand(circuit_to_dag(qc), obs)
         assert ctx.get("symbolic") is True
-        assert [str(s) for s in ctx["weight_symbols"]] == ["theta"]
 
     @pytest.mark.usefixtures("suppress_quepp_warnings")
     def test_weights_are_parameter_expressions(self):
@@ -1370,8 +1376,7 @@ class TestSymbolicExpand:
         _, symbolic_ctx = quepp.expand(
             circuit_to_dag(_mixed_rx_qc(theta, symbolic_first)), _Z0
         )
-        (entry,) = symbolic_ctx["per_obs"]
-        QuEPP._evaluate_symbolic_weights(entry, symbolic_ctx["weight_symbols"], [0.5])
+        (entry,) = quepp.bind_parameters(symbolic_ctx, {theta: 0.5})["per_obs"]
         _, bound_ctx = quepp.expand(
             circuit_to_dag(_mixed_rx_qc(0.5, symbolic_first)), _Z0
         )
@@ -1380,35 +1385,47 @@ class TestSymbolicExpand:
         )
 
 
-class TestEvaluateSymbolicWeights:
+class TestBindParameters:
+    @staticmethod
+    def _build_symbolic_ctx(weights) -> dict:
+        return {
+            "per_obs": [_reduce_entry(np.ones(len(weights)), weights)],
+            "symbolic": True,
+        }
+
     def test_substitutes_concrete_values(self):
         theta = Parameter("theta_eval")
-        # Build ParameterExpression weights: cos(theta) and sin(theta).
-        cos_w = theta.cos()
-        sin_w = theta.sin()
-        entry = _reduce_entry(
-            np.array([1.0, 1.0]), np.array([cos_w, sin_w], dtype=object)
+        ctx = self._build_symbolic_ctx(
+            np.array([theta.cos(), theta.sin()], dtype=object)
         )
-        QuEPP._evaluate_symbolic_weights(entry, [theta], np.array([0.0]))
-        assert entry.weights[0] == pytest.approx(1.0)
-        assert entry.weights[1] == pytest.approx(0.0)
+
+        bound = QuEPP(n_twirls=0).bind_parameters(ctx, {theta: 0.0})
+
+        np.testing.assert_allclose(bound["per_obs"][0].weights, [1.0, 0.0])
+        assert bound["symbolic"] is False
 
     def test_passes_concrete_weights_through(self):
         theta = Parameter("theta_mixed")
-        entry = _reduce_entry(
-            np.array([1.0, 1.0]), np.array([0.5, theta.cos()], dtype=object)
-        )
-        QuEPP._evaluate_symbolic_weights(entry, [theta], np.array([0.0]))
-        np.testing.assert_allclose(entry.weights, [0.5, 1.0])
+        ctx = self._build_symbolic_ctx(np.array([0.5, theta.cos()], dtype=object))
 
-    def test_rejects_full_context(self):
-        theta = Parameter("theta_full_ctx")
-        ctx = {
-            "per_obs": [_reduce_entry(np.array([1.0]), np.array([theta.cos()]))],
-            "symbolic": True,
-        }
-        with pytest.raises(TypeError, match="per_obs entry"):
-            QuEPP._evaluate_symbolic_weights(ctx, [theta], np.array([0.0]))
+        bound = QuEPP(n_twirls=0).bind_parameters(ctx, {theta: 0.0})
+
+        np.testing.assert_allclose(bound["per_obs"][0].weights, [0.5, 1.0])
+
+    def test_leaves_the_context_it_binds_unchanged(self):
+        theta = Parameter("theta_kept")
+        weights = np.array([theta.cos()], dtype=object)
+        ctx = self._build_symbolic_ctx(weights)
+
+        QuEPP(n_twirls=0).bind_parameters(ctx, {theta: 0.0})
+
+        assert ctx["symbolic"] is True
+        assert ctx["per_obs"][0].weights is weights
+
+    def test_returns_a_bound_context_itself(self):
+        ctx = {"per_obs": [], "symbolic": False}
+
+        assert QuEPP(n_twirls=0).bind_parameters(ctx, {}) is ctx
 
 
 def _rx_qc(angle: float) -> QuantumCircuit:
@@ -1421,16 +1438,6 @@ def _rx_qc(angle: float) -> QuantumCircuit:
 def _exact_expval(simulator, qc: QuantumCircuit, obs: SparsePauliOp) -> float:
     """Exact expectation value, for a simulator in expectation-value mode."""
     return simulator.expectation_value(qc, obs)
-
-
-def _two_qubit_qc() -> QuantumCircuit:
-    """A 2-qubit circuit with several non-commuting rotations."""
-    qc = QuantumCircuit(2)
-    qc.ry(0.9, 0)
-    qc.rz(0.37, 1)
-    qc.cx(0, 1)
-    qc.rx(0.21, 0)
-    return qc
 
 
 def _cpt_estimate(qc: QuantumCircuit, obs: SparsePauliOp, **protocol_kwargs) -> float:
@@ -1455,7 +1462,7 @@ class TestCPTMultiTermObservables:
         """``⟨cP⟩ = c⟨P⟩``. A coefficient folded into both the path weight and the
         Clifford expectation scales the estimate by ``c²``, which unit coefficients
         hide."""
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         obs = SparsePauliOp.from_list([("ZI", coeff)])
         assert _cpt_estimate(qc, obs) == pytest.approx(
             _exact_expval(default_test_simulator, qc, obs), rel=1e-9
@@ -1465,7 +1472,7 @@ class TestCPTMultiTermObservables:
     def test_cpt_of_a_sum_is_the_sum_of_the_terms(self, default_test_simulator):
         """Linearity, with unit coefficients so only the cross terms can break it:
         paths from one term must not be weighted by another term's expectation."""
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         terms = [("ZI", 1.0), ("IZ", 1.0)]
         whole = _cpt_estimate(qc, SparsePauliOp.from_list(terms))
         per_term = sum(
@@ -1481,7 +1488,7 @@ class TestCPTMultiTermObservables:
     def test_cpt_recovers_a_realistic_hamiltonian(self, default_test_simulator):
         """Several terms, none of unit magnitude — the shape of every chemistry and
         QUBO Hamiltonian, and the case no accuracy test covered."""
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         obs = SparsePauliOp.from_list(
             [("ZI", 0.7), ("IZ", -0.4), ("ZZ", 0.9), ("XI", 0.25)]
         )
@@ -1704,19 +1711,19 @@ class TestComputeEta:
     def test_uses_median_ratio_with_valid_mask(self):
         classical = np.array([1.0, 0.0, -2.0, 4.0])
         noisy = np.array([0.8, 999.0, -1.0, 2.4])
-        eta, reason = QuEPP.compute_eta(classical, noisy, min_eta=0.1)
+        eta, reason = _compute_eta(classical, noisy, min_eta=0.1)
         assert eta == pytest.approx(0.6)
         assert reason is None
 
     def test_returns_none_when_all_classical_values_are_near_zero(self):
         classical = np.array([0.0, 1e-14, -1e-15])
         noisy = np.array([0.5, 0.2, -0.1])
-        assert QuEPP.compute_eta(classical, noisy, min_eta=0.1) == (None, "no_signal")
+        assert _compute_eta(classical, noisy, min_eta=0.1) == (None, "no_signal")
 
     def test_returns_none_when_eta_is_below_threshold(self):
         classical = np.array([1.0, -2.0, 4.0])
         noisy = np.array([0.09, -0.18, 0.36])
-        assert QuEPP.compute_eta(classical, noisy, min_eta=0.1) == (
+        assert _compute_eta(classical, noisy, min_eta=0.1) == (
             None,
             "below_floor",
         )
@@ -1727,8 +1734,181 @@ class TestComputeEta:
         ids=["classical_at_cutoff", "eta_at_floor"],
     )
     def test_boundaries_are_rejected(self, classical, noisy, expected):
-        result = QuEPP.compute_eta(np.array([classical]), np.array([noisy]), 0.1)
+        result = _compute_eta(np.array([classical]), np.array([noisy]), 0.1)
         assert result == expected
+
+    @pytest.mark.parametrize("n_entries", [4, 5], ids=["even", "odd"])
+    def test_tied_middle_ratios_share_the_median_slope_equally(self, n_entries):
+        classical = np.linspace(0.5, 2.0, n_entries)
+
+        slopes = _compute_eta_slopes(classical, 0.9 * classical)
+
+        np.testing.assert_allclose(
+            slopes * classical, np.full(n_entries, 1 / n_entries)
+        )
+
+
+def _build_damped_results(dags, ctx, damping, spread):
+    """Random results for an expansion, its path rows the classical values damped
+    by ``damping`` and jittered by up to ``spread``."""
+    rng = np.random.default_rng(0)
+    results = rng.uniform(-1, 1, size=(len(dags), len(ctx[OBSERVABLE_OVERRIDE])))
+    for entry in ctx["per_obs"]:
+        rows = entry.dag_indices[ctx["ensemble_start"] :]
+        results[rows, entry.entry_slots] = (
+            damping
+            * entry.classical_values
+            * rng.uniform(1 - spread, 1 + spread, len(rows))
+        )
+    return results
+
+
+def _differentiate_reduce(protocol: QuEPP, results: np.ndarray, ctx) -> np.ndarray:
+    """``protocol.reduce``'s derivative in each number of ``results``, by central
+    differences, shaped ``(n_observables, *results.shape)``."""
+    return compute_central_difference_gradient(
+        lambda points: [
+            protocol.reduce(point.reshape(results.shape), ctx) for point in points
+        ],
+        results.ravel(),
+        1e-6,
+    ).reshape(len(ctx["per_obs"]), *results.shape)
+
+
+@pytest.mark.usefixtures("suppress_quepp_warnings")
+class TestComputeJacobian:
+    """QuEPP's exact Jacobian against central differences of its own ``reduce``."""
+
+    @pytest.mark.parametrize(
+        "damping", [0.8, 0.05], ids=["eta_usable", "eta_below_floor"]
+    )
+    @pytest.mark.parametrize(
+        "observables",
+        [
+            (
+                SparsePauliOp.from_list(
+                    [("ZI", 0.7), ("IZ", -0.4), ("ZZ", 0.9), ("XI", 0.25), ("II", 0.3)]
+                ),
+                _Z0Z1,
+            ),
+            (_Z0Z1,),
+        ],
+        ids=["multi_term", "scalar_rows"],
+    )
+    def test_matches_central_differences_of_an_expanded_circuit(
+        self, damping, observables
+    ):
+        protocol = QuEPP(sampling="exhaustive", truncation_order=2, n_twirls=0)
+        dags, ctx = protocol.expand(
+            circuit_to_dag(build_two_qubit_rotation_circuit()), observables
+        )
+        results = _build_damped_results(dags, ctx, damping, spread=0.1)
+        results = results if results.shape[1] > 1 else results[:, 0]
+
+        np.testing.assert_allclose(
+            protocol.compute_jacobian(results, ctx),
+            _differentiate_reduce(protocol, results, ctx),
+            atol=1e-6,
+        )
+
+    @pytest.mark.parametrize(
+        "classical, ensemble, n_rotations, target_slots, dag_indices",
+        [
+            ([1.0, -2.0, 0.5, 1.5, -0.7], 0.8, 2, [0, 1], [0, 1, 2, 3, 4, 5]),
+            ([1.0, -2.0, 0.5, 1.5, -0.7, 0.9], 0.8, 2, [0, 1], [0, 1, 2, 3, 4, 5, 6]),
+            ([1.0, 0.0, 0.5, 1e-13, -0.7], 0.8, 2, [0, 1], [0, 1, 2, 3, 4, 5]),
+            ([1.0, -2.0, 0.5, 1.5, -0.7], -0.8, 2, [0, 1], [0, 1, 2, 3, 4, 5]),
+            ([0.0, 1e-13, 0.0], 0.8, 2, [0, 1], [0, 1, 2, 3]),
+            ([1.0, -2.0, 0.5], 0.8, 0, [0, 1], [0, 1, 2, 3]),
+            ([1.0, -2.0, 0.5], 0.8, 2, [], [0, 1, 2, 3]),
+            ([1.0, -2.0, 0.5, 1.5], 0.8, 2, [0, 1], [0, 1, 2, 1, 3]),
+        ],
+        ids=[
+            "odd_count",
+            "even_count",
+            "classical_below_floor_skipped",
+            "eta_negative",
+            "no_signal",
+            "no_rotations",
+            "no_target_terms",
+            "shared_ensemble_slot",
+        ],
+    )
+    def test_matches_central_differences_in_every_branch(
+        self, classical, ensemble, n_rotations, target_slots, dag_indices
+    ):
+        classical = np.asarray(classical)
+        n_entries = len(classical)
+        entry_slots = [index % 2 for index in range(n_entries)]
+        entry = _ObservableCPT(
+            weights=np.linspace(0.3, 1.1, n_entries),
+            classical_values=classical,
+            dag_indices=dag_indices,
+            entry_slots=entry_slots,
+            target_slots=target_slots,
+        )
+        ctx = _reduce_ctx([entry], n_paths=n_entries, n_rotations=n_rotations)
+        rng = np.random.default_rng(1)
+        results = rng.uniform(-1, 1, size=(max(dag_indices) + 1, 2))
+        for row, slot, value in zip(dag_indices[1:], entry_slots, classical):
+            results[row, slot] = ensemble * value * rng.uniform(0.9, 1.1)
+        protocol = QuEPP(n_twirls=0)
+
+        np.testing.assert_allclose(
+            protocol.compute_jacobian(results, ctx),
+            _differentiate_reduce(protocol, results, ctx),
+            atol=1e-6,
+        )
+
+
+@pytest.mark.usefixtures("suppress_quepp_warnings")
+class TestComputeParameterJacobian:
+    """QuEPP's derivative in the circuit's parameters through its symbolic path
+    weights against central differences of ``reduce`` at fixed results."""
+
+    @staticmethod
+    def _expand_symbolic():
+        angles = ParameterVector("t", 6)
+        qc = QuantumCircuit(2)
+        qc.ry(2 * angles[0], 0)
+        qc.ry(angles[1], 1)
+        qc.cx(0, 1)
+        qc.rx(angles[2] - 0.3, 0)
+        qc.ry(angles[3], 1)
+        qc.cx(1, 0)
+        qc.rz(angles[4], 0)
+        qc.rx(angles[5], 1)
+        protocol = QuEPP(truncation_order=2, n_twirls=0)
+        observable = SparsePauliOp.from_list([("ZZ", 0.9), ("XI", 0.3), ("IY", -0.5)])
+        dags, ctx = protocol.expand(circuit_to_dag(qc), (observable,))
+        return protocol, dags, ctx, angles
+
+    @pytest.mark.parametrize(
+        "damping, nonzero",
+        [(0.8, True), (0.05, False)],
+        ids=["eta_usable", "eta_below_floor"],
+    )
+    def test_matches_central_differences_in_the_parameters(self, damping, nonzero):
+        protocol, dags, ctx, angles = self._expand_symbolic()
+        point = np.array([0.3, 0.7, -0.4, 0.2, 0.9, -0.6])
+        results = _build_damped_results(dags, ctx, damping, spread=0.2)
+
+        jacobian = protocol.compute_parameter_jacobian(
+            results, ctx, dict(zip(angles, point))
+        )
+
+        expected = compute_central_difference_gradient(
+            lambda points: [
+                protocol.reduce(
+                    results, protocol.bind_parameters(ctx, dict(zip(angles, p)))
+                )
+                for p in points
+            ],
+            point,
+            1e-6,
+        )
+        np.testing.assert_allclose(jacobian, expected, atol=1e-6)
+        assert (np.abs(jacobian).max() > 1e-3) == nonzero
 
 
 def _shallow_circuit_warning(k: int, n_rotations: int, ratio: str) -> str:
@@ -1864,7 +2044,7 @@ def test_default_options():
     starved = SparsePauliOp.from_list([("ZZ", 0.99), ("ZI", 0.01)])
     with pytest.warns(UserWarning) as record:
         QuEPP(sampling="montecarlo", n_twirls=0).dry_expand(
-            circuit_to_dag(_two_qubit_qc()), starved
+            circuit_to_dag(build_two_qubit_rotation_circuit()), starved
         )
     assert _STARVATION_AT_200_SAMPLES in [str(w.message) for w in record]
 
@@ -1929,10 +2109,12 @@ def test_numpy_integer_options_are_stored_as_plain_ints():
 
 
 def _montecarlo_weights(seed: int | None, rng_seed: int | None = None) -> np.ndarray:
-    """Path weights of a Monte Carlo expansion of :func:`_two_qubit_qc`."""
+    """Path weights of a Monte Carlo expansion of the two-qubit rotation circuit."""
     protocol = QuEPP(sampling="montecarlo", n_samples=30, seed=seed, n_twirls=0)
     rng = None if rng_seed is None else np.random.default_rng(rng_seed)
-    _, ctx = protocol.expand(circuit_to_dag(_two_qubit_qc()), _Z0Z1, rng=rng)
+    _, ctx = protocol.expand(
+        circuit_to_dag(build_two_qubit_rotation_circuit()), _Z0Z1, rng=rng
+    )
     return ctx["per_obs"][0].weights
 
 
@@ -1998,7 +2180,7 @@ def test_dry_expand_preview_keeps_montecarlo_warnings():
     obs = SparsePauliOp.from_list([("ZZ", 1.0), ("ZI", 0.001)])
     protocol = QuEPP(sampling="montecarlo", n_samples=50, seed=1, n_twirls=0)
     with pytest.warns(UserWarning) as record:
-        protocol.dry_expand(circuit_to_dag(_two_qubit_qc()), obs)
+        protocol.dry_expand(circuit_to_dag(build_two_qubit_rotation_circuit()), obs)
     assert any(
         str(w.message).startswith(
             "QuEPP Monte Carlo: with n_samples=50 across 2 Pauli terms"
@@ -2439,7 +2621,7 @@ class TestQuEPPMultiTermUnderNonUniformNoise:
     def test_a_constant_shifts_the_mitigated_energy_exactly(
         self, default_test_simulator, protocol
     ):
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         obs = self._hamiltonian()
         factors = [0.88, 0.94, 0.9, 0.85]
 
@@ -2464,11 +2646,14 @@ class TestQuEPPMultiTermUnderNonUniformNoise:
             warnings.simplefilter("error")
             warnings.filterwarnings("ignore", message="QuEPP: truncation order")
             mitigated = self._mitigated_under_noise(
-                default_test_simulator, _two_qubit_qc(), constant, [0.9]
+                default_test_simulator,
+                build_two_qubit_rotation_circuit(),
+                constant,
+                [0.9],
             )
             _, ctx = QuEPP(
                 sampling="exhaustive", truncation_order=5, n_twirls=0
-            ).expand(circuit_to_dag(_two_qubit_qc()), (constant,))
+            ).expand(circuit_to_dag(build_two_qubit_rotation_circuit()), (constant,))
 
         assert mitigated == 2.5
         assert ctx[OBSERVABLE_OVERRIDE] == (constant,)
@@ -2481,7 +2666,7 @@ class TestQuEPPMultiTermUnderNonUniformNoise:
         ``T - N`` vanishes, so this isolates the classical CPT reconstruction
         from the η rescale.
         """
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         obs = self._hamiltonian()
         mitigated = self._mitigated_under_noise(default_test_simulator, qc, obs, [1.0])
         assert mitigated == pytest.approx(
@@ -2492,7 +2677,7 @@ class TestQuEPPMultiTermUnderNonUniformNoise:
         self, default_test_simulator
     ):
         """Mitigation must move the estimate toward exact, not away from it."""
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         obs = self._hamiltonian()
         exact = _exact_expval(default_test_simulator, qc, obs)
         factors = [0.88, 0.94, 0.9, 0.85, 0.92, 0.87, 0.95]
@@ -2510,7 +2695,7 @@ class TestQuEPPMultiTermUnderNonUniformNoise:
         A coefficient applied twice makes this quadratic; an absolute
         coefficient threshold makes it non-monotonic.
         """
-        qc = _two_qubit_qc()
+        qc = build_two_qubit_rotation_circuit()
         obs = self._hamiltonian()
         factors = [0.88, 0.94, 0.9, 0.85]
         base = self._mitigated_under_noise(default_test_simulator, qc, obs, factors)

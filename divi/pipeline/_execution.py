@@ -37,6 +37,7 @@ from ._compilation import (
     _compile_batch,
 )
 from .abc import (
+    PARAM_SET_AXIS,
     ChildResults,
     ContractViolation,
     MetaCircuitBatch,
@@ -200,16 +201,18 @@ def _default_execute_fn(
             "or use a backend that sets resolves_parameters."
         )
 
-    payloads, lineage_by_label, submit_kwargs = _lower_batch(
+    payloads, lineage_by_label, submit_kwargs, copies = _lower_batch(
         trace.final_batch, env, trace.env_artifacts
     )
     result = backend.submit_circuits(
         payloads, cancellation_event=env.cancellation_event, **submit_kwargs
     )
     entries = _await_completed_entries(result, env, payloads, submit_kwargs)
-    return _collapse_to_parent_results(
-        {entry["label"]: entry["results"] for entry in entries}, lineage_by_label
-    )
+    results = {entry["label"]: entry["results"] for entry in entries}
+    results |= {
+        label: results[source] for label, source in copies.items() if source in results
+    }
+    return _collapse_to_parent_results(results, lineage_by_label)
 
 
 def _resolve_vjp_circuit(
@@ -267,7 +270,7 @@ def _execute_vjp(
     """
     measured, artifacts = circuit
     ham_ops = artifacts["ham_ops"]
-    payloads, lineage_by_label, submit_kwargs = _lower_batch(
+    payloads, lineage_by_label, submit_kwargs, _ = _lower_batch(
         binding._run_qasm_payloads(measured), env, artifacts
     )
     (node,) = measured.values()
@@ -338,7 +341,7 @@ def _execute_incremental(
         raise IncrementalEvolutionUnavailableError(
             "Incremental evolution needs the backend to compute expectation values."
         )
-    payloads, lineage_by_label, submit_kwargs = _lower_batch(
+    payloads, lineage_by_label, submit_kwargs, _ = _lower_batch(
         trace.final_batch, env, trace.env_artifacts
     )
     labels = [label for p in payloads for label, _values in p.parameter_sets]
@@ -369,17 +372,26 @@ def _execute_incremental(
 
 
 def _lower_batch(
-    batch: MetaCircuitBatch, env: PipelineEnv, artifacts: Mapping[str, Any]
-) -> tuple[list[CircuitPayload], dict[str, tuple], dict[str, Any]]:
-    """Compile ``batch`` to payloads for one backend submission.
+    batch: MetaCircuitBatch,
+    env: PipelineEnv,
+    artifacts: Mapping[str, Any],
+) -> tuple[list[CircuitPayload], dict[str, tuple], dict[str, Any], dict[str, str]]:
+    """Compile ``batch`` to payloads for one backend submission, a circuit
+    repeated across parameter sets once when ``env`` shares repeated circuits.
 
-    Returns the payloads, their ``label -> branch key`` lineage, and the
-    ``ham_ops``/``shot_groups`` keyword arguments for the backend.
+    Returns the payloads, their ``label -> branch key`` lineage, the
+    ``ham_ops``/``shot_groups`` keyword arguments for the backend, and the label
+    each left-out row takes its result from.
 
     Raises:
         ExecutionCancelledError: If the run was cancelled before dispatch.
     """
     payloads, lineage_by_label, shots_by_label = _compile_batch(batch, env.param_sets)
+    copies: dict[str, str] = {}
+    if env._shares_repeated_circuits:
+        payloads, copies = _drop_repeated_rows(payloads, lineage_by_label)
+        for label in copies:
+            shots_by_label.pop(label, None)
 
     submit_kwargs: dict[str, Any] = {}
     ham_ops = artifacts.get("ham_ops")
@@ -404,7 +416,33 @@ def _lower_batch(
     raise_if_cancelled(
         env.cancellation_event, "Pipeline execution cancelled before dispatch"
     )
-    return payloads, lineage_by_label, submit_kwargs
+    return payloads, lineage_by_label, submit_kwargs, copies
+
+
+def _drop_repeated_rows(
+    payloads: Sequence[CircuitPayload],
+    lineage_by_label: Mapping[str, NodeKey],
+) -> tuple[list[CircuitPayload], dict[str, str]]:
+    """``payloads`` without the rows that repeat an earlier row's circuit and
+    branch but for its parameter set, and the label of the row each left-out one
+    repeats."""
+    first: dict[tuple, str] = {}
+    copies: dict[str, str] = {}
+    kept: list[CircuitPayload] = []
+    for payload in payloads:
+        rows = []
+        for label, values in payload.parameter_sets:
+            branch = tuple(
+                item for item in lineage_by_label[label] if item[0] != PARAM_SET_AXIS
+            )
+            source = first.setdefault((payload.circuit, values, branch), label)
+            if source == label:
+                rows.append((label, values))
+            else:
+                copies[label] = source
+        if rows:
+            kept.append(replace(payload, parameter_sets=tuple(rows)))
+    return kept, copies
 
 
 def _await_completed_entries(

@@ -41,12 +41,14 @@ from divi.qprog.optimizers import RotosolveOptimizer, ScipyMethod, ScipyOptimize
 from divi.qprog.problems import MolecularProblem
 from tests._helpers import (
     H2_ATOM,
+    NUMERICAL_QEM_VARIANCE_WARNING,
     equal_up_to_phase,
     exact_match,
     run_mcscf,
     run_mean_field,
     unitary,
 )
+from tests.pipeline._helpers import MaxExtrapolator
 
 LIH_ATOM = "Li 0 0 0; H 0 0 1.6"
 H4_ATOM = "; ".join(f"H 0 0 {3.0 * i}" for i in range(4))
@@ -1048,17 +1050,56 @@ class TestAdaptVQEOnASamplingBackend:
                 "AdaptVQE on a sampling backend measures by commuting groups; "
                 "grouping_strategy='shadows' is not supported.",
             ),
-            (
-                {"qem_protocol": ZNE(scale_factors=[1.0, 3.0])},
-                "AdaptVQE on a sampling backend takes its uncertainties from the "
-                "measurement counts, which error mitigation does not carry; pass "
-                "no qem_protocol.",
-            ),
         ],
-        ids=["weighted-random", "shadows", "zne"],
+        ids=["weighted-random", "shadows"],
     )
     def test_rejects_estimates_without_count_uncertainties(
         self, h2, dummy_simulator, kwargs, message
     ):
         with pytest.raises(ValueError, match=exact_match(message)):
             _build_adapt(h2[0], dummy_simulator, **kwargs)
+
+    def test_screens_with_zne_through_its_covariance(self, h2, sampling_backend):
+        def measure(**kwargs):
+            adapt = _build_sampled(h2[0], sampling_backend, **kwargs)
+            return adapt._measure_with_covariance(
+                adapt._screening, np.zeros(0), sampling_backend.shots
+            )[1]
+
+        unmitigated = measure()
+        covariance = measure(qem_protocol=ZNE(scale_factors=[1.0, 3.0]))
+
+        # Linear extrapolation from scales 1 and 3 weighs them 1.5 and -0.5, and
+        # the noiseless folded circuits spread alike.
+        assert covariance.shape == unmitigated.shape
+        assert np.trace(unmitigated) > 0
+        assert np.trace(covariance) / np.trace(unmitigated) == pytest.approx(
+            2.5, rel=0.15
+        )
+
+    def test_mitigation_without_a_covariance_is_refused_when_it_screens(
+        self, h2, sampling_backend
+    ):
+        adapt = _build_sampled(
+            h2[0],
+            sampling_backend,
+            qem_protocol=ZNE(scale_factors=[1.0, 3.0], extrapolator=MaxExtrapolator()),
+        )
+
+        with (
+            pytest.warns(
+                UserWarning,
+                match=exact_match(NUMERICAL_QEM_VARIANCE_WARNING),
+            ),
+            pytest.raises(
+                ValueError,
+                match=exact_match(
+                    "AdaptVQE on a sampling backend screens candidates by the "
+                    "shot-noise covariance of its estimates, which this program's "
+                    "measurement does not give; the preceding warning says why."
+                ),
+            ),
+        ):
+            adapt._measure_with_covariance(
+                adapt._screening, np.zeros(0), sampling_backend.shots
+            )
