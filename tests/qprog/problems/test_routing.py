@@ -1433,6 +1433,18 @@ class TestTSPPartitioning:
         assert tour_cost == compute_tour_cost(tour, _TWO_BOWTIES)
         assert two_bowties_problem.decode_fn(bitstring) == tour
 
+    def test_unset_positions_aggregate_to_the_index_order_tour(
+        self, two_bowties_problem
+    ):
+        fallback = extend_with_tours(two_bowties_problem, lambda _: None)
+
+        assert two_bowties_problem.evaluate_global_solution(
+            [0] * 8
+        ) == two_bowties_problem.evaluate_global_solution(fallback)
+        assert two_bowties_problem.postprocess_candidates(
+            [(0.0, [0] * 8, 1.0)]
+        ) == two_bowties_problem.postprocess_candidates([(0.0, fallback, 1.0)])
+
     @pytest.mark.parametrize("encoding", ["one_hot", "binary"])
     @pytest.mark.parametrize("start_city", [0, 5], ids=["start-0", "start-5"])
     def test_aggregated_tour_is_valid_and_costed(self, encoding, start_city):
