@@ -7,6 +7,13 @@ import pytest
 from divi.ai._retriever import RetrievedChunk
 
 
+@pytest.fixture(scope="session")
+def bm25s():
+    """bm25s, imported only by the tests that use it, as importing it starts
+    JAX when JAX is installed."""
+    return pytest.importorskip("bm25s")
+
+
 @pytest.fixture()
 def sample_python_source():
     """Multi-class Python source with docstrings and a __name__ block."""

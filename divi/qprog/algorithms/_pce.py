@@ -710,9 +710,9 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         z = np.atleast_1d(np.asarray(value, dtype=np.float64))
         norms = np.linalg.norm(jacobian, axis=0)
         units = jacobian / np.where(norms > 0, norms, 1.0)
-        step, previous = _CURVATURE_STEP, None
-        for _ in range(_CURVATURE_REFINEMENTS):
-            curved = norms * np.column_stack(
+
+        def estimate(step: float) -> npt.NDArray[np.float64]:
+            return norms * np.column_stack(
                 [
                     (
                         objective.gradient(z + step * unit, self.problem)
@@ -722,12 +722,19 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                     for unit in units.T
                 ]
             ).reshape(len(z), -1)
-            scale = float(np.abs(curved).max(initial=0.0))
-            if previous is not None and np.allclose(
-                curved, previous, rtol=_CURVATURE_RTOL, atol=_CURVATURE_RTOL * scale
-            ):
+
+        step = _CURVATURE_STEP
+        curved = estimate(step)
+        for _ in range(_CURVATURE_REFINEMENTS - 1):
+            step /= 10
+            refined = estimate(step)
+            scale = float(np.abs(refined).max(initial=0.0))
+            converged = np.allclose(
+                refined, curved, rtol=_CURVATURE_RTOL, atol=_CURVATURE_RTOL * scale
+            )
+            curved = refined
+            if converged:
                 break
-            step, previous = step / 10, curved
         return jacobian.T @ curved
 
     def _build_loss_seeds(self, param_sets: npt.NDArray[np.float64]) -> Any:

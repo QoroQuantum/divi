@@ -46,6 +46,9 @@ from divi.backends.characterization._characterization import (
     _FACTORED_PROBE_MIN_QUBITS,
     _TRUNCATED_PAYLOAD_BUDGET_BYTES,
     _TRUNCATED_REL_ERROR_MAX,
+    _measure_factored_payload,
+    _measure_legacy_payload,
+    _payload_from_eigh,
     _payload_size,
     _qubo_to_dense,
     _serialize_qubo_factored,
@@ -475,6 +478,27 @@ class TestSerializeQuboForWire:
         assert wire["_format"] == "factored_v1"
         assert wire["n"] == 16
         assert wire["k"] == 1
+
+    @pytest.mark.parametrize("k", [0, 1, 7], ids=["k0", "k1", "k7"])
+    def test_measured_payload_sizes_match_the_encoded_payloads(self, k):
+        """Payloads are compared by size before encoding, so each measured size
+        is the encoded payload's JSON length exactly."""
+        n = 40
+        rng = np.random.default_rng(seed=k)
+        Q = rng.standard_normal((n, n))
+        Q[rng.random((n, n)) < 0.3] = 0.0
+        canonical = BinaryOptimizationProblem(
+            _terms_from_dense(Q + Q.T)
+        ).canonical_problem
+        eigvals = rng.standard_normal(k) * 1e3
+        V = rng.standard_normal((n, k))
+
+        assert _measure_legacy_payload(canonical) == _payload_size(
+            _serialize_qubo_legacy(canonical)
+        )
+        assert _measure_factored_payload(eigvals, n) == _payload_size(
+            _payload_from_eigh(eigvals, V, rng.standard_normal(n), n)
+        )
 
 
 class TestSerializeQuboMidScale:

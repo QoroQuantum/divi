@@ -69,6 +69,8 @@ def pytest_configure(config):
 
 
 def pytest_ignore_collect(collection_path: Path, config):
+    """Ignore an optional suite whose package is not installed; otherwise leave
+    the decision, ``--ignore`` included, to pytest."""
     optional_suites = (
         ("ai", "bm25s"),
         ("qprog/ensembles/lassqd", "pyscf"),
@@ -76,8 +78,8 @@ def pytest_ignore_collect(collection_path: Path, config):
     for suite, package in optional_suites:
         path = Path(__file__).parent / suite
         if collection_path == path or path in collection_path.parents:
-            return importlib.util.find_spec(package) is None
-    return False
+            return True if importlib.util.find_spec(package) is None else None
+    return None
 
 
 @pytest.fixture(autouse=True)
@@ -299,9 +301,9 @@ def default_optimizer():
 def qp():
     """PennyLane, skipped when the ``pennylane`` extra is not installed.
 
-    For front-door tests sitting in a module whose other tests are
-    PennyLane-free; a wholly PennyLane module takes one ``importorskip``
-    at the top instead.
+    Tests take it rather than importing PennyLane at module level, so
+    collecting a module does not load PennyLane; a wholly PennyLane module
+    applies it with ``pytest.mark.usefixtures("qp")``.
     """
     return pytest.importorskip("pennylane")
 

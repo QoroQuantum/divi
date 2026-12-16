@@ -170,9 +170,38 @@ def _payload_from_eigh(
     }
 
 
+def _measure_factored_payload(eigvals: np.ndarray, n: int) -> int:
+    """JSON byte length of :func:`_payload_from_eigh`'s payload for ``eigvals``
+    over ``n`` variables, without encoding it: each float64 of ``F`` and
+    ``diag`` is 16 hex characters."""
+    skeleton = {
+        "_format": "factored_v1",
+        "n": int(n),
+        "k": eigvals.size,
+        "F": "",
+        "signs": np.where(eigvals >= 0.0, 1.0, -1.0).tolist(),
+        "diag": "",
+    }
+    return _payload_size(skeleton) + 16 * n * (eigvals.size + 1)
+
+
+def _measure_legacy_payload(canonical) -> int:
+    """JSON byte length of :func:`_serialize_qubo_legacy`'s payload, without
+    building it."""
+    idx = canonical.variable_to_idx
+    # Each entry: quoted key, colon, the coefficient's JSON repr and a comma.
+    total = sum(
+        len(",".join(str(idx[v]) for v in term_key)) + 4 + len(repr(float(coeff)))
+        for term_key, coeff in canonical.terms.items()
+        if coeff != 0 and term_key
+    )
+    # Braces, less the comma after the last entry.
+    return max(total + 1, 2)
+
+
 def _truncate_factored(
     eigvals: np.ndarray, V: np.ndarray, diag_orig: np.ndarray, Q: np.ndarray
-) -> dict | None:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """Truncate the off-diagonal eigendecomposition with diagonal absorption.
 
     Sorts eigenvalues of ``Q_off = Q − diag(Q)`` by ``|λ|`` descending, keeps
@@ -181,9 +210,10 @@ def _truncate_factored(
     the residual. The diagonal of the reconstructed matrix matches ``Q``
     exactly; off-diagonal entries pick up a bounded error.
 
-    Returns ``None`` when truncation does not apply (no eigenvalues, or every
-    eigenvalue survives both the magnitude and budget cuts) or when the
-    reconstruction relative error exceeds :data:`_TRUNCATED_REL_ERROR_MAX`.
+    Returns the kept ``(eigvals, V, residual)``, or ``None`` when truncation
+    does not apply (no eigenvalues, or every eigenvalue survives both the
+    magnitude and budget cuts) or when the reconstruction relative error
+    exceeds :data:`_TRUNCATED_REL_ERROR_MAX`.
     """
     n = Q.shape[0]
     if not eigvals.size:
@@ -215,21 +245,17 @@ def _truncate_factored(
     # ``(F · diag(signs) · Fᵀ + diag(diag_orig + drop_diag))[i,i]`` matches
     # ``Q[i,i]`` exactly — only off-diagonal entries are lossy.
     drop_diag = (V_s[:, k:] ** 2) @ eigvals_s[k:]
-
     residual = diag_orig + drop_diag
-    payload = _payload_from_eigh(eigvals_s[:k], V_s[:, :k], residual, n)
 
     # Sanity-check reconstruction error against the original Q before
     # accepting the lossy candidate.
-    F = np.frombuffer(bytes.fromhex(payload["F"]), dtype=np.float64).reshape(
-        n, payload["k"]
-    )
-    signs = np.asarray(payload["signs"], dtype=np.float64)
-    Q_recon = (F * signs) @ F.T + np.diag(residual)
+    kept, V_kept = eigvals_s[:k], V_s[:, :k]
+    F = V_kept * np.sqrt(np.abs(kept))
+    Q_recon = (F * np.where(kept >= 0.0, 1.0, -1.0)) @ F.T + np.diag(residual)
     rel_err = float(np.abs(Q_recon - Q).max()) / float(np.abs(Q).max())
     if rel_err > _TRUNCATED_REL_ERROR_MAX:
         return None
-    return payload
+    return kept, V_kept, residual
 
 
 def _serialize_qubo_factored(canonical) -> dict:
@@ -248,7 +274,8 @@ def _serialize_qubo_factored(canonical) -> dict:
        contribution into the residual. Lossy. Discarded if reconstruction
        error exceeds :data:`_TRUNCATED_REL_ERROR_MAX`.
 
-    Only handles degree ≤ 2 terms — HUBO inputs must use the legacy form.
+    Only the smallest candidate is encoded. Only handles degree ≤ 2 terms —
+    HUBO inputs must use the legacy form.
     """
     n = canonical.n_vars
     Q = _qubo_to_dense(canonical)
@@ -256,21 +283,23 @@ def _serialize_qubo_factored(canonical) -> dict:
 
     # Strategy A: eigendecompose the diagonal-stripped matrix.
     eigvals_off, V_off = _eigh_drop_noise(Q - np.diag(diag))
-    cand_a = _payload_from_eigh(eigvals_off, V_off, diag, n)
-
     # Strategy B: eigendecompose Q itself with zero residual.
     eigvals_full, V_full = _eigh_drop_noise(Q)
-    cand_b = _payload_from_eigh(eigvals_full, V_full, np.zeros(n, dtype=np.float64), n)
-
+    candidates = [
+        ((eigvals_off, V_off, diag), False),
+        ((eigvals_full, V_full, np.zeros(n, dtype=np.float64)), False),
+    ]
     # Strategy C: truncated A with diagonal absorption (reuses Strategy A's eigh).
-    cand_c = _truncate_factored(eigvals_off, V_off, diag, Q)
-
-    candidates: list[tuple[dict, bool]] = [(cand_a, False), (cand_b, False)]
-    if cand_c is not None:
-        candidates.append((cand_c, True))
+    truncated = _truncate_factored(eigvals_off, V_off, diag, Q)
+    if truncated is not None:
+        candidates.append((truncated, True))
 
     # Smallest (payload size, lossy?) so ties favour lossless candidates.
-    return min(candidates, key=lambda item: (_payload_size(item[0]), item[1]))[0]
+    (eigvals, V, residual), _ = min(
+        candidates,
+        key=lambda item: (_measure_factored_payload(item[0][0], n), item[1]),
+    )
+    return _payload_from_eigh(eigvals, V, residual, n)
 
 
 def _payload_size(payload) -> int:
@@ -282,11 +311,11 @@ def _serialize_qubo_for_wire(problem: "BinaryOptimizationProblem") -> dict:
     """Serialise a QUBO/HUBO to whichever wire format is smaller.
 
     Compares the JSON byte sizes of the legacy comma-key dict and the
-    factored decomposition, returning the smaller. HUBO inputs (any term of
-    degree > 2) skip the factored path because the format is strictly
-    quadratic. QUBOs with fewer than :data:`_FACTORED_PROBE_MIN_QUBITS`
-    variables skip the eigendecomposition probe — legacy always wins at
-    that scale.
+    factored decomposition, returning the smaller; the loser is never built.
+    HUBO inputs (any term of degree > 2) skip the factored path because the
+    format is strictly quadratic. QUBOs with fewer than
+    :data:`_FACTORED_PROBE_MIN_QUBITS` variables skip the eigendecomposition
+    probe — legacy always wins at that scale.
     """
     canonical = problem.canonical_problem
     if canonical.terms.get(()):
@@ -298,18 +327,22 @@ def _serialize_qubo_for_wire(problem: "BinaryOptimizationProblem") -> dict:
             stacklevel=find_outside_divi_stacklevel(),
         )
     has_hubo = any(len(k) > 2 for k in canonical.terms.keys())
-    legacy = _serialize_qubo_legacy(canonical)
     n = canonical.n_vars
     if has_hubo or n < _FACTORED_PROBE_MIN_QUBITS:
-        return legacy
+        return _serialize_qubo_legacy(canonical)
     # The factored payload costs ~16*n*k bytes against legacy's ~30 per term,
     # and k approaches n on a sparse problem — so below this density legacy
     # always wins and the eigendecompositions are pure cost.
-    if len(legacy) < _FACTORED_PROBE_MIN_DENSITY * n * n:
-        return legacy
+    n_terms = sum(
+        1 for term_key, coeff in canonical.terms.items() if coeff != 0 and term_key
+    )
+    if n_terms < _FACTORED_PROBE_MIN_DENSITY * n * n:
+        return _serialize_qubo_legacy(canonical)
 
     factored = _serialize_qubo_factored(canonical)
-    return factored if _payload_size(factored) < _payload_size(legacy) else legacy
+    if _payload_size(factored) < _measure_legacy_payload(canonical):
+        return factored
+    return _serialize_qubo_legacy(canonical)
 
 
 def _attach_penalty_components(
