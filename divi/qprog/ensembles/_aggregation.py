@@ -19,7 +19,7 @@ Two strategies are provided:
 
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from heapq import nsmallest
 from operator import itemgetter
@@ -32,16 +32,6 @@ ExtendFn = Callable[[list[int], Any, SolutionEntry], list[int]]
 EvaluateFn = Callable[[list[int]], float]
 
 _score = itemgetter(0)
-
-
-def _distinct(entries):
-    """Yield entries whose solution has not appeared yet, so repeats take no beam slots."""
-    seen = set()
-    for entry in entries:
-        key = tuple(entry[1])
-        if key not in seen:
-            seen.add(key)
-            yield entry
 
 
 def _fetch_candidates(
@@ -62,6 +52,69 @@ def _fetch_candidates(
             stacklevel=find_outside_divi_stacklevel(),
         )
     return candidates
+
+
+# (score, solution, prob, selections) — selections records the (prog_id, candidate)
+# choices that built the solution, so a merge can rebuild it through extend_fn
+# rather than assuming anything about how candidates map onto the solution vector.
+_PoolEntry = tuple[float, list[int], float, list[tuple[Any, SolutionEntry]]]
+
+
+def _extend_pool(
+    pool: Sequence[_PoolEntry],
+    prog_id: Any,
+    candidates: Sequence[SolutionEntry],
+    extend_fn: ExtendFn,
+    evaluate_fn: EvaluateFn,
+    allow_skip: bool,
+    replayed: bool,
+) -> Iterator[_PoolEntry]:
+    """Extend every pool entry with each candidate of ``prog_id``.
+
+    With ``allow_skip``, an entry is also yielded unchanged, so the partition keeps
+    its current values. Unless the entries are ``replayed`` through ``extend_fn``
+    at a later merge, the skip is left out when a candidate already reproduces it.
+    """
+    dedup_skip = allow_skip and not replayed
+    for entry in pool:
+        solution, prob, selections = entry[1:]
+        reproduced = False
+        for candidate in candidates:
+            extended = extend_fn(solution, prog_id, candidate)
+            if dedup_skip:
+                reproduced |= extended == solution
+            yield (
+                evaluate_fn(extended),
+                extended,
+                prob * candidate.prob,
+                [*selections, (prog_id, candidate)],
+            )
+        if allow_skip and not reproduced:
+            yield entry
+
+
+def _extend_and_prune(
+    pool: list[_PoolEntry],
+    prog_id: Any,
+    candidates: Sequence[SolutionEntry],
+    extend_fn: ExtendFn,
+    evaluate_fn: EvaluateFn,
+    cap: int | None,
+    allow_skip: bool,
+    replayed: bool = False,
+) -> list[_PoolEntry]:
+    """Extend ``pool`` by one partition and keep the best ``cap`` entries (all if ``None``).
+
+    A partition without candidates leaves the pool unchanged.
+    """
+    if not candidates:
+        return pool
+    extensions = _extend_pool(
+        pool, prog_id, candidates, extend_fn, evaluate_fn, allow_skip, replayed
+    )
+    if cap is None:
+        return sorted(extensions, key=_score)
+    return nsmallest(cap, extensions, key=_score)
 
 
 class AggregationStrategy(ABC):
@@ -132,7 +185,8 @@ class BeamSearchStrategy(AggregationStrategy):
             step, so a partition may stay at its value in ``initial_solution``
             instead of taking one of its candidates. Useful when leaving a
             partition untouched is often best (e.g. an all-zero portfolio
-            partition). Defaults to False.
+            partition). A skipped partition contributes a factor of 1 to
+            ``prob``. Defaults to False.
     """
 
     beam_width: int | None = 256
@@ -160,40 +214,21 @@ class BeamSearchStrategy(AggregationStrategy):
         n_fetch = self.n_partition_candidates or beam_width or 2**20
 
         initial_list = list(initial_solution)
-        beam: list[tuple[float, list[int], float]] = [
-            (evaluate_fn(initial_list), initial_list, 1.0)
-        ]
+        beam: list[_PoolEntry] = [(evaluate_fn(initial_list), initial_list, 1.0, [])]
 
         for prog_id, program in programs.items():
             candidates = _fetch_candidates(prog_id, program, n_fetch, candidate_kwargs)
-            if not candidates:
-                continue
+            beam = _extend_and_prune(
+                beam,
+                prog_id,
+                candidates,
+                extend_fn,
+                evaluate_fn,
+                beam_width,
+                self.allow_skip,
+            )
 
-            def extensions():
-                for score, partial_solution, partial_prob in beam:
-                    if self.allow_skip:
-                        yield score, partial_solution, partial_prob
-                    for candidate in candidates:
-                        extended = extend_fn(partial_solution, prog_id, candidate)
-                        yield (
-                            evaluate_fn(extended),
-                            extended,
-                            partial_prob * candidate.prob,
-                        )
-
-            step = _distinct(extensions()) if self.allow_skip else extensions()
-            if beam_width is None:
-                beam = sorted(step, key=_score)
-            else:
-                beam = nsmallest(beam_width, step, key=_score)
-
-        return beam
-
-
-# (score, solution, prob, selections) — selections records the (prog_id, candidate)
-# choices that built the solution, so a merge can rebuild it through extend_fn
-# rather than assuming anything about how candidates map onto the solution vector.
-_PoolEntry = tuple[float, list[int], float, list[tuple[Any, SolutionEntry]]]
+        return [(score, solution, prob) for score, solution, prob, _ in beam]
 
 
 @dataclass(frozen=True)
@@ -238,12 +273,17 @@ class HierarchicalStrategy(AggregationStrategy):
         merge_width: Maximum entries from each pool that participate in a merge's
             Cartesian product, bounding per-merge cost to ``merge_width`` squared.
             ``None`` (default) uses all ``max_per_group`` entries.
+        allow_skip: Also keep each partial solution unchanged at every partition
+            step, so a partition may stay at its value in ``initial_solution``
+            instead of taking one of its candidates. A skipped partition
+            contributes a factor of 1 to ``prob``. Defaults to False.
     """
 
     group_size: int = 4
     k_per_partition: int = 20
     max_per_group: int = 200
     merge_width: int | None = None
+    allow_skip: bool = False
 
     def __post_init__(self):
         if self.group_size < 1:
@@ -272,9 +312,6 @@ class HierarchicalStrategy(AggregationStrategy):
         initial_list = list(initial_solution)
 
         prog_ids = list(programs.keys())
-        if not prog_ids:
-            return [(evaluate_fn(initial_list), initial_list, 1.0)]
-
         candidates_by_prog: dict[Any, list[SolutionEntry]] = {
             pid: _fetch_candidates(
                 pid, programs[pid], self.k_per_partition, candidate_kwargs
@@ -282,31 +319,11 @@ class HierarchicalStrategy(AggregationStrategy):
             for pid in prog_ids
         }
 
+        # Without programs, one empty group yields the initial pool.
         groups = [
             prog_ids[i : i + self.group_size]
             for i in range(0, len(prog_ids), self.group_size)
-        ]
-
-        def _extend_pool(
-            base_pool: list[_PoolEntry], pid: Any, cap: int
-        ) -> list[_PoolEntry]:
-            """Extend each base entry with every candidate from *pid*."""
-            cands = candidates_by_prog[pid]
-            if not cands:
-                return base_pool
-
-            def extensions():
-                for _, solution, prob, selections in base_pool:
-                    for candidate in cands:
-                        new_sol = extend_fn(solution, pid, candidate)
-                        yield (
-                            evaluate_fn(new_sol),
-                            new_sol,
-                            prob * candidate.prob,
-                            selections + [(pid, candidate)],
-                        )
-
-            return nsmallest(cap, extensions(), key=_score)
+        ] or [[]]
 
         group_pools: list[list[_PoolEntry]] = []
         for group in groups:
@@ -314,7 +331,16 @@ class HierarchicalStrategy(AggregationStrategy):
                 (evaluate_fn(initial_list), initial_list, 1.0, [])
             ]
             for pid in group:
-                pool = _extend_pool(pool, pid, cap)
+                pool = _extend_and_prune(
+                    pool,
+                    pid,
+                    candidates_by_prog[pid],
+                    extend_fn,
+                    evaluate_fn,
+                    cap,
+                    self.allow_skip,
+                    replayed=True,
+                )
             group_pools.append(pool)
 
         # Pairwise merge tree. A merge rebuilds each combined solution by replaying

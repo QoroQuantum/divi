@@ -1559,6 +1559,29 @@ class TestIsolatedNodes:
         ) == problem.evaluate_global_solution(base)
 
     @pytest.mark.parametrize(
+        "problem_cls",
+        [MaxIndependentSetProblem, MinVertexCoverProblem, MaxCliqueProblem],
+    )
+    def test_skipping_every_partition_still_fills_the_isolated_node(
+        self, problem_cls, dummy_simulator
+    ):
+        graph = nx.path_graph(4)
+        graph.add_node(4)
+        problem = problem_cls(graph, config=_SPLIT_PATH_CONFIG)
+        ensemble = PartitioningProgramEnsemble(
+            **{**_ENSEMBLE_ARGS, "problem": problem, "backend": dummy_simulator}
+        )
+        ensemble.create_programs()
+        _seed_partitions_selecting(ensemble, set(range(4)))
+        all_skipped = problem.postprocess_candidates([(0.0, [0] * 5, 1.0)])[0]
+
+        entries = ensemble.get_top_solutions(
+            n=None, strategy=BeamSearchStrategy(allow_skip=True)
+        )
+
+        assert all_skipped.decoded in [entry.decoded for entry in entries]
+
+    @pytest.mark.parametrize(
         "problem_cls, expected",
         [
             (MaxIndependentSetProblem, [0, 2, 4]),
