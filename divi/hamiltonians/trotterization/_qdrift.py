@@ -306,7 +306,7 @@ class QDrift(TrotterizationStrategy):
             and self.keep_top_n is None
             and self.sampling_budget is None
         ):
-            return TrotterizationResult(hamiltonian.simplify(atol=0))
+            return TrotterizationResult(spec.simplified_hamiltonian)
 
         terms, identity = _split_identity_terms(hamiltonian)
         if terms.size == 0:
@@ -330,7 +330,7 @@ class QDrift(TrotterizationStrategy):
 
             keep_spo = ExactTrotterization(
                 keep_fraction=self.keep_fraction, keep_top_n=self.keep_top_n
-            )._truncate_spo(hamiltonian.simplify(atol=0))
+            )._truncate_spo(spec.simplified_hamiltonian)
             if self.sampling_budget is None:
                 return TrotterizationResult(keep_spo)
             kept_terms, _ = _split_identity_terms(keep_spo)

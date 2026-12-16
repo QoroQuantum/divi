@@ -52,7 +52,7 @@ def _assert_hermitian_spo(spo: SparsePauliOp) -> None:
     a tolerance relative to the largest coefficient, which absorbs the round-off
     left by products of Hermitian operators at any scale.
     """
-    if spo.size == 0:
+    if spo.size == 0 or not spo.coeffs.imag.any():
         return
     coefficients = spo.simplify(atol=0.0, rtol=0.0).coeffs
     if np.any(np.abs(coefficients.imag) > _imaginary_tolerance(coefficients)):
