@@ -27,6 +27,18 @@ single assignment. The sign rounds the trained relaxation, so that assignment's
 energy can differ from the optimised soft loss. On a sampling backend a multi-basis evaluation measures up
 to three circuits, one per Pauli letter, where the parity encodings measure one.
 
+The parity encodings do not suit problems whose solutions set only a few
+variables to 1, such as picking :math:`K` assets out of many. Each sample holds
+the parities of a single basis state, so about half of its variables are 1, and
+from around 50 variables up never fewer than about a third, whatever the circuit
+parameters. With 280 variables, every ``DenseEncoding`` sample sets at least 127
+of them, and training cannot bring that down to a cardinality constraint of 21.
+``feasibility="repair"`` still returns feasible solutions, but the repair is then
+doing the work. Signs of expectation values do not have this limit, so use
+:class:`~divi.qprog.algorithms.ProgressivePCE`, whose default encoding is
+multi-basis. With :class:`~divi.qprog.algorithms.PCE` at a fixed ``alpha``, the
+rounded multi-basis assignment can still miss the cardinality.
+
 ``objective`` selects what is minimised during optimisation:
 
 - :class:`~divi.qprog.algorithms.SoftObjective` (the default) evaluates the
