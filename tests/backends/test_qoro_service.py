@@ -3993,7 +3993,7 @@ class TestQoroServiceWithApiKey:
                 DeviceConfig(transpile_optimization_level="high"),
                 "TRANSPILE_OPTIMIZATION_LEVEL",
             ),
-            (DeviceConfig(use_mitigation="yes"), "USE_MITIGATION"),
+            (DeviceConfig(use_mitigation="maybe"), "USE_MITIGATION"),
         ],
         ids=["unknown_key", "out_of_range_value", "wrong_type", "bad_toggle"],
     )

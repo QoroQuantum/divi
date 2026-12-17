@@ -373,7 +373,7 @@ class MaestroConfig(BaseModel):
 
     The simulation ``seed`` is one of these options too, e.g.
     ``MaestroConfig(seed=42)``. ``simulator_type`` and ``simulation_type``
-    accept the maestro enum members or their names. Options left unset use
+    accept the maestro enum members, their names or their integer codes. Options left unset use
     maestro's defaults, on :class:`MaestroSimulator` and
     :class:`~divi.backends.QoroService` alike, and read back as those defaults.
     :meth:`from_simulator_config` builds a config from an existing
@@ -405,8 +405,8 @@ class MaestroConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalise_options(cls, data: Any) -> Any:
-        """Reject unknown option names, resolve enum names to members and
-        hold numpy values as plain Python."""
+        """Reject unknown option names, resolve enum names and codes to
+        members and hold numpy values as plain Python."""
         if not isinstance(data, Mapping):
             return data
         if unknown := describe_unknown(
@@ -437,6 +437,8 @@ class MaestroConfig(BaseModel):
                         f"Got {value!r}."
                     )
                 data[name] = enum.__members__[value]
+            elif isinstance(value, int) and not isinstance(value, bool | enum):
+                data[name] = enum(value)
         return data
 
     @model_validator(mode="after")

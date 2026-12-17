@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -75,11 +76,84 @@ def test_a_failed_replace_keeps_the_old_file_and_leaves_nothing_behind(
         "divi.backends._saved_defaults.os.replace", side_effect=OSError("disk full")
     )
 
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(ValueError, match="disk full") as exc_info:
         save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=False))
 
+    assert str(exc_info.value).startswith(str(defaults_file))
     assert defaults_file.read_bytes() == before
     assert [entry.name for entry in defaults_file.parent.iterdir()] == ["qoro.json"]
+
+
+def test_saving_over_a_directory_names_the_file_not_a_temporary_one(defaults_file):
+    defaults_file.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="is a directory") as exc_info:
+        save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=True))
+
+    assert str(exc_info.value).startswith(str(defaults_file))
+    assert [entry.name for entry in defaults_file.parent.iterdir()] == ["qoro.json"]
+
+
+def test_saving_through_a_relative_symlink_writes_its_target(defaults_file, tmp_path):
+    dotfiles = tmp_path / "dotfiles" / "qoro.json"
+    dotfiles.parent.mkdir()
+    dotfiles.write_text("{}")
+    defaults_file.parent.mkdir(parents=True)
+    defaults_file.symlink_to(Path("..") / "dotfiles" / "qoro.json")
+
+    save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=True))
+
+    assert defaults_file.is_symlink()
+    assert load_defaults(dotfiles) == (None, None, DeviceConfig(use_mitigation=True))
+    assert [entry.name for entry in dotfiles.parent.iterdir()] == ["qoro.json"]
+
+
+def test_a_failure_outside_the_file_names_the_path_that_failed(defaults_file):
+    defaults_file.parent.write_text("not a folder")
+
+    with pytest.raises(ValueError) as exc_info:
+        save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=True))
+
+    assert str(exc_info.value).startswith(str(defaults_file))
+    assert f"'{defaults_file.parent}'" in str(exc_info.value)
+
+
+def test_saving_keeps_the_files_mode(defaults_file):
+    save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=True))
+    defaults_file.chmod(0o644)
+
+    save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=False))
+
+    assert defaults_file.stat().st_mode & 0o777 == 0o644
+
+
+def test_saved_keys_are_sorted_and_end_with_a_newline(defaults_file):
+    save_defaults(
+        defaults_file,
+        job_config=JobConfig(shots=500, qpu_system="hw"),
+        maestro_config=MaestroConfig(seed=7, max_bond_dimension=64),
+    )
+
+    text = defaults_file.read_text()
+    saved = json.loads(text)
+
+    assert text.endswith("}\n")
+    assert list(saved) == ["job_config", "maestro_config"]
+    assert list(saved["job_config"]) == ["qpu_system", "shots"]
+    assert list(saved["maestro_config"]) == ["max_bond_dimension", "seed"]
+
+
+def test_enum_options_are_saved_as_codes_and_read_by_code_or_name(defaults_file):
+    maestro_config = MaestroConfig(simulation_type="MatrixProductState")
+    save_defaults(defaults_file, maestro_config=maestro_config)
+    saved = json.loads(defaults_file.read_text())["maestro_config"]["simulation_type"]
+
+    defaults_file.write_text(
+        json.dumps({"maestro_config": {"simulation_type": "MatrixProductState"}})
+    )
+
+    assert isinstance(saved, int)
+    assert load_defaults(defaults_file) == (None, maestro_config, None)
 
 
 def test_a_missing_file_loads_nothing(defaults_file):
@@ -114,6 +188,7 @@ def test_absent_sections_are_left_out(defaults_file):
         (json.dumps({"job_config": {"shots": "many"}}), "shots"),
         (json.dumps({"maestro_config": {"bogus_option": 1}}), "bogus_option"),
         (json.dumps({"maestro_config": {"max_bond_dimension": "wide"}}), "maestro"),
+        (json.dumps({"maestro_config": {"simulation_type": "Bogus"}}), "Bogus"),
         ("[]", "JSON object"),
         (json.dumps({"job_config": []}), "job_config"),
         (json.dumps({"maestro_config": {"noise_model": [{"x": 1}]}}), "method"),
@@ -125,6 +200,7 @@ def test_absent_sections_are_left_out(defaults_file):
         "wrong_typed_shots",
         "unknown_maestro",
         "wrong_typed_maestro_value",
+        "unknown_enum_name",
         "not_an_object",
         "section_not_an_object",
         "noise_call_without_method",

@@ -93,25 +93,16 @@ def maestro_config_from_payload(data: Mapping[str, Any]) -> MaestroConfig:
     options nor noise fields are dropped with a warning.
 
     Raises:
-        ValueError: If an enum code is not one of maestro's, or a recorded
-            noise-model call is not a ``set_*`` method.
+        ValueError: If an enum code or name is not one of maestro's, or a
+            recorded noise-model call is not a ``set_*`` method.
     """
-    fields: dict[str, Any] = {}
-    unknown: list[str] = []
-    for key, value in data.items():
-        if key not in _PAYLOAD_KEYS:
-            unknown.append(key)
-            continue
-        if key in _ENUMS:
-            value = _ENUMS[key](value)
-        elif key == "noise_model":
-            value = _noise_model_from_payload(value)
-        fields[key] = value
-    if unknown:
+    if unknown := sorted(data.keys() - _PAYLOAD_KEYS):
         warnings.warn(
             "Ignoring stored maestro_config keys this version of divi does not "
-            f"support: {sorted(unknown)}. Please report this to the divi "
-            "maintainers.",
+            f"support: {unknown}. Please report this to the divi maintainers.",
             stacklevel=find_outside_divi_stacklevel(),
         )
+    fields = {key: value for key, value in data.items() if key in _PAYLOAD_KEYS}
+    if "noise_model" in fields:
+        fields["noise_model"] = _noise_model_from_payload(fields["noise_model"])
     return MaestroConfig(**fields)

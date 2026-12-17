@@ -61,8 +61,10 @@ class TestConstruction:
         with pytest.raises(AttributeError):
             MaestroConfig().no_such_option
 
-    @pytest.mark.parametrize("simulation_type", ["MatrixProductState", _MPS])
-    def test_enums_accept_names_and_members(self, simulation_type):
+    @pytest.mark.parametrize(
+        "simulation_type", ["MatrixProductState", _MPS, _MPS.value]
+    )
+    def test_enums_accept_names_members_and_codes(self, simulation_type):
         config = MaestroConfig(simulation_type=simulation_type)
         assert config.simulation_type == _MPS
 
@@ -132,6 +134,10 @@ class TestMaestroValidates:
     def test_a_wrongly_typed_value_is_rejected(self):
         with pytest.raises(ValidationError, match="rejected the options"):
             MaestroConfig(max_bond_dimension="large")
+
+    def test_an_unknown_enum_code_is_rejected(self):
+        with pytest.raises(ValidationError, match="99 is not a valid SimulationType"):
+            MaestroConfig(simulation_type=99)
 
     def test_an_unknown_enum_name_is_rejected(self):
         assert validation_error_message(

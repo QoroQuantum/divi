@@ -187,10 +187,15 @@ def _row_count(screen):
 def helper(defaults_file):
     """Build the app on targets ``hw`` (given vendors, IBM by default) and ``eon_cpu``."""
 
-    def build(*vendors, saved=_NOTHING, advanced=False):
+    def build(*vendors, saved=_NOTHING, advanced=False, load_error=None):
         targets = [_system(*(vendors or ("ibm",))), SimulatorCluster(name="eon_cpu")]
         return ConfigHelper(
-            defaults_file, targets, _BLUEPRINTS, saved, show_advanced=advanced
+            defaults_file,
+            targets,
+            _BLUEPRINTS,
+            saved,
+            show_advanced=advanced,
+            load_error=load_error,
         )
 
     return build
@@ -381,6 +386,7 @@ def test_the_review_lists_each_kind_of_change_the_warnings_and_the_python_form()
             ["shots=500"],
             ["transpile_optimization_level = 9 (allowed: 0–3)"],
             "QoroService(device_config=DeviceConfig(transpile_optimization_level=9))",
+            None,
         )
     )
 
@@ -397,7 +403,9 @@ def test_the_review_lists_each_kind_of_change_the_warnings_and_the_python_form()
 
 
 def test_editing_options_only_leaves_the_default_target_out_of_the_review():
-    out = _render(_review(_system("ibm"), "eon", False, {}, {"SEED": 1}, [], [], "x"))
+    out = _render(
+        _review(_system("ibm"), "eon", False, {}, {"SEED": 1}, [], [], "x", None)
+    )
 
     assert "eon  (unchanged)" in out and "editing hw" in out
 
@@ -840,17 +848,70 @@ def test_main_opens_the_app_on_the_saved_file_and_passes_the_advanced_flag(
     assert [target.name for target in targets] == ["hw", "eon_cpu"]
     assert blueprints == _BLUEPRINTS
     assert saved == load_defaults(defaults_file)
-    assert served.app.call_args.kwargs == {"show_advanced": True}
+    assert served.app.call_args.kwargs == {"show_advanced": True, "load_error": None}
 
 
-def test_a_broken_existing_file_is_reported_and_replaced(served, defaults_file, capsys):
+def test_a_broken_existing_file_is_handed_to_the_app_to_report(served, defaults_file):
     defaults_file.parent.mkdir(parents=True)
     defaults_file.write_text("{not json")
 
     main([])
 
-    assert "It will be replaced if you save." in capsys.readouterr().out
+    load_error = served.app.call_args.kwargs["load_error"]
+    assert load_error.startswith(str(defaults_file))
+    assert "Expecting property name" in load_error
     assert served.app.call_args.args[3] == _NOTHING
+
+
+def test_the_first_screen_says_an_unreadable_file_will_be_replaced(helper):
+    notes = _press(
+        helper(load_error="qoro.json: Expecting property name"),
+        read=lambda screen: [str(each.content) for each in screen.query(".warning")],
+    )
+
+    assert notes == [
+        "qoro.json: Expecting property name\n"
+        "Saving replaces it with what you choose here."
+    ]
+
+
+def test_the_review_names_the_unreadable_file_it_replaces(helper):
+    screen = _press(
+        helper(load_error="qoro.json: Expecting property name"),
+        *_pick("hw"),
+        *_edit(_LEVEL, "2"),
+        "s",
+    )
+
+    out = _render(screen.review)
+
+    assert "Replaces the unreadable file: qoro.json: Expecting property name" in out
+
+
+def test_quitting_with_an_unreadable_file_says_it_is_still_unreadable(
+    served, defaults_file, capsys
+):
+    defaults_file.parent.mkdir(parents=True)
+    defaults_file.write_text("{not json")
+
+    main([])
+
+    out = capsys.readouterr().out
+    assert "Nothing saved." in out
+    assert "still unreadable" in out and "Expecting property name" in out
+
+
+def test_a_directory_in_place_of_the_file_stops_the_helper_at_once(
+    served, defaults_file, capsys
+):
+    defaults_file.mkdir(parents=True)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 1
+    assert "is a directory" in capsys.readouterr().out
+    served.service.assert_not_called()
 
 
 @pytest.mark.parametrize(

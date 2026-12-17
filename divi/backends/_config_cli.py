@@ -383,8 +383,12 @@ def _review(
     kept: Sequence[str],
     warnings: Sequence[str],
     python: str,
+    load_error: str | None,
 ) -> Group:
-    """What saving writes: the target, each option's change and the equivalent Python."""
+    """What saving writes: the target, each option's change and the equivalent Python.
+
+    ``load_error`` is why the existing file could not be read, which saving replaces.
+    """
     kind = "QPU system" if isinstance(target, QPUSystem) else "simulator cluster"
     if make_default:
         was = f"  (was {previous})" if previous and previous != target.name else ""
@@ -417,6 +421,11 @@ def _review(
         parts += [
             Text(),
             Text.assemble(("Also kept in the file  ", "bold"), " · ".join(kept)),
+        ]
+    if load_error:
+        parts += [
+            Text(),
+            Text(f"Replaces the unreadable file: {load_error}", style=_AMBER),
         ]
     parts += [
         Text(),
@@ -481,13 +490,22 @@ class _TargetScreen(Screen[tuple[Target, bool] | None]):
         Binding("escape,q", "dismiss", "Quit"),
     ]
 
-    def __init__(self, targets: list[Target], current: str | None) -> None:
+    def __init__(
+        self, targets: list[Target], current: str | None, load_error: str | None
+    ) -> None:
         super().__init__()
         self.targets = targets
         self.current = current
+        self.load_error = load_error
 
     def compose(self) -> ComposeResult:
         yield _brand("Default target")
+        if self.load_error:
+            yield Label(
+                f"{self.load_error}\nSaving replaces it with what you choose here.",
+                classes="warning",
+                markup=False,
+            )
         yield Label(
             "Enter makes the highlighted target your default · e edits its options and leaves the default as it is.",
             classes="note",
@@ -807,6 +825,7 @@ class ConfigHelper(App[Path | None]):
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     .note { color: $muted; padding: 1 2 0 2; }
+    .warning { color: $warning; padding: 1 2 0 2; }
     .hint { color: $muted; }
     .describe { padding: 1 2; height: auto; min-height: 4; max-height: 8; background: $surface; }
     .description { margin-top: 1; width: 100%; }
@@ -834,6 +853,7 @@ class ConfigHelper(App[Path | None]):
         saved: SavedDefaults,
         *,
         show_advanced: bool = False,
+        load_error: str | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(_THEME)
@@ -842,12 +862,15 @@ class ConfigHelper(App[Path | None]):
         self.job_config, self.maestro_config, self.device_config = saved
         self.previous = _target_name(self.job_config)
         self.show_advanced = show_advanced
+        self.load_error = load_error
 
     def on_mount(self) -> None:
         self._choose()
 
     def _choose(self, _: None = None) -> None:
-        self.push_screen(_TargetScreen(self.targets, self.previous), self._open)
+        self.push_screen(
+            _TargetScreen(self.targets, self.previous, self.load_error), self._open
+        )
 
     def _plan(
         self, target: Target, make_default: bool, values: Mapping[str, Any]
@@ -896,7 +919,15 @@ class ConfigHelper(App[Path | None]):
         ]
         python = _python(*self._plan(target, make_default, values))
         review = _review(
-            target, self.previous, make_default, before, values, kept, warnings, python
+            target,
+            self.previous,
+            make_default,
+            before,
+            values,
+            kept,
+            warnings,
+            python,
+            self.load_error,
         )
 
         def saved(confirmed: bool | None) -> None:
@@ -959,14 +990,12 @@ def _fail(message: str) -> NoReturn:
     raise SystemExit(1)
 
 
-def _load_saved(path: Path) -> SavedDefaults:
+def _load_saved(path: Path) -> tuple[SavedDefaults, str | None]:
+    """The saved defaults, and the reason the file could not be read, if any."""
     try:
-        return load_defaults(path)
+        return load_defaults(path), None
     except ValueError as exc:
-        _console.print(
-            f"{exc}\nIt will be replaced if you save.", style="yellow", markup=False
-        )
-        return None, None, None
+        return (None, None, None), str(exc)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -980,7 +1009,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
     path = defaults_path()
-    saved = _load_saved(path)
+    if path.is_dir():
+        _fail(
+            f"{path} is a directory, not a file. "
+            "Remove or rename it, then run divi-config-helper again."
+        )
+    saved, load_error = _load_saved(path)
 
     try:
         with _console.status("Fetching targets from the Qoro Service…"):
@@ -997,8 +1031,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     ]
     if not targets:
         _fail("This API key can use no QPU systems or simulator clusters.")
-    app = ConfigHelper(path, targets, blueprints, saved, show_advanced=args.advanced)
+    app = ConfigHelper(
+        path,
+        targets,
+        blueprints,
+        saved,
+        show_advanced=args.advanced,
+        load_error=load_error,
+    )
     if app.run() is None:
         _console.print("Nothing saved.")
+        if load_error:
+            _console.print(
+                f"{load_error}\nIt is still unreadable, so QoroService() will refuse it.",
+                style="yellow",
+                markup=False,
+            )
     else:
         _console.print(f"[green]✓[/green] Saved to {escape(str(path))}")

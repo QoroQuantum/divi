@@ -93,11 +93,28 @@ The Saved File
 --------------
 
 The defaults are saved as ``qoro.json`` in divi's user configuration folder
-(for example ``~/.config/divi/qoro.json`` on Linux). It holds up to three
-sections, ``job_config``, ``maestro_config`` and ``device_config``, one for each
-configuration ``QoroService`` takes. The file is replaced in one step, so a
-failed save leaves the previous one intact. If the file cannot be read,
-``divi-config-helper`` says so and replaces it when you save.
+(for example ``~/.config/divi/qoro.json`` on Linux), with one section for each
+configuration ``QoroService`` takes. It never holds your API key:
+
+.. code-block:: json
+
+   {
+     "device_config": {
+       "USE_MITIGATION": true
+     },
+     "job_config": {
+       "qpu_system": "my_qpu_system",
+       "shots": 500
+     },
+     "maestro_config": {
+       "max_bond_dimension": 64,
+       "seed": 7
+     }
+   }
+
+You can copy the file to another machine whose key can use the same targets. If
+it cannot be read, ``divi-config-helper`` tells you on its first screen, and
+saving replaces it.
 
 How QoroService Uses It
 -----------------------

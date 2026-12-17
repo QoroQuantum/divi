@@ -6,6 +6,7 @@
 
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -99,7 +100,11 @@ def save_defaults(
 ) -> None:
     """Write the configs to ``path``, leaving out ``None`` ones.
 
-    The file is replaced in one step, so a failed write leaves the old one intact.
+    The file is replaced in one step, so a failed write leaves the old one
+    intact. A symbolic link is written through, and the file keeps its mode.
+
+    Raises:
+        ValueError: If ``path`` is a directory or cannot be written, naming it.
     """
     data = {}
     if job_config is not None:
@@ -108,12 +113,27 @@ def save_defaults(
         data["maestro_config"] = maestro_config_to_payload(maestro_config)
     if device_config is not None:
         data["device_config"] = device_config.to_payload()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        target = path.resolve()
+        if target.is_dir():
+            raise ValueError(f"{path}: is a directory, not a file.")
+        _replace(target, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
+def _replace(target: Path, text: str) -> None:
+    """Write ``text`` to ``target`` through a temporary file in its folder."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}."
+    )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2)
-        os.replace(temporary, path)
+            handle.write(text)
+        if target.exists():
+            shutil.copymode(target, temporary)
+        os.replace(temporary, target)
     except BaseException:
         os.unlink(temporary)
         raise
