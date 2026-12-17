@@ -5,6 +5,8 @@
 """``divi-config-helper``: choose a default Qoro Service target and its options."""
 
 import argparse
+import os
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from enum import Enum
@@ -14,6 +16,7 @@ from typing import Any, NoReturn
 
 import maestro
 import requests
+from dotenv import find_dotenv
 from rich.console import Console, Group
 from rich.markup import escape
 from rich.panel import Panel
@@ -618,7 +621,7 @@ class _TextEditor(ModalScreen[Any]):
 
 class _ReviewScreen(ModalScreen[bool]):
     BINDINGS = [
-        Binding("enter,y", "dismiss(True)", "Save"),
+        Binding("enter,y", "dismiss(True)", "Save and quit"),
         Binding("escape", "dismiss", "Keep editing"),
     ]
 
@@ -628,7 +631,10 @@ class _ReviewScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         panel = Panel(
-            self.review, title="Review", subtitle=str(self.path), border_style=_BLUE
+            self.review,
+            title="Review",
+            subtitle=f"Enter writes {self.path} and quits",
+            border_style=_BLUE,
         )
         yield Static(panel, classes="review")
         yield Footer()
@@ -654,10 +660,12 @@ class _OptionsScreen(Screen[None]):
         notes: list[str],
         save: Callable[[dict[str, Any]], None],
         show_advanced: bool,
+        new_default: bool,
     ) -> None:
         super().__init__()
         self.target, self.options, self.before = target, options, dict(before)
         self.normalise, self.notes, self.save = normalise, notes, save
+        self.new_default = new_default
         self.values = dict(before)
         self.common = _first_pass(options)
         self.advanced = [key for key in options if key not in self.common]
@@ -806,12 +814,14 @@ class _OptionsScreen(Screen[None]):
                 self.dismiss(None)
 
         changed = self._changed()
-        if not changed:
+        unsaved = ["the new default target"] if exit_app and self.new_default else []
+        if changed:
+            unsaved.append(f"{changed} unsaved change{'s' if changed != 1 else ''}")
+        if not unsaved:
             depart()
             return
-        plural = "s" if changed != 1 else ""
         self.app.push_screen(
-            _ConfirmScreen(f"Discard {changed} unsaved change{plural}?"), depart
+            _ConfirmScreen(f"Discard {' and '.join(unsaved)}?"), depart
         )
 
     def action_review(self) -> None:
@@ -863,6 +873,7 @@ class ConfigHelper(App[Path | None]):
         self.previous = _target_name(self.job_config)
         self.show_advanced = show_advanced
         self.load_error = load_error
+        self.save_error: str | None = None
 
     def on_mount(self) -> None:
         self._choose()
@@ -936,6 +947,7 @@ class ConfigHelper(App[Path | None]):
             try:
                 self._save(target, make_default, values)
             except (OSError, ValueError) as exc:
+                self.save_error = str(exc)
                 self.notify(f"Could not save: {exc}", severity="error", markup=False)
 
         self.push_screen(_ReviewScreen(review, self.path), saved)
@@ -980,14 +992,28 @@ class ConfigHelper(App[Path | None]):
 
         save = partial(self._confirm, target, make_default, options, before, kept)
         screen = _OptionsScreen(
-            target, options, before, normalise, notes, save, self.show_advanced
+            target,
+            options,
+            before,
+            normalise,
+            notes,
+            save,
+            self.show_advanced,
+            new_default=make_default and target.name != self.previous,
         )
         self.push_screen(screen, self._choose)
 
 
 def _fail(message: str) -> NoReturn:
-    _console.print(message, style="red", markup=False)
+    _console.print(message, style="red", markup=False, highlight=False)
     raise SystemExit(1)
+
+
+def _describe_key_source() -> str:
+    """Where ``QoroService`` read the API key from."""
+    if os.environ.get("QORO_API_KEY"):
+        return "the QORO_API_KEY environment variable"
+    return find_dotenv(usecwd=True) or "a .env file"
 
 
 def _load_saved(path: Path) -> tuple[SavedDefaults, str | None]:
@@ -1008,6 +1034,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--advanced", action="store_true", help="Start with the advanced options shown."
     )
     args = parser.parse_args(argv)
+    if not all(
+        stream is not None and stream.isatty()
+        for stream in (sys.__stdin__, sys.__stderr__)
+    ):
+        _fail(
+            "divi-config-helper needs an interactive terminal; run it from a "
+            "terminal, not a notebook cell or script. In scripts and CI, pass "
+            "JobConfig, MaestroConfig and DeviceConfig to QoroService instead."
+        )
     path = defaults_path()
     if path.is_dir():
         _fail(
@@ -1020,6 +1055,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         with _console.status("Fetching targets from the Qoro Service…"):
             service = QoroService(use_saved_defaults=False)
             blueprints = service.fetch_vendor_blueprints()
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else None
+        if status in (401, 403):
+            _fail(
+                f"The Qoro Service refused the API key from "
+                f"{_describe_key_source()} ({status})."
+            )
+        _fail(f"The Qoro Service answered {exc}")
     except requests.RequestException as exc:
         _fail(f"Could not reach the Qoro Service: {exc}")
     except ValueError as exc:
@@ -1040,6 +1083,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         load_error=load_error,
     )
     if app.run() is None:
+        if app.save_error is not None:
+            _fail(f"Nothing saved: {app.save_error}")
         _console.print("Nothing saved.")
         if load_error:
             _console.print(

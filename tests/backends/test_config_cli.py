@@ -725,6 +725,67 @@ def test_the_discard_question_is_answered_with_keys(
     assert not defaults_file.exists()
 
 
+@pytest.mark.parametrize(
+    "steps, question",
+    [
+        ([], "Discard the new default target?"),
+        (
+            _edit(_LEVEL, "2"),
+            "Discard the new default target and 1 unsaved change?",
+        ),
+    ],
+    ids=["target-only", "target-and-option"],
+)
+def test_quitting_after_choosing_a_new_default_asks_first(helper, steps, question):
+    screen = _press(helper(), *_pick("hw"), *steps, "q")
+
+    assert isinstance(screen, _ConfirmScreen)
+    assert screen.question == question
+
+
+def test_quitting_on_the_saved_default_target_does_not_ask(helper):
+    app = helper(saved=(JobConfig(qpu_system="hw"), None, None))
+
+    screen = _press(app, *_pick("hw"), "q")
+
+    assert not isinstance(screen, _ConfirmScreen)
+    assert app.return_value is None
+
+
+def test_the_review_says_enter_saves_and_quits(helper):
+    label, subtitle = _press(
+        helper(),
+        *_pick("eon_cpu"),
+        "s",
+        read=lambda screen: (
+            screen.active_bindings["enter"].binding.description,
+            screen.query_one(".review", Static).content.subtitle,
+        ),
+    )
+
+    assert label == "Save and quit"
+    assert subtitle.endswith("and quits")
+
+
+def test_quitting_after_a_failed_save_exits_with_an_error(served, capsys):
+    served.app.return_value.save_error = "qoro.json: Permission denied"
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 1
+    assert "Nothing saved: qoro.json: Permission denied" in capsys.readouterr().out
+
+
+def test_a_failed_save_is_kept_for_the_exit_status(helper, defaults_file):
+    defaults_file.parent.write_text("a file where the folder should be")
+    app = helper()
+
+    _press(app, *_pick("hw"), *_edit(_LEVEL, "2"), *_SAVE)
+
+    assert app.save_error is not None and str(defaults_file) in app.save_error
+
+
 def test_quitting_with_unsaved_edits_asks_and_then_saves_nothing(helper, defaults_file):
     app = helper()
 
@@ -817,8 +878,11 @@ def served(mocker):
     service = mocker.create_autospec(QoroService, instance=True)
     service.fetch_vendor_blueprints.return_value = _BLUEPRINTS
     patched = "divi.backends._config_cli."
+    mocker.patch("sys.__stdin__.isatty", return_value=True)
+    mocker.patch("sys.__stderr__.isatty", return_value=True)
     app = mocker.patch(patched + "ConfigHelper")
     app.return_value.run.return_value = None
+    app.return_value.save_error = None
     mocker.patch(patched + "get_available_qpu_systems", return_value=[_system("ibm")])
     mocker.patch(
         patched + "get_available_simulator_clusters",
@@ -828,6 +892,57 @@ def served(mocker):
         service=mocker.patch(patched + "QoroService", return_value=service),
         app=app,
     )
+
+
+def _http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} Refused: {{}}", response=response)
+
+
+@pytest.mark.parametrize("stream", ["__stdin__", "__stderr__"])
+def test_main_without_a_terminal_fails_at_once(served, mocker, capsys, stream):
+    mocker.patch(f"sys.{stream}.isatty", return_value=False)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 1
+    assert "needs an interactive terminal" in capsys.readouterr().out
+    served.service.assert_not_called()
+
+
+def test_help_works_without_a_terminal(served, mocker, capsys):
+    mocker.patch("sys.__stdin__.isatty", return_value=False)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--help"])
+
+    assert exit_info.value.code == 0
+    assert "divi-config-helper" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "in_environment, status", [(True, 401), (True, 403), (False, 401)]
+)
+def test_a_refused_api_key_is_reported_with_its_source(
+    served, monkeypatch, tmp_path, capsys, in_environment, status
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("QORO_API_KEY=bad\n")
+    if in_environment:
+        monkeypatch.setenv("QORO_API_KEY", "bad")
+        source = "the QORO_API_KEY environment variable"
+    else:
+        monkeypatch.delenv("QORO_API_KEY", raising=False)
+        source = str(tmp_path / ".env")
+    served.service.side_effect = _http_error(status)
+
+    with pytest.raises(SystemExit):
+        main([])
+
+    out = capsys.readouterr().out.replace("\n", "")
+    assert f"The Qoro Service refused the API key from {source} ({status})." in out
 
 
 def test_main_fetches_the_targets_without_the_saved_defaults(served):
@@ -918,9 +1033,10 @@ def test_a_directory_in_place_of_the_file_stops_the_helper_at_once(
     "failure, message",
     [
         (requests.ConnectionError("down"), "Could not reach the Qoro Service: down"),
+        (_http_error(500), "The Qoro Service answered 500 Refused: {}"),
         (ValueError("no key"), "no key"),
     ],
-    ids=["network", "service"],
+    ids=["network", "http-status", "service"],
 )
 def test_a_failure_to_load_the_targets_is_one_line_not_a_traceback(
     served, capsys, failure, message

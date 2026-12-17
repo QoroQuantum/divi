@@ -12,6 +12,8 @@ Service target and its options. It saves them to a file that every
 It comes with the core package and needs a network connection and your
 ``QORO_API_KEY``, read as :class:`~divi.backends.QoroService` reads it: from the
 environment, or else from a ``.env`` file in the working folder or a parent.
+It needs an interactive terminal, so it does not run from a notebook cell or a
+script; there, pass the configurations to ``QoroService`` instead.
 
 .. code-block:: console
 
@@ -72,7 +74,7 @@ Values you saved earlier are shown in green, values you changed are marked
    Go back to the target list, after confirming if there are unsaved changes.
 
 :kbd:`q`
-   Quit, after confirming if there are unsaved changes.
+   Quit, after confirming if there are unsaved changes or a new default target.
 
 Reviewing and Saving
 --------------------
@@ -81,7 +83,9 @@ The review shows what saving writes: the default target, each option you
 added, changed or cleared, and the equivalent ``QoroService(...)`` call in
 Python. A value outside the range or choices the service gives for an option
 is listed as one the service will reject jobs with; you can still save it.
-:kbd:`Enter` saves, and :kbd:`Escape` returns to the options.
+:kbd:`Enter` saves to the file and quits, and :kbd:`Escape` returns to the
+options. The exit status is 1 if the last attempt to save failed, and 0
+otherwise.
 
 Running ``divi-config-helper`` again starts from what you saved. Choosing a
 target of the other kind keeps the other kind's options: saving Maestro
