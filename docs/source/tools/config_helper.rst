@@ -21,8 +21,11 @@ It needs:
 Choosing a Target
 -----------------
 
-The first screen lists the QPU systems and simulator clusters your key can use.
-A dot marks your current default.
+The first screen lists the QPU systems and simulator clusters your key can use:
+for a QPU system, its devices, largest qubit count, vendors and which devices
+are online; for a simulator cluster, its tier. A dot marks the target
+``QoroService()`` uses now: your saved default, or ``qoro_maestro`` if none is
+saved.
 
 :kbd:`Enter`
    Make the target your default and edit its options.

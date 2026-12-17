@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -115,9 +116,10 @@ def test_a_failure_outside_the_file_names_the_path_that_failed(defaults_file):
         save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=True))
 
     assert str(exc_info.value).startswith(str(defaults_file))
-    assert f"'{defaults_file.parent}'" in str(exc_info.value)
+    assert repr(str(defaults_file.parent)) in str(exc_info.value)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX file modes")
 def test_saving_keeps_the_files_mode(defaults_file):
     save_defaults(defaults_file, device_config=DeviceConfig(use_mitigation=True))
     defaults_file.chmod(0o644)

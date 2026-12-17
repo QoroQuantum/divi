@@ -53,7 +53,7 @@ from ._systems import (
     get_available_simulator_clusters,
 )
 from .runners._maestro import _SIMULATOR_OPTIONS, MaestroConfig
-from .runners._qoro import QoroService
+from .runners._qoro import _DEFAULT_SIMULATOR_CLUSTER, QoroService
 
 _console = Console()
 
@@ -348,7 +348,7 @@ def _scope(target: Target) -> str:
 
 def _review(
     target: Target,
-    previous: str | None,
+    previous: str,
     make_default: bool,
     before: Mapping[str, Any],
     after: Mapping[str, Any],
@@ -365,13 +365,13 @@ def _review(
     """
     if make_default:
         kind = "QPU system" if isinstance(target, QPUSystem) else "simulator cluster"
-        was = f"  (was {previous})" if previous and previous != target.name else ""
+        was = f"  (was {previous})" if previous != target.name else ""
         heading = Text.assemble(
             ("Default target  ", "bold"), target.name, (f"  {kind}{was}", _MUTED)
         )
     else:
         heading = Text.assemble(
-            ("Default target  ", "bold"), f"{previous or 'none'}  (unchanged)"
+            ("Default target  ", "bold"), f"{previous}  (unchanged)"
         )
     parts: list[Any] = [heading, Text(), Text(_scope(target), style="bold")]
     if before or after:
@@ -413,12 +413,31 @@ def _review(
 
 def _target_details(target: Target) -> str:
     if isinstance(target, SimulatorCluster):
-        return f"{target.minimum_tier.replace('_', ' ').capitalize()} tier"
-    qpus = target.qpus
-    vendors = sorted({qpu.vendor_type.upper() for qpu in qpus if qpu.vendor_type})
-    online = sum(qpu.status == "ONLINE" for qpu in qpus)
-    largest = max((qpu.q_bits for qpu in qpus), default=0)
-    return f"{len(qpus)} QPUs · up to {largest} qubits · {', '.join(vendors)} · {online}/{len(qpus)} online"
+        tier = f"{target.minimum_tier.replace('_', ' ').capitalize()} tier"
+        if target.name == _DEFAULT_SIMULATOR_CLUSTER.name:
+            return f"{tier} · used when no target is set"
+        return tier
+
+    def listed(names: list[str]) -> str:
+        return ", ".join(names[:3]) + (
+            f" +{len(names) - 3} more" if len(names) > 3 else ""
+        )
+
+    qpus = [qpu for qpu in target.qpus if not qpu.system_kind.startswith("SIMULATOR")]
+    simulators = len(target.qpus) - len(qpus)
+    counts = f"{len(qpus)} QPU{'' if len(qpus) == 1 else 's'}"
+    if simulators:
+        counts += f", {simulators} simulator{'' if simulators == 1 else 's'}"
+    largest = max((qpu.q_bits for qpu in target.qpus), default=0)
+    vendors = sorted(
+        {qpu.vendor_type.upper() for qpu in target.qpus if qpu.vendor_type}
+    )
+    online = [qpu.nickname for qpu in qpus if qpu.status == "ONLINE"]
+    return (
+        f"{counts} ({listed([qpu.nickname for qpu in target.qpus])}) · "
+        f"up to {largest} qubits · {', '.join(vendors)} · "
+        f"online: {listed(online) or 'none'}"
+    )
 
 
 def _brand(context: str) -> Static:
@@ -461,7 +480,7 @@ class _TargetScreen(Screen[tuple[Target, bool] | None]):
     ]
 
     def __init__(
-        self, targets: list[Target], current: str | None, warning: str | None
+        self, targets: list[Target], current: str, warning: str | None
     ) -> None:
         super().__init__()
         self.targets = targets
@@ -481,18 +500,20 @@ class _TargetScreen(Screen[tuple[Target, bool] | None]):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("", "Target", "Type", "Details")
+        table.add_columns("", "Target", "Type")
+        table.add_column("Details", width=72)
         for target in self.targets:
             kind = (
                 "QPU system" if isinstance(target, QPUSystem) else "Simulator cluster"
             )
-            marker = Text("●", style=_GREEN) if target.name == self.current else ""
+            marker = Text("●", style=_GREEN) if target.name == self.current else " "
             table.add_row(
                 marker,
                 Text(target.name, style="bold"),
                 Text(kind, style=_MUTED),
                 Text(_target_details(target), style=_MUTED),
                 key=target.name,
+                height=None,
             )
         names = [target.name for target in self.targets]
         if self.current in names:
@@ -864,8 +885,9 @@ class ConfigHelper(App[Path | None]):
             if self.job_config is None
             else self.job_config.qpu_system or self.job_config.simulator_cluster
         )
-        self.previous = target if isinstance(target, str) else None
-        self.unavailable = self.previous not in {None, *(t.name for t in targets)}
+        saved_target = target if isinstance(target, str) else None
+        self.unavailable = saved_target not in {None, *(t.name for t in targets)}
+        self.previous = saved_target or _DEFAULT_SIMULATOR_CLUSTER.name
         self.show_advanced = show_advanced
         self.load_error = load_error
         self.save_error: str | None = None
@@ -1043,7 +1065,9 @@ class ConfigHelper(App[Path | None]):
 
 
 def _fail(message: str) -> NoReturn:
-    Console(stderr=True).print(message, style="red", markup=False, highlight=False)
+    Console(stderr=True, soft_wrap=True).print(
+        message, style="red", markup=False, highlight=False
+    )
     raise SystemExit(1)
 
 

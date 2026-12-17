@@ -33,6 +33,7 @@ from divi.backends._config_cli import (
     _parse_value,
     _python,
     _review,
+    _target_details,
     _TargetScreen,
     _TextEditor,
     main,
@@ -90,17 +91,23 @@ _SAVE = ("s", "enter")
 _LEVEL = "TRANSPILE_OPTIMIZATION_LEVEL"
 
 
+def _qpu(
+    nickname, *, status="ONLINE", kind="SUPERCONDUCTING_QPU", q_bits=5, vendor="ibm"
+):
+    return QPU(
+        nickname=nickname,
+        q_bits=q_bits,
+        status=status,
+        system_kind=kind,
+        vendor_type=vendor,
+    )
+
+
 def _system(*vendor_types):
     return QPUSystem(
         name="hw",
         qpus=[
-            QPU(
-                nickname=f"qpu{i}",
-                q_bits=5,
-                status="ONLINE",
-                system_kind="SUPERCONDUCTING_QPU",
-                vendor_type=vendor_type,
-            )
+            _qpu(f"qpu{i}", vendor=vendor_type)
             for i, vendor_type in enumerate(vendor_types)
         ],
     )
@@ -327,6 +334,61 @@ def test_advanced_device_options_are_grouped_by_the_services_category(helper):
         "twirling",
         "TWIRL",
     ]
+
+
+@pytest.mark.parametrize(
+    "qpus, details",
+    [
+        (
+            [_qpu("fez", q_bits=156)],
+            "1 QPU (fez) · up to 156 qubits · IBM · online: fez",
+        ),
+        (
+            [_qpu("fez"), _qpu("sim", kind="SIMULATOR"), _qpu("kin", status="OFF")],
+            "2 QPUs, 1 simulator (fez, sim, kin) · up to 5 qubits · IBM · online: fez",
+        ),
+        (
+            [_qpu(name, status="OFF") for name in "abcde"],
+            "5 QPUs (a, b, c +2 more) · up to 5 qubits · IBM · online: none",
+        ),
+    ],
+    ids=["one", "simulator-counted-apart", "shortened"],
+)
+def test_qpu_system_details_count_and_name_the_devices(qpus, details):
+    assert _target_details(QPUSystem(name="hw", qpus=qpus)) == details
+
+
+def test_the_fallback_cluster_is_marked():
+    assert _target_details(SimulatorCluster(name="qoro_maestro")).endswith(
+        "· used when no target is set"
+    )
+    assert "used when" not in _target_details(SimulatorCluster(name="eon_cpu"))
+
+
+def _first_run(defaults_file):
+    targets = [SimulatorCluster(name="qoro_maestro"), SimulatorCluster(name="eon_cpu")]
+    return ConfigHelper(defaults_file, targets, _BLUEPRINTS, _NOTHING)
+
+
+def test_a_first_run_marks_the_fallback_cluster_as_the_default(defaults_file):
+    markers = _press(
+        _first_run(defaults_file),
+        read=lambda screen: [
+            str(screen.query_one(DataTable).get_row(name)[0])
+            for name in ("qoro_maestro", "eon_cpu")
+        ],
+    )
+
+    assert markers == ["●", " "]
+
+
+def test_enter_on_the_fallback_then_quit_does_not_ask(defaults_file):
+    app = _first_run(defaults_file)
+
+    screen = _press(app, *_pick("qoro_maestro"), "q")
+
+    assert not isinstance(screen, _ConfirmScreen)
+    assert app.return_value is None
 
 
 def test_a_system_without_vendor_types_is_refused():
@@ -1121,8 +1183,9 @@ def test_a_refused_api_key_is_reported_with_its_source(
     with pytest.raises(SystemExit):
         main([])
 
-    err = capsys.readouterr().err.replace("\n", "")
-    assert f"The Qoro Service refused the API key from {source} ({status})." in err
+    assert capsys.readouterr().err == (
+        f"The Qoro Service refused the API key from {source} ({status}).\n"
+    )
 
 
 def test_main_fetches_the_targets_without_the_saved_defaults(served):
