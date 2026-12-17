@@ -22,17 +22,14 @@ from divi.backends import (
     SimulatorCluster,
 )
 from divi.backends._config_cli import (
-    _MAESTRO_TYPES,
     ConfigHelper,
+    _accepts,
     _ConfirmScreen,
     _device_options,
-    _first_pass,
     _maestro_specs,
     _maestro_value,
     _merge,
-    _option_label,
     _OptionsScreen,
-    _outside,
     _parse_value,
     _python,
     _review,
@@ -187,12 +184,18 @@ def _row_count(screen):
 def helper(defaults_file):
     """Build the app on targets ``hw`` (given vendors, IBM by default) and ``eon_cpu``."""
 
-    def build(*vendors, saved=_NOTHING, advanced=False, load_error=None):
+    def build(
+        *vendors,
+        saved=_NOTHING,
+        advanced=False,
+        load_error=None,
+        blueprints=_BLUEPRINTS,
+    ):
         targets = [_system(*(vendors or ("ibm",))), SimulatorCluster(name="eon_cpu")]
         return ConfigHelper(
             defaults_file,
             targets,
-            _BLUEPRINTS,
+            blueprints,
             saved,
             show_advanced=advanced,
             load_error=load_error,
@@ -208,15 +211,47 @@ def test_a_mixed_system_merges_a_shared_key_and_names_each_vendors_default():
     assert spec["defaults"] == "IBM on · IQM off"
 
 
-def test_merged_bounds_are_the_tightest():
+def test_each_vendors_rules_are_shown_when_they_differ():
     blueprints = {
         "ibm": {"device": {"LEVEL": {"kind": "number", "min": 0, "max": 3}}},
         "iqm": {"device": {"LEVEL": {"kind": "number", "min": 1, "max": 5}}},
     }
 
     assert (
-        _device_options(_system("ibm", "iqm"), blueprints)["LEVEL"]["allowed"] == "1–3"
+        _device_options(_system("ibm", "iqm"), blueprints)["LEVEL"]["allowed"]
+        == "IBM 0–3 · IQM 1–5"
     )
+
+
+@pytest.mark.parametrize(
+    "rules, value, refused",
+    [
+        ({"kind": "number", "min": 1, "max": 3}, 9, True),
+        ({"kind": "number", "min": 1, "max": 3}, 2, False),
+        ({"kind": "number", "choices": ["auto"]}, "auto", False),
+        ({"kind": "choice", "choices": ["a", "b"]}, "c", True),
+        ({"kind": "text", "pattern": r"^\d+[smh]$"}, "10 minutes", True),
+        ({"kind": "text", "pattern": r"^\d+[smh]$"}, "10m", False),
+        ({"kind": "text", "pattern": r"^\d+[smh]$"}, 3600, False),
+        ({"kind": "text", "max_length": 3}, "abcd", True),
+        ({"kind": "list", "item_kind": "number", "max_length": 2}, [0, 1, 2], True),
+        ({"kind": "list", "item_kind": "number", "max_length": 2}, [0, 1], False),
+    ],
+    ids=[
+        "above-max",
+        "in-range",
+        "number-literal",
+        "unknown-choice",
+        "breaks-pattern",
+        "matches-pattern",
+        "seconds-where-a-duration-pattern-applies",
+        "too-long",
+        "too-many-items",
+        "items-within-limit",
+    ],
+)
+def test_a_vendor_refuses_what_its_rules_rule_out(rules, value, refused):
+    assert _accepts(_merge({"ibm": rules})["vendors"]["ibm"], value) is not refused
 
 
 def test_device_options_are_those_of_the_systems_vendors_minus_selection_keys():
@@ -239,7 +274,10 @@ def test_a_system_without_vendor_types_is_refused():
 def test_the_first_pass_is_the_ui_editable_keys():
     options = _device_options(_system("ibm"), _BLUEPRINTS)
 
-    assert _first_pass(options) == [_LEVEL, "AGGRESSIVE_COMPILING"]
+    assert [key for key, spec in options.items() if spec["common"]] == [
+        _LEVEL,
+        "AGGRESSIVE_COMPILING",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -274,6 +312,11 @@ def test_unparseable_text_raises(text, spec):
         ({"kind": "choice", "choices": ["a", "b"]}, "a | b"),
         ({"kind": "choice", "choices": list("abcde")}, "5 choices"),
         ({"kind": "list", "item_kind": "number"}, "list of number, comma-separated"),
+        (
+            {"kind": "list", "item_kind": "number", "max_length": 4},
+            "list of number, comma-separated, ≤ 4 items",
+        ),
+        ({"kind": "text", "pattern": r"^\d+s$"}, r"text matching ^\d+s$"),
     ],
 )
 def test_what_an_option_takes_is_spelled_out(spec, allowed):
@@ -281,31 +324,19 @@ def test_what_an_option_takes_is_spelled_out(spec, allowed):
 
 
 @pytest.mark.parametrize(
-    "spec, value, outside",
-    [
-        ({"kind": "number", "min": 1, "max": 3, "choices": []}, 9, True),
-        ({"kind": "number", "min": 1, "max": 3, "choices": []}, 2, False),
-        (
-            {"kind": "choice", "min": None, "max": None, "choices": ["a", "b"]},
-            "c",
-            True,
-        ),
-    ],
-)
-def test_a_value_outside_the_stated_range_or_choices_is_flagged(spec, value, outside):
-    assert _outside(spec, value) is outside
-
-
-@pytest.mark.parametrize(
     "name, kind",
     [
         ("simulation_type", "choice"),
         ("max_bond_dimension", "number"),
+        ("pp_workers", "number"),
+        ("observable_error_tolerance", "float"),
         ("gate_fusion", "toggle"),
-        ("mps_svd_solver", "choice"),
+        ("lookahead_depth", "number"),
+        ("mps_svd_solver", "text"),
+        ("counts_policy", "text"),
     ],
 )
-def test_maestro_specs_have_the_kind_each_option_takes(name, kind):
+def test_maestro_specs_have_the_kind_maestro_binds(name, kind):
     assert _maestro_specs()[name]["kind"] == kind
 
 
@@ -313,8 +344,12 @@ def test_mapping_valued_maestro_options_are_not_offered():
     assert "distributed_options" not in _maestro_specs()
 
 
-def test_the_kinds_table_names_only_options_maestro_has():
-    assert _MAESTRO_TYPES.keys() <= set(maestro.SimulatorConfig._fields)
+def test_an_unset_maestro_option_reads_as_maestros_default():
+    assert _maestro_specs()["truncation_mode"]["defaults"] == "maestro's default"
+    assert (
+        _device_options(_system("ibm"), _BLUEPRINTS)["TWIRLING_STRATEGY"]["defaults"]
+        == "not set by default"
+    )
 
 
 def test_maestro_accepts_what_every_options_spec_offers():
@@ -327,7 +362,7 @@ def test_maestro_accepts_what_every_options_spec_offers():
             "text": [],
         }[spec["kind"]]
         for value in offered:
-            _maestro_value(name, value)
+            _maestro_value({}, name, value)
 
 
 def test_every_maestro_option_is_described_by_maestros_own_docstring():
@@ -375,7 +410,7 @@ def test_the_python_form_summarises_a_saved_noise_model():
     )
 
 
-def test_the_review_lists_each_kind_of_change_the_warnings_and_the_python_form():
+def test_the_review_lists_each_kind_of_change_the_refusals_and_the_python_form():
     out = _render(
         _review(
             _system("ibm"),
@@ -384,7 +419,7 @@ def test_the_review_lists_each_kind_of_change_the_warnings_and_the_python_form()
             {_LEVEL: 1, "AGGRESSIVE_COMPILING": True, "SEED": 3},
             {_LEVEL: 9, "SEED": 3, "TWIRLING_STRATEGY": "all"},
             ["shots=500"],
-            ["transpile_optimization_level = 9 (allowed: 0–3)"],
+            ["transpile_optimization_level = 9  (IQM takes 0–3)"],
             "QoroService(device_config=DeviceConfig(transpile_optimization_level=9))",
             None,
         )
@@ -396,7 +431,7 @@ def test_the_review_lists_each_kind_of_change_the_warnings_and_the_python_form()
     assert "twirling_strategy" in out
     assert "(was eon)" in out
     assert "shots=500" in out
-    assert "will reject jobs with" in out and "allowed: 0–3" in out
+    assert "Some QPUs will refuse jobs with" in out and "IQM takes 0–3" in out
     assert (
         "QoroService(device_config=DeviceConfig(transpile_optimization_level=9))" in out
     )
@@ -408,14 +443,6 @@ def test_editing_options_only_leaves_the_default_target_out_of_the_review():
     )
 
     assert "eon  (unchanged)" in out and "editing hw" in out
-
-
-@pytest.mark.parametrize(
-    "key, label",
-    [("simulation_type", "Simulation type"), ("mps_svd_solver", "MPS SVD solver")],
-)
-def test_option_labels_read_as_words(key, label):
-    assert _option_label(key) == label
 
 
 def test_a_qpu_target_and_a_typed_option_are_saved(helper, defaults_file):
@@ -489,7 +516,7 @@ def test_text_that_is_not_a_number_is_reported_in_the_editor(helper):
     )
 
     assert isinstance(screen, _TextEditor)
-    assert error == "Max bond dimension takes integer; 'abc' was not accepted."
+    assert error == "max_bond_dimension takes integer; 'abc' was not accepted."
 
 
 def test_a_value_maestro_refuses_is_reported_in_the_editor(helper):
@@ -500,7 +527,19 @@ def test_a_value_maestro_refuses_is_reported_in_the_editor(helper):
         read=_error,
     )
 
-    assert error == "GPU device takes integer; '-1' was not accepted."
+    assert error == "gpu_device must be nonnegative"
+
+
+def test_maestro_checks_a_value_together_with_the_other_options(helper):
+    error = _press(
+        helper(advanced=True),
+        *_pick("eon_cpu"),
+        *_edit("max_cluster_qubits", "2"),
+        *_edit("min_cluster_qubits", "5"),
+        read=_error,
+    )
+
+    assert "min_cluster_qubits" in error and "max_cluster_qubits" in error
 
 
 def test_a_simulator_cluster_with_enum_and_number_options_is_saved(
@@ -645,12 +684,88 @@ def test_clearing_the_last_maestro_option_drops_the_section(helper, defaults_fil
     assert load_defaults(defaults_file)[1] is None
 
 
-def test_the_review_warns_about_a_value_outside_the_stated_range(helper):
-    screen = _press(helper(), *_pick("hw"), *_edit(_LEVEL, "9"), "s")
+def test_a_device_value_no_vendor_accepts_is_refused_in_the_editor(helper):
+    screen, error = _press(
+        helper(),
+        *_pick("hw"),
+        *_edit(_LEVEL, "9"),
+        read=lambda screen: (screen, _error(screen)),
+    )
+
+    assert isinstance(screen, _TextEditor)
+    assert error == "transpile_optimization_level takes 0–3; '9' was not accepted."
+
+
+def test_a_value_one_vendor_refuses_is_named_in_the_review(helper):
+    blueprints = {
+        **_BLUEPRINTS,
+        "iqm": {
+            "device": {
+                _LEVEL: {"kind": "number", "min": 0, "max": 1, "ui_editable": True}
+            }
+        },
+    }
+
+    screen = _press(
+        helper("ibm", "iqm", blueprints=blueprints),
+        *_pick("hw"),
+        *_edit(_LEVEL, "3"),
+        "s",
+    )
 
     out = _render(screen.review)
-    assert "will reject jobs with" in out
-    assert "transpile_optimization_level = 9 (allowed: 0–3)" in out
+    assert "Some QPUs will refuse jobs with" in out
+    assert "transpile_optimization_level = 3  (IQM takes 0–1)" in out
+
+
+def test_a_saved_value_the_service_refuses_is_marked_and_blocks_saving(
+    helper, mocker, defaults_file
+):
+    saved = (
+        JobConfig(qpu_system="hw"),
+        None,
+        DeviceConfig(transpile_optimization_level=9),
+    )
+    app = helper(saved=saved)
+    notify = mocker.spy(app, "notify")
+
+    screen, cell = _press(
+        app,
+        *_pick("hw"),
+        _row("AGGRESSIVE_COMPILING"),
+        "enter",
+        "enter",
+        "s",
+        read=lambda screen: (
+            screen,
+            str(screen.query_one(DataTable).get_row(_LEVEL)[1]),
+        ),
+    )
+
+    assert isinstance(screen, _OptionsScreen)
+    assert cell == "! 9"
+    assert notify.call_args.args[0] == (
+        "Fix or clear the values in red to save; the service would refuse jobs "
+        "with them: transpile_optimization_level."
+    )
+    assert not defaults_file.exists()
+
+
+def test_a_saved_advanced_value_is_shown_while_collapsed(helper):
+    saved = (
+        JobConfig(qpu_system="hw"),
+        None,
+        DeviceConfig(twirling_strategy="all"),
+    )
+
+    rows = _press(
+        helper(saved=saved),
+        *_pick("hw"),
+        read=lambda screen: list(screen.query_one(DataTable).rows),
+    )
+
+    assert "TWIRLING_STRATEGY" in rows
+    assert "TRANSPILE_INITIAL_LAYOUT" not in rows
 
 
 def test_the_review_lists_what_else_stays_in_the_file(helper):

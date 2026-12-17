@@ -14,6 +14,7 @@ import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from enum import Enum
 from itertools import pairwise
 from numbers import Integral
 from threading import Event, Lock
@@ -355,8 +356,10 @@ _SIMULATOR_OPTIONS = frozenset(maestro.SimulatorConfig._fields)
 # Per-run settings a maestro user may look for on the config.
 _RUN_OPTIONS = frozenset({"shots", "force_sampling"})
 _ENUMS = {
-    "simulator_type": maestro.SimulatorType,
-    "simulation_type": maestro.SimulationType,
+    name: type(getattr(defaults, name))
+    for defaults in (maestro.SimulatorConfig(),)
+    for name in _SIMULATOR_OPTIONS
+    if isinstance(getattr(defaults, name), Enum)
 }
 
 

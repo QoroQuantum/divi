@@ -23,23 +23,16 @@ from .runners._maestro_payload import (
 
 SavedDefaults = tuple[JobConfig | None, MaestroConfig | None, DeviceConfig | None]
 
-_SECTIONS = ("job_config", "maestro_config", "device_config")
-SAVED_DEFAULTS_HINT = (
-    "Run divi-config-helper to fix it, or pass use_saved_defaults=False."
-)
+SECTIONS = {
+    "job_config": JobConfig,
+    "maestro_config": MaestroConfig,
+    "device_config": DeviceConfig,
+}
 
 
 def defaults_path() -> Path:
     """``qoro.json`` in divi's user config folder."""
     return platformdirs.user_config_path("divi") / "qoro.json"
-
-
-def _job_config_to_json(config: JobConfig) -> dict:
-    return {
-        name: value.name if isinstance(value, QPUSystem | SimulatorCluster) else value
-        for name, value in config._set_fields().items()
-        if value is not None
-    }
 
 
 def _maestro_config_from_json(data: dict) -> MaestroConfig:
@@ -76,12 +69,12 @@ def load_defaults(path: Path | None = None) -> SavedDefaults:
         data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object.")
-        if unknown := describe_unknown(data, _SECTIONS):
+        if unknown := describe_unknown(data, SECTIONS):
             raise ValueError(f"unknown sections {unknown}.")
         for name, section in data.items():
             if not isinstance(section, dict):
                 raise ValueError(f"{name} must be a JSON object.")
-        job, maestro_config, device = (data.get(name) for name in _SECTIONS)
+        job, maestro_config, device = (data.get(name) for name in SECTIONS)
         return (
             None if job is None else JobConfig(**job),
             (
@@ -93,19 +86,6 @@ def load_defaults(path: Path | None = None) -> SavedDefaults:
         )
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
-
-
-def read_saved_defaults() -> SavedDefaults:
-    """The saved defaults, as :func:`load_defaults` reads them.
-
-    Raises:
-        ValueError: If the file cannot be read or is not valid, naming it and
-            how to fix it.
-    """
-    try:
-        return load_defaults()
-    except ValueError as exc:
-        raise ValueError(f"{exc}\n{SAVED_DEFAULTS_HINT}") from exc
 
 
 def save_defaults(
@@ -124,7 +104,13 @@ def save_defaults(
     """
     data = {}
     if job_config is not None:
-        data["job_config"] = _job_config_to_json(job_config)
+        data["job_config"] = {
+            name: value.name
+            if isinstance(value, QPUSystem | SimulatorCluster)
+            else value
+            for name, value in job_config._set_fields().items()
+            if value is not None
+        }
     if maestro_config is not None:
         data["maestro_config"] = maestro_config_to_payload(maestro_config)
     if device_config is not None:

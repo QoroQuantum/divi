@@ -43,7 +43,7 @@ from divi.backends import (
     SimulatorCluster,
 )
 from divi.backends._pauli_serde import compress_ham_ops, compress_text
-from divi.backends._saved_defaults import SAVED_DEFAULTS_HINT, save_defaults
+from divi.backends._saved_defaults import save_defaults
 from divi.backends._shot_allocation import expand_shot_groups
 from divi.backends._systems import (
     get_available_qpu_systems,
@@ -88,6 +88,9 @@ from tests.backends._helpers import (
     patch_transport,
 )
 
+SAVED_DEFAULTS_HINT = (
+    "Run divi-config-helper to fix it, or pass use_saved_defaults=False."
+)
 _QASM_3Q_HEADER = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[3];\n'
 _SIMULATOR_TARGET = {"simulator_cluster": SimulatorCluster(name="qoro_maestro")}
 _QPU_TARGET = {"qpu_system": QPUSystem(name="qpu")}

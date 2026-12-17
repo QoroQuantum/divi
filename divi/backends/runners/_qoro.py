@@ -50,11 +50,7 @@ from divi.backends._results_processing import (
     _decode_histogram_b64,
     _reverse_bitstrings,
 )
-from divi.backends._saved_defaults import (
-    SAVED_DEFAULTS_HINT,
-    defaults_path,
-    read_saved_defaults,
-)
+from divi.backends._saved_defaults import SECTIONS, defaults_path, load_defaults
 from divi.backends._systems import (
     QPUSystem,
     SimulatorCluster,
@@ -260,6 +256,9 @@ class MaxRetriesReachedError(Exception):
 
 _DEFAULT_SIMULATOR_CLUSTER = SimulatorCluster(name="qoro_maestro")
 _DEFAULT_JOB_CONFIG = JobConfig(simulator_cluster=_DEFAULT_SIMULATOR_CLUSTER)
+_SAVED_DEFAULTS_HINT = (
+    "Run divi-config-helper to fix it, or pass use_saved_defaults=False."
+)
 
 
 class QoroService(AsyncJobBackend):
@@ -346,9 +345,12 @@ class QoroService(AsyncJobBackend):
         self.fetch_qpu_systems()
         self.fetch_simulator_clusters()
 
-        saved_job, saved_maestro, saved_device = (
-            read_saved_defaults() if use_saved_defaults else (None, None, None)
-        )
+        try:
+            saved_job, saved_maestro, saved_device = (
+                load_defaults() if use_saved_defaults else (None, None, None)
+            )
+        except ValueError as exc:
+            raise ValueError(f"{exc}\n{_SAVED_DEFAULTS_HINT}") from exc
         if job_config is not None:
             self.job_config = job_config
         elif saved_job is not None:
@@ -356,7 +358,7 @@ class QoroService(AsyncJobBackend):
                 self.job_config = saved_job
             except ValueError as exc:
                 raise ValueError(
-                    f"{defaults_path()}: {exc}\n{SAVED_DEFAULTS_HINT}"
+                    f"{defaults_path()}: {exc}\n{_SAVED_DEFAULTS_HINT}"
                 ) from exc
         else:
             self.job_config = _DEFAULT_JOB_CONFIG
@@ -368,10 +370,10 @@ class QoroService(AsyncJobBackend):
         )
         if used := [
             name
-            for name, saved, passed in (
-                ("job_config", saved_job, job_config),
-                ("maestro_config", saved_maestro, maestro_config),
-                ("device_config", saved_device, device_config),
+            for name, saved, passed in zip(
+                SECTIONS,
+                (saved_job, saved_maestro, saved_device),
+                (job_config, maestro_config, device_config),
             )
             if saved is not None and passed is None
         ]:

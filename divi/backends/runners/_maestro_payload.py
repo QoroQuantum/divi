@@ -16,7 +16,7 @@ from divi._warnings import find_outside_divi_stacklevel
 
 from ._maestro import _ENUMS, _SIMULATOR_OPTIONS, MaestroConfig
 
-_PAYLOAD_KEYS = _SIMULATOR_OPTIONS | {"noise_model", "noise_seed", "noise_realizations"}
+_PAYLOAD_KEYS = _SIMULATOR_OPTIONS | MaestroConfig.model_fields.keys()
 
 
 def _to_json(value: Any) -> Any:

@@ -6,6 +6,7 @@
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
@@ -17,6 +18,7 @@ from typing import Any, NoReturn
 import maestro
 import requests
 from dotenv import find_dotenv
+from pydantic import TypeAdapter, ValidationError
 from rich.console import Console, Group
 from rich.markup import escape
 from rich.panel import Panel
@@ -30,8 +32,15 @@ from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
 from textual.widgets import DataTable, Footer, Input, Label, OptionList, Static
 
-from ._config import _DEVICE_SELECTION_KEYS, _TARGET_FIELDS, DeviceConfig, JobConfig
+from ._config import (
+    _DEVICE_SELECTION_KEYS,
+    _TARGET_FIELDS,
+    _TOGGLES_BY_WIRE_VALUE,
+    DeviceConfig,
+    JobConfig,
+)
 from ._saved_defaults import (
+    SECTIONS,
     SavedDefaults,
     defaults_path,
     load_defaults,
@@ -50,61 +59,11 @@ _console = Console()
 
 _MAESTRO_FIRST_PASS = ("simulator_type", "simulation_type", "max_bond_dimension")
 
-_TOGGLE_WORDS = {
-    "true": True,
-    "yes": True,
-    "on": True,
-    "false": False,
-    "no": False,
-    "off": False,
-}
+_BOOL = TypeAdapter(bool)
 _SCALAR_KINDS = {"number": int, "float": float}
-_KINDS_BY_TYPE = {bool: "toggle", int: "number", float: "float"}
-_ACRONYMS = frozenset({"mps", "mpo", "svd", "gpu", "qpu", "pp", "ibm", "iqm", "dd"})
+_KINDS_BY_TYPE = {"bool": "toggle", "int": "number", "float": "float"}
 _ADVANCED_ROW = "advanced"
 _CLEAR = object()
-
-_SVD_SOLVERS = ["gesvd", "gesvdj", "gesvdp", "gesvdr"]
-_MAESTRO_TYPES: dict[str, dict[str, Any]] = (
-    {
-        name: {"kind": "number"}
-        for name in (
-            "max_bond_dimension",
-            "seed",
-            "gpu_device",
-            "pp_max_pauli_weight",
-            "pp_gates_between_trims",
-            "pp_gates_between_deduplications",
-        )
-    }
-    | {
-        name: {"kind": "float"}
-        for name in (
-            "singular_value_threshold",
-            "pp_coefficient_threshold",
-            "path_integral_threshold",
-        )
-    }
-    | {"gate_fusion": {"kind": "toggle"}}
-    | {
-        name: {"kind": "choice", "choices": choices}
-        for name, choices in {
-            "truncation_mode": ["relative_max", "discarded_weight"],
-            "precision": ["single", "double"],
-            "mps_sampling": ["probabilities", "apply_measure"],
-            "mps_svd_solver": _SVD_SOLVERS,
-            "mpo_svd_solver": _SVD_SOLVERS,
-            "tensor_network_svd_solver": _SVD_SOLVERS,
-            "mpo_kraus_completeness_check": ["ignore", "warn", "strict"],
-        }.items()
-    }
-)
-
-_CONFIG_TYPES = {
-    "job_config": JobConfig,
-    "maestro_config": MaestroConfig,
-    "device_config": DeviceConfig,
-}
 
 _PINK, _BLUE, _TEXT, _MUTED = "#FF93FA", "#2967A2", "#E9EEF6", "#94A0AA"
 _GREEN, _AMBER, _RED = "#50fa7b", "#FFB86C", "#ff5555"
@@ -124,16 +83,9 @@ _THEME = Theme(
 )
 
 Spec = dict[str, Any]
-Normalise = Callable[[str, Any], Any]
+Normalise = Callable[[Mapping[str, Any], str, Any], Any]
 Target = QPUSystem | SimulatorCluster
 Plan = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
-
-
-def _toggle(text: str) -> bool:
-    try:
-        return _TOGGLE_WORDS[text.lower()]
-    except KeyError:
-        raise ValueError(f"{text!r} is not true or false.") from None
 
 
 def _value_text(value: Any) -> str:
@@ -148,67 +100,82 @@ def _value_text(value: Any) -> str:
     return str(value)
 
 
-def _has_choices(spec: Mapping[str, Any]) -> bool:
-    return spec.get("kind") == "choice" and bool(spec["choices"])
-
-
-def _allowed_text(spec: Spec) -> str:
-    kind, choices = spec.get("kind"), spec["choices"]
-    low, high = spec["min"], spec["max"]
+def _allowed_text(rules: Spec) -> str:
+    """What one vendor's ``rules`` for an option accept, in words."""
+    kind, choices = rules.get("kind"), rules["choices"]
     if kind == "toggle":
         return "on/off"
-    if _has_choices(spec):
+    if kind == "choice" and choices:
         listed = " | ".join(choices)
         return (
             listed
             if len(choices) <= 4 and len(listed) <= 28
             else f"{len(choices)} choices"
         )
+    length = _bounds_text(rules.get("min_length"), rules.get("max_length"))
     if kind == "list":
-        return f"list of {spec.get('item_kind') or 'text'}, comma-separated"
-    if kind not in _SCALAR_KINDS:
-        text = "text"
-    elif low is not None and high is not None:
-        text = f"{low}–{high}"
-    elif low is not None:
-        text = f"≥ {low}"
-    elif high is not None:
-        text = f"≤ {high}"
+        text = f"list of {rules.get('item_kind') or 'text'}, comma-separated"
+        return f"{text}, {length} items" if length else text
+    if kind in _SCALAR_KINDS:
+        text = _bounds_text(rules.get("min"), rules.get("max")) or (
+            "integer" if kind == "number" else "number"
+        )
     else:
-        text = "integer" if kind == "number" else "number"
+        text = "text"
+        if pattern := rules.get("pattern"):
+            text += f" matching {pattern}"
+        if length:
+            text += f", {length} characters"
     return " or ".join([*choices, text])
 
 
-def _outside(spec: Spec, value: Any) -> bool:
-    """Whether ``value`` breaks the range or choices the service states for the option."""
-    if _has_choices(spec):
-        return _value_text(value) not in spec["choices"]
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return (spec["min"] is not None and value < spec["min"]) or (
-            spec["max"] is not None and value > spec["max"]
-        )
-    return False
+def _bounds_text(low: Any, high: Any) -> str | None:
+    if low is not None and high is not None:
+        return f"{low}–{high}"
+    if low is not None:
+        return f"≥ {low}"
+    if high is not None:
+        return f"≤ {high}"
+    return None
 
 
-def _rejected(label: str, spec: Spec, typed: str) -> str:
-    return f"{label} takes {spec['allowed']}; {typed!r} was not accepted."
+def _accepts(rules: Spec, value: Any) -> bool:
+    """Whether a vendor whose option follows ``rules`` takes ``value``."""
+    kind = rules.get("kind")
+    if kind == "toggle" or _value_text(value) in rules["choices"]:
+        return True
+    if kind == "choice":
+        return not rules["choices"]
+    if isinstance(value, int | float):
+        low, high = rules.get("min"), rules.get("max")
+        return (low is None or value >= low) and (high is None or value <= high)
+    if kind in _SCALAR_KINDS:
+        return False
+    if isinstance(value, str) and (pattern := rules.get("pattern")):
+        if not re.search(pattern, value):
+            return False
+    low, high = rules.get("min_length"), rules.get("max_length")
+    return (low is None or len(value) >= low) and (high is None or len(value) <= high)
+
+
+def _refused_by_all(spec: Spec, value: Any) -> bool:
+    return not any(_accepts(rules, value) for rules in spec["vendors"].values())
 
 
 def _merge(by_vendor: Mapping[str, Mapping[str, Any]]) -> Spec:
-    """One spec for an option several vendors accept: every choice, the tightest bounds."""
+    """One spec for an option several vendors accept, keeping each vendor's rules."""
     specs = list(by_vendor.values())
+    vendors = {}
+    for vendor, one in by_vendor.items():
+        rules = dict(one) | {"choices": [str(c) for c in one.get("choices") or ()]}
+        vendors[vendor] = rules | {"allowed": _allowed_text(rules)}
     spec = dict(specs[0]) | {
         "choices": list(
-            dict.fromkeys(str(c) for one in specs for c in one.get("choices") or ())
+            dict.fromkeys(
+                choice for rules in vendors.values() for choice in rules["choices"]
+            )
         ),
-        "min": max(
-            (bound for one in specs if (bound := one.get("min")) is not None),
-            default=None,
-        ),
-        "max": min(
-            (bound for one in specs if (bound := one.get("max")) is not None),
-            default=None,
-        ),
+        "vendors": vendors,
         "common": any(one.get("ui_editable") for one in specs),
         "description": next(
             (text for one in specs if (text := one.get("description"))), None
@@ -216,7 +183,7 @@ def _merge(by_vendor: Mapping[str, Mapping[str, Any]]) -> Spec:
     }
     defaults = {
         vendor: _value_text(
-            _TOGGLE_WORDS.get(str(one.get("default")), one.get("default"))
+            _TOGGLES_BY_WIRE_VALUE.get(str(one.get("default")), one.get("default"))
         )
         for vendor, one in by_vendor.items()
     }
@@ -227,7 +194,14 @@ def _merge(by_vendor: Mapping[str, Mapping[str, Any]]) -> Spec:
         )
     else:
         spec["defaults"] = " · ".join(f"{v.upper()} {d}" for v, d in defaults.items())
-    spec["allowed"] = _allowed_text(spec)
+    allowed = {rules["allowed"] for rules in vendors.values()}
+    spec["allowed"] = (
+        allowed.pop()
+        if len(allowed) == 1
+        else " · ".join(
+            f"{v.upper()} {rules['allowed']}" for v, rules in vendors.items()
+        )
+    )
     return spec
 
 
@@ -253,33 +227,30 @@ def _device_options(
 
 
 def _maestro_specs() -> dict[str, Spec]:
-    """Maestro's options as specs; mapping-valued ones are left out."""
+    """Maestro's options as specs, typed as maestro binds them; mapping- and
+    list-valued ones are left out."""
     defaults = maestro.SimulatorConfig()
     specs: dict[str, Spec] = {}
     for name in maestro.SimulatorConfig._fields:
         default = getattr(defaults, name)
-        if isinstance(default, Mapping):
+        if isinstance(default, Mapping | list):
             continue
-        if name in _MAESTRO_TYPES:
-            spec = dict(_MAESTRO_TYPES[name])
-        elif isinstance(default, Enum):
+        field = getattr(maestro.SimulatorConfig, name)
+        if isinstance(default, Enum):
             spec = {"kind": "choice", "choices": list(type(default).__members__)}
         else:
-            spec = {"kind": _KINDS_BY_TYPE.get(type(default), "text")}
+            signature = field.fget.__nb_signature__[0][0]
+            returned = signature.rpartition("-> ")[2].removesuffix(" | None")
+            spec = {"kind": _KINDS_BY_TYPE.get(returned, "text")}
         spec |= {
             "default": default,
             "ui_editable": name in _MAESTRO_FIRST_PASS,
-            "description": " ".join(
-                getattr(maestro.SimulatorConfig, name).__doc__.split()
-            ),
+            "description": " ".join(field.__doc__.split()),
         }
         specs[name] = _merge({"maestro": spec})
+        if default is None:
+            specs[name]["defaults"] = "maestro's default"
     return specs
-
-
-def _first_pass(options: Mapping[str, Spec]) -> list[str]:
-    """The keys shown before the advanced ones."""
-    return [key for key, spec in options.items() if spec["common"]]
 
 
 def _parse_value(text: str, spec: Mapping[str, Any]) -> Any:
@@ -287,7 +258,7 @@ def _parse_value(text: str, spec: Mapping[str, Any]) -> Any:
     text = text.strip()
     kind = spec.get("kind")
     if kind == "toggle":
-        return _toggle(text)
+        return _BOOL.validate_python(text)
     if kind == "choice" or text in spec.get("choices", ()):
         return text
     if kind == "list":
@@ -302,20 +273,6 @@ def _parse_value(text: str, spec: Mapping[str, Any]) -> Any:
     with suppress(ValueError):
         return float(text)
     return text
-
-
-def _option_label(key: str) -> str:
-    """``key`` as words: ``simulation_type`` reads "Simulation type"."""
-    first, *rest = key.lower().split("_")
-    words = [first if first in _ACRONYMS else first.capitalize(), *rest]
-    return " ".join(word.upper() if word in _ACRONYMS else word for word in words)
-
-
-def _target_name(job_config: JobConfig | None) -> str | None:
-    if job_config is None:
-        return None
-    name = job_config.qpu_system or job_config.simulator_cluster
-    return name if isinstance(name, str) else None
 
 
 def _job_kwargs(
@@ -333,12 +290,21 @@ def _job_kwargs(
     return fields
 
 
-def _identity(key: str, value: Any) -> Any:
+def _identity(values: Mapping[str, Any], key: str, value: Any) -> Any:
     return value
 
 
-def _maestro_value(key: str, value: Any) -> Any:
-    return MaestroConfig(**{key: value})._simulator_options()[key]
+def _maestro_value(values: Mapping[str, Any], key: str, value: Any) -> Any:
+    """``value`` as maestro takes it, checked by maestro together with ``values``.
+
+    Raises:
+        ValueError: With maestro's reason, if it refuses the options.
+    """
+    try:
+        config = MaestroConfig(**{**values, key: value})
+    except ValidationError as exc:
+        raise ValueError(exc.errors()[0]["msg"].removeprefix("Value error, ")) from None
+    return config._simulator_options()[key]
 
 
 def _python_value(value: Any) -> str:
@@ -352,7 +318,7 @@ def _python_value(value: Any) -> str:
 def _python(*plan: Mapping[str, Any]) -> str:
     """``QoroService(...)`` with the configs a plan saves."""
     arguments = []
-    for (name, config_type), fields in zip(_CONFIG_TYPES.items(), plan):
+    for (name, config_type), fields in zip(SECTIONS.items(), plan):
         if fields:
             call = ", ".join(
                 f"{key.lower()}={_python_value(value)}" for key, value in fields.items()
@@ -384,12 +350,13 @@ def _review(
     before: Mapping[str, Any],
     after: Mapping[str, Any],
     kept: Sequence[str],
-    warnings: Sequence[str],
+    refusals: Sequence[str],
     python: str,
     load_error: str | None,
 ) -> Group:
     """What saving writes: the target, each option's change and the equivalent Python.
 
+    ``refusals`` are the values some of the target's vendors refuse, and
     ``load_error`` is why the existing file could not be read, which saving replaces.
     """
     kind = "QPU system" if isinstance(target, QPUSystem) else "simulator cluster"
@@ -414,12 +381,12 @@ def _review(
             else Text("No options set; the target's own settings apply.", style=_MUTED)
         ),
     ]
-    if warnings:
+    if refusals:
         parts += [
             Text(),
-            Text("The service will reject jobs with:", style=f"bold {_AMBER}"),
+            Text("Some QPUs will refuse jobs with:", style=f"bold {_AMBER}"),
         ]
-        parts += [Text(f"  {warning}", style=_AMBER) for warning in warnings]
+        parts += [Text(f"  {refusal}", style=_AMBER) for refusal in refusals]
     if kept:
         parts += [
             Text(),
@@ -667,7 +634,7 @@ class _OptionsScreen(Screen[None]):
         self.normalise, self.notes, self.save = normalise, notes, save
         self.new_default = new_default
         self.values = dict(before)
-        self.common = _first_pass(options)
+        self.common = [key for key, spec in options.items() if spec["common"]]
         self.advanced = [key for key in options if key not in self.common]
         self.show_advanced = show_advanced or not self.common
 
@@ -675,7 +642,8 @@ class _OptionsScreen(Screen[None]):
         yield _brand(self.target.name)
         yield Label(
             f"Enter edits · Delete clears · [{_GREEN}]green[/] saved · "
-            f"[bold {_AMBER}]*[/] changed · [italic {_MUTED}]dim[/] default",
+            f"[bold {_AMBER}]*[/] changed · [bold {_RED}]![/] refused by the service · "
+            f"[italic {_MUTED}]dim[/] default",
             classes="note",
         )
         for note in self.notes:
@@ -704,12 +672,6 @@ class _OptionsScreen(Screen[None]):
             return bool(self.common and self.advanced)
         return True
 
-    def _changed(self) -> int:
-        return sum(
-            self.before.get(key) != self.values.get(key)
-            for key in {*self.before, *self.values}
-        )
-
     def _value_cell(self, key: str) -> Text:
         if key not in self.values:
             if key in self.before:
@@ -719,6 +681,8 @@ class _OptionsScreen(Screen[None]):
                 )
             return Text(self.options[key]["defaults"], style=f"italic {_MUTED}")
         text = _value_text(self.values[key])
+        if _refused_by_all(self.options[key], self.values[key]):
+            return Text(f"! {text}", style=f"bold {_RED}")
         if self.before.get(key) == self.values[key]:
             return Text(text, style=_GREEN)
         return Text(f"* {text}", style=f"bold {_AMBER}")
@@ -726,7 +690,7 @@ class _OptionsScreen(Screen[None]):
     def _add_option(self, table: DataTable, key: str) -> None:
         allowed = Text(self.options[key]["allowed"], style=_MUTED)
         table.add_row(
-            Text(_option_label(key), style="bold"),
+            Text(key.lower(), style="bold"),
             self._value_cell(key),
             allowed,
             key=key,
@@ -744,8 +708,9 @@ class _OptionsScreen(Screen[None]):
                 f"{arrow} {len(self.advanced)} advanced options", style=f"bold {_PINK}"
             )
             table.add_row(heading, "", "", key=_ADVANCED_ROW)
-        for key in self.advanced if self.show_advanced else ():
-            self._add_option(table, key)
+        for key in self.advanced:
+            if self.show_advanced or key in self.values or key in self.before:
+                self._add_option(table, key)
         table.move_cursor(row=min(row, table.row_count - 1))
         self._describe(self._highlighted())
 
@@ -766,19 +731,24 @@ class _OptionsScreen(Screen[None]):
 
     def _edit_row(self, key: str) -> None:
         spec, current = self.options[key], self.values.get(key)
-        label = _option_label(key)
-        title = Text.assemble((label, "bold"), "  ", (key.lower(), _MUTED))
+        title = Text(key.lower(), style="bold")
         hint = f"{spec['allowed']} · {spec['defaults']}"
         description = spec.get("description")
 
         def convert(typed: str) -> Any:
+            rejected = (
+                f"{key.lower()} takes {spec['allowed']}; {typed!r} was not accepted."
+            )
             try:
-                return self.normalise(key, _parse_value(typed, spec))
+                value = _parse_value(typed, spec)
             except ValueError:
-                raise ValueError(_rejected(label, spec, typed)) from None
+                raise ValueError(rejected) from None
+            if _refused_by_all(spec, value):
+                raise ValueError(rejected)
+            return self.normalise(self.values, key, value)
 
         callback = partial(self._set, key)
-        if spec.get("kind") == "toggle" or _has_choices(spec):
+        if spec["kind"] == "toggle" or (spec["kind"] == "choice" and spec["choices"]):
             choices = ["on", "off"] if spec["kind"] == "toggle" else spec["choices"]
             editor = _ChoiceEditor(
                 title, hint, description, choices, _value_text(current), convert
@@ -813,7 +783,10 @@ class _OptionsScreen(Screen[None]):
             else:
                 self.dismiss(None)
 
-        changed = self._changed()
+        changed = sum(
+            self.before.get(key) != self.values.get(key)
+            for key in {*self.before, *self.values}
+        )
         unsaved = ["the new default target"] if exit_app and self.new_default else []
         if changed:
             unsaved.append(f"{changed} unsaved change{'s' if changed != 1 else ''}")
@@ -870,7 +843,12 @@ class ConfigHelper(App[Path | None]):
         self.theme = _THEME.name
         self.path, self.targets, self.blueprints = path, targets, blueprints
         self.job_config, self.maestro_config, self.device_config = saved
-        self.previous = _target_name(self.job_config)
+        target = (
+            None
+            if self.job_config is None
+            else self.job_config.qpu_system or self.job_config.simulator_cluster
+        )
+        self.previous = target if isinstance(target, str) else None
         self.show_advanced = show_advanced
         self.load_error = load_error
         self.save_error: str | None = None
@@ -899,18 +877,6 @@ class ConfigHelper(App[Path | None]):
         }
         return job, rest | dict(values), saved_device
 
-    def _save(
-        self, target: Target, make_default: bool, values: Mapping[str, Any]
-    ) -> None:
-        job, maestro_kwargs, device_kwargs = self._plan(target, make_default, values)
-        save_defaults(
-            self.path,
-            JobConfig(**job) if job else None,
-            MaestroConfig(**maestro_kwargs) if maestro_kwargs else None,
-            DeviceConfig(**device_kwargs) if device_kwargs else None,
-        )
-        self.exit(self.path)
-
     def _confirm(
         self,
         target: Target,
@@ -923,12 +889,38 @@ class ConfigHelper(App[Path | None]):
         if values == before and (not make_default or target.name == self.previous):
             self.notify("No changes to save.")
             return
-        warnings = [
-            f"{key.lower()} = {_value_text(value)} (allowed: {options[key]['allowed']})"
+        refused = {
+            key: [
+                vendor
+                for vendor, rules in options[key]["vendors"].items()
+                if not _accepts(rules, value)
+            ]
             for key, value in values.items()
-            if key in options and _outside(options[key], value)
+            if key in options
+        }
+        if blocked := [
+            key.lower()
+            for key, vendors in refused.items()
+            if len(vendors) == len(options[key]["vendors"])
+        ]:
+            self.notify(
+                "Fix or clear the values in red to save; the service would refuse "
+                f"jobs with them: {', '.join(blocked)}.",
+                severity="error",
+                markup=False,
+            )
+            return
+        refusals = [
+            f"{key.lower()} = {_value_text(values[key])}  ("
+            + "; ".join(
+                f"{vendor.upper()} takes {options[key]['vendors'][vendor]['allowed']}"
+                for vendor in vendors
+            )
+            + ")"
+            for key, vendors in refused.items()
+            if vendors
         ]
-        python = _python(*self._plan(target, make_default, values))
+        plan = self._plan(target, make_default, values)
         review = _review(
             target,
             self.previous,
@@ -936,19 +928,27 @@ class ConfigHelper(App[Path | None]):
             before,
             values,
             kept,
-            warnings,
-            python,
+            refusals,
+            _python(*plan),
             self.load_error,
         )
 
         def saved(confirmed: bool | None) -> None:
             if not confirmed:
                 return
+            job, maestro_kwargs, device_kwargs = plan
             try:
-                self._save(target, make_default, values)
+                save_defaults(
+                    self.path,
+                    JobConfig(**job) if job else None,
+                    MaestroConfig(**maestro_kwargs) if maestro_kwargs else None,
+                    DeviceConfig(**device_kwargs) if device_kwargs else None,
+                )
             except (OSError, ValueError) as exc:
                 self.save_error = str(exc)
                 self.notify(f"Could not save: {exc}", severity="error", markup=False)
+            else:
+                self.exit(self.path)
 
         self.push_screen(_ReviewScreen(review, self.path), saved)
 
@@ -1009,21 +1009,6 @@ def _fail(message: str) -> NoReturn:
     raise SystemExit(1)
 
 
-def _describe_key_source() -> str:
-    """Where ``QoroService`` read the API key from."""
-    if os.environ.get("QORO_API_KEY"):
-        return "the QORO_API_KEY environment variable"
-    return find_dotenv(usecwd=True) or "a .env file"
-
-
-def _load_saved(path: Path) -> tuple[SavedDefaults, str | None]:
-    """The saved defaults, and the reason the file could not be read, if any."""
-    try:
-        return load_defaults(path), None
-    except ValueError as exc:
-        return (None, None, None), str(exc)
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     """Entry point for the ``divi-config-helper`` console script."""
     parser = argparse.ArgumentParser(
@@ -1049,7 +1034,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"{path} is a directory, not a file. "
             "Remove or rename it, then run divi-config-helper again."
         )
-    saved, load_error = _load_saved(path)
+    saved: SavedDefaults = (None, None, None)
+    load_error = None
+    try:
+        saved = load_defaults(path)
+    except ValueError as exc:
+        load_error = str(exc)
 
     try:
         with _console.status("Fetching targets from the Qoro Service…"):
@@ -1058,10 +1048,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else None
         if status in (401, 403):
-            _fail(
-                f"The Qoro Service refused the API key from "
-                f"{_describe_key_source()} ({status})."
+            source = (
+                "the QORO_API_KEY environment variable"
+                if os.environ.get("QORO_API_KEY")
+                else find_dotenv(usecwd=True) or "a .env file"
             )
+            _fail(f"The Qoro Service refused the API key from {source} ({status}).")
         _fail(f"The Qoro Service answered {exc}")
     except requests.RequestException as exc:
         _fail(f"Could not reach the Qoro Service: {exc}")
