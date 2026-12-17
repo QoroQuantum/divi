@@ -108,7 +108,7 @@ Run the same workflow on Qoro's cloud platform by swapping only the backend:
 ```python
 from divi.backends import QoroService
 
-backend = QoroService()  # reads QORO_API_KEY from .env or environment
+backend = QoroService()  # reads QORO_API_KEY from the environment or a .env file
 ```
 
 **Get started for free** → Sign up at [dash.qoroquantum.net](https://dash.qoroquantum.net/) and receive **1,000 free credits** to run your first quantum programs on our cloud.

@@ -10,7 +10,7 @@ then runs QAOA once at the angles the service optimised, skipping the
 optimizer's search.
 
 Requirements:
-    - ``QORO_API_KEY`` in ``.env`` or environment variable.
+    - ``QORO_API_KEY`` in the environment or a ``.env`` file.
 """
 
 import networkx as nx

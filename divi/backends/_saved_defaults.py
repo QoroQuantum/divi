@@ -24,6 +24,9 @@ from .runners._maestro_payload import (
 SavedDefaults = tuple[JobConfig | None, MaestroConfig | None, DeviceConfig | None]
 
 _SECTIONS = ("job_config", "maestro_config", "device_config")
+SAVED_DEFAULTS_HINT = (
+    "Run divi-config-helper to fix it, or pass use_saved_defaults=False."
+)
 
 
 def defaults_path() -> Path:
@@ -90,6 +93,19 @@ def load_defaults(path: Path | None = None) -> SavedDefaults:
         )
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
+
+
+def read_saved_defaults() -> SavedDefaults:
+    """The saved defaults, as :func:`load_defaults` reads them.
+
+    Raises:
+        ValueError: If the file cannot be read or is not valid, naming it and
+            how to fix it.
+    """
+    try:
+        return load_defaults()
+    except ValueError as exc:
+        raise ValueError(f"{exc}\n{SAVED_DEFAULTS_HINT}") from exc
 
 
 def save_defaults(

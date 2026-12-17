@@ -501,7 +501,6 @@ You can also update the service's default configuration after construction:
 The ``job_config`` setter automatically resolves string target names and
 defaults to the ``qoro_maestro`` simulator cluster when neither
 ``simulator_cluster`` nor ``qpu_system`` is set, just like the constructor does.
-
 Maestro Configuration
 ^^^^^^^^^^^^^^^^^^^^^
 

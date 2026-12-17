@@ -270,7 +270,7 @@ Backend Options
           'measure q[1] -> c[1];\n'
       )
 
-      service = QoroService()  # Uses QORO_API_KEY from .env file
+      service = QoroService()  # Uses QORO_API_KEY from the environment or a .env file
       result = service.submit_circuits(
           {"my_circuit": qasm},
           job_config=JobConfig(simulator_cluster="qoro_maestro"),

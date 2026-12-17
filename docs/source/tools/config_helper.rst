@@ -9,10 +9,9 @@ Service target and its options. It saves them to a file that every
 :class:`~divi.backends.JobConfig`, :class:`~divi.backends.MaestroConfig` or
 :class:`~divi.backends.DeviceConfig` to run on the target you chose.
 
-It comes with the core package. It needs your ``QORO_API_KEY`` (in a ``.env``
-file or the environment, as for :class:`~divi.backends.QoroService`) and a
-network connection, because it lists the targets your key can use and the
-options each one takes.
+It comes with the core package and needs a network connection and your
+``QORO_API_KEY``, read as :class:`~divi.backends.QoroService` reads it: from the
+environment, or else from a ``.env`` file in the working folder or a parent.
 
 .. code-block:: console
 
@@ -119,25 +118,23 @@ saving replaces it.
 How QoroService Uses It
 -----------------------
 
-``QoroService()`` starts from the saved file. Arguments you pass take
-precedence:
-
-* A ``job_config`` overrides only the fields you set, so
-  ``QoroService(job_config=JobConfig(shots=500))`` keeps the saved target.
-* A ``maestro_config`` or ``device_config`` replaces the saved one.
-* ``use_saved_defaults=False`` ignores the file.
+Each saved section is the default for the ``QoroService`` argument of the same
+name: a ``job_config``, ``maestro_config`` or ``device_config`` you pass is
+used instead of the saved one, and ``use_saved_defaults=False`` ignores the
+file. Without a saved ``job_config``, the ``qoro_maestro`` cluster is the
+target. To change one saved value and keep the rest, use ``override``:
 
 .. code-block:: python
 
-   from divi.backends import JobConfig, QoroService
+   from divi.backends import QoroService
 
-   service = QoroService()  # the saved target and options
-   more_shots = QoroService(job_config=JobConfig(shots=500))  # saved target, 500 shots
-   unsaved = QoroService(use_saved_defaults=False)  # the qoro_maestro cluster
+   service = QoroService()
+   service.job_config = service.job_config.override(shots=500)
 
-If the file cannot be read, or names a target your key can no longer use,
-``QoroService()`` raises a ``ValueError`` naming the file; run
-``divi-config-helper`` again to replace it.
+The saved sections a service uses are logged at INFO; call
+:func:`divi.reporting.enable_logging` before creating it to see them. If the
+file cannot be read, or names a target your key can no longer use,
+``QoroService()`` raises a ``ValueError`` naming the file and how to fix it.
 
 See :doc:`../execution_workflows/backends` for configuring
 :class:`~divi.backends.QoroService` in code.

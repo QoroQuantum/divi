@@ -33,7 +33,6 @@ from divi.backends._cancellation import (
     raise_if_cancelled,
 )
 from divi.backends._config import (
-    _TARGET_FIELDS,
     DeviceConfig,
     JobConfig,
     require_device_config,
@@ -51,7 +50,11 @@ from divi.backends._results_processing import (
     _decode_histogram_b64,
     _reverse_bitstrings,
 )
-from divi.backends._saved_defaults import defaults_path, load_defaults
+from divi.backends._saved_defaults import (
+    SAVED_DEFAULTS_HINT,
+    defaults_path,
+    read_saved_defaults,
+)
 from divi.backends._systems import (
     QPUSystem,
     SimulatorCluster,
@@ -256,10 +259,7 @@ class MaxRetriesReachedError(Exception):
 
 
 _DEFAULT_SIMULATOR_CLUSTER = SimulatorCluster(name="qoro_maestro")
-_DEFAULT_JOB_CONFIG = JobConfig(
-    simulator_cluster=_DEFAULT_SIMULATOR_CLUSTER,
-    use_circuit_packing=False,
-)
+_DEFAULT_JOB_CONFIG = JobConfig(simulator_cluster=_DEFAULT_SIMULATOR_CLUSTER)
 
 
 class QoroService(AsyncJobBackend):
@@ -288,25 +288,26 @@ class QoroService(AsyncJobBackend):
 
         Args:
             auth_token (str | None, optional):
-                The authentication token for the Qoro API. If not provided,
-                it will be read from ``QORO_API_KEY`` in a ``.env`` file,
-                falling back to the ``QORO_API_KEY`` environment variable.
+                The authentication token for the Qoro API. If not provided, it
+                is read from the ``QORO_API_KEY`` environment variable, falling
+                back to ``QORO_API_KEY`` in a ``.env`` file found in the working
+                folder or a parent folder.
             job_config (JobConfig | None, optional):
-                A JobConfig object containing default job settings. Its set
-                fields override the saved defaults' ``job_config`` (see below);
-                with neither, the ``qoro_maestro`` simulator cluster is used. If
-                the result has neither ``simulator_cluster`` nor
-                ``qpu_system``, it defaults to ``qoro_maestro`` with a warning.
+                Default job settings. Without one, the saved ``job_config`` is
+                used, or the ``qoro_maestro`` simulator cluster if none is
+                saved. A config with neither ``simulator_cluster`` nor
+                ``qpu_system`` targets ``qoro_maestro``, with a warning.
             maestro_config (MaestroConfig | None, optional):
                 Default Maestro settings for submitted jobs, the same
                 :class:`~divi.backends.MaestroConfig` a local
                 :class:`~divi.backends.MaestroSimulator` takes. Every call to
                 :meth:`submit_circuits` on a simulator target uses it unless
-                given its own ``maestro_config``. Replaces the saved default.
+                given its own ``maestro_config``. Without one, the saved
+                ``maestro_config`` is used.
             device_config (DeviceConfig | None, optional):
                 Default hardware options for jobs on a QPU target, used unless
                 :meth:`submit_circuits` is given its own ``device_config``.
-                Replaces the saved default.
+                Without one, the saved ``device_config`` is used.
             polling_interval (float, optional):
                 The interval in seconds for polling job status. Defaults to 3.0.
             max_retries (int | None, optional):
@@ -320,6 +321,7 @@ class QoroService(AsyncJobBackend):
             use_saved_defaults (bool, optional):
                 Whether to start from the defaults ``divi-config-helper`` saved
                 in ``qoro.json`` in divi's user config folder. Defaults to True.
+                The saved sections in use are logged at INFO.
 
         Raises:
             ValueError: If no API key is found, or the saved defaults are
@@ -329,13 +331,13 @@ class QoroService(AsyncJobBackend):
 
         # Set up auth_token first (needed for API calls like fetch_simulator_clusters)
         if auth_token is None:
-            auth_token = dotenv_values(find_dotenv(usecwd=True)).get(
-                "QORO_API_KEY"
-            ) or os.environ.get("QORO_API_KEY")
+            auth_token = os.environ.get("QORO_API_KEY") or dotenv_values(
+                find_dotenv(usecwd=True)
+            ).get("QORO_API_KEY")
         if not auth_token:
             raise ValueError(
-                "Qoro API key not provided nor found in a .env file "
-                "or QORO_API_KEY environment variable."
+                "Qoro API key not provided nor found in the QORO_API_KEY "
+                "environment variable or a .env file."
             )
 
         self.auth_token = "Bearer " + auth_token
@@ -345,25 +347,37 @@ class QoroService(AsyncJobBackend):
         self.fetch_simulator_clusters()
 
         saved_job, saved_maestro, saved_device = (
-            load_defaults() if use_saved_defaults else (None, None, None)
+            read_saved_defaults() if use_saved_defaults else (None, None, None)
         )
-        passed = job_config._set_fields() if job_config is not None else {}
-        if saved_job is None:
-            self.job_config = _DEFAULT_JOB_CONFIG if job_config is None else job_config
-        else:
+        if job_config is not None:
+            self.job_config = job_config
+        elif saved_job is not None:
             try:
-                self.job_config = saved_job.override(**passed)
+                self.job_config = saved_job
             except ValueError as exc:
-                if passed.keys() & _TARGET_FIELDS:
-                    raise
-                raise ValueError(f"{defaults_path()}: {exc}") from exc
-
+                raise ValueError(
+                    f"{defaults_path()}: {exc}\n{SAVED_DEFAULTS_HINT}"
+                ) from exc
+        else:
+            self.job_config = _DEFAULT_JOB_CONFIG
         self.maestro_config = (
             maestro_config if maestro_config is not None else saved_maestro
         )
         self.device_config = (
             device_config if device_config is not None else saved_device
         )
+        if used := [
+            name
+            for name, saved, passed in (
+                ("job_config", saved_job, job_config),
+                ("maestro_config", saved_maestro, maestro_config),
+                ("device_config", saved_device, device_config),
+            )
+            if saved is not None and passed is None
+        ]:
+            logger.info(
+                "Using saved defaults from %s: %s", defaults_path(), ", ".join(used)
+            )
 
         super().__init__(
             shots=self.job_config.shots,

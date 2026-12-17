@@ -6,6 +6,7 @@ import base64
 import gzip
 import inspect
 import json
+import logging
 import pickle
 import re
 import signal
@@ -42,7 +43,7 @@ from divi.backends import (
     SimulatorCluster,
 )
 from divi.backends._pauli_serde import compress_ham_ops, compress_text
-from divi.backends._saved_defaults import save_defaults
+from divi.backends._saved_defaults import SAVED_DEFAULTS_HINT, save_defaults
 from divi.backends._shot_allocation import expand_shot_groups
 from divi.backends._systems import (
     get_available_qpu_systems,
@@ -576,8 +577,8 @@ class TestQoroServiceMock:
         mocker.patch.object(QoroService, "fetch_simulator_clusters", return_value=[])
         with pytest.raises(
             ValueError,
-            match="Qoro API key not provided nor found in a .env file "
-            "or QORO_API_KEY environment variable",
+            match="Qoro API key not provided nor found in the QORO_API_KEY "
+            "environment variable or a .env file",
         ):
             QoroService(auth_token=None)
 
@@ -591,11 +592,11 @@ class TestQoroServiceMock:
                 {}, {"QORO_API_KEY": "os_env_key"}, None, "os_env_key", id="os-environ"
             ),
             pytest.param(
-                {"QORO_API_KEY": None},
+                {"QORO_API_KEY": "env_api_key"},
                 {"QORO_API_KEY": "os_env_key"},
                 None,
                 "os_env_key",
-                id="dotenv-key-without-value",
+                id="os-environ-wins",
             ),
             pytest.param(
                 {"QORO_API_KEY": "env_api_key"},
@@ -607,10 +608,18 @@ class TestQoroServiceMock:
         ],
     )
     def test_api_key_source(
-        self, mocker, qoro_service_factory, dotenv, environ, auth_token, expected
+        self,
+        mocker,
+        monkeypatch,
+        qoro_service_factory,
+        dotenv,
+        environ,
+        auth_token,
+        expected,
     ):
-        """An explicit token beats .env, which beats os.environ."""
+        """An explicit token beats os.environ, which beats .env."""
         mocker.patch("divi.backends.runners._qoro.dotenv_values", return_value=dotenv)
+        monkeypatch.delenv("QORO_API_KEY", raising=False)
         mocker.patch.dict("os.environ", environ)
 
         service = qoro_service_factory(auth_token=auth_token)
@@ -3403,11 +3412,13 @@ def test_each_request_targets_its_endpoint(
     assert "timeout" in mock_request.call_args.kwargs
 
 
-def test_the_api_key_is_read_from_a_dotenv_in_the_working_directory(
-    tmp_path, monkeypatch, qoro_service_factory
+@pytest.mark.parametrize("working_folder", [".", "sub"], ids=["here", "parent"])
+def test_the_api_key_is_read_from_a_dotenv_in_the_working_folder_or_a_parent(
+    tmp_path, monkeypatch, qoro_service_factory, working_folder
 ):
     (tmp_path / ".env").write_text("QORO_API_KEY=dotenv_key\n")
-    monkeypatch.chdir(tmp_path)
+    (tmp_path / working_folder).mkdir(exist_ok=True)
+    monkeypatch.chdir(tmp_path / working_folder)
     monkeypatch.delenv("QORO_API_KEY", raising=False)
 
     assert qoro_service_factory(auth_token=None).auth_token == "Bearer dotenv_key"
@@ -3474,33 +3485,27 @@ def test_the_saved_target_and_shot_count_are_the_defaults(
     assert service.shots == 2000
 
 
-def test_a_passed_job_config_overrides_only_its_set_fields(
+def test_passed_configs_replace_the_saved_ones(
     defaults_file, make_service_with_targets
 ):
     save_defaults(
         defaults_file,
         job_config=JobConfig(simulator_cluster="eon_cpu", shots=2000),
+        maestro_config=MaestroConfig(max_bond_dimension=64, seed=7),
+        device_config=DeviceConfig(use_mitigation=True),
     )
+    passed = {
+        "job_config": JobConfig(qpu_system="hw"),
+        "maestro_config": MaestroConfig(max_bond_dimension=8),
+        "device_config": DeviceConfig(transpile_optimization_level=1),
+    }
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        service = make_service_with_targets(job_config=JobConfig(shots=500))
+    service = make_service_with_targets(**passed)
 
-    assert service.job_config.simulator_cluster.name == "eon_cpu"
-    assert service.job_config.shots == 500
-
-
-def test_a_passed_target_replaces_the_saved_one(
-    defaults_file, make_service_with_targets
-):
-    save_defaults(defaults_file, job_config=JobConfig(qpu_system="hw"))
-
-    service = make_service_with_targets(
-        job_config=JobConfig(simulator_cluster="eon_cpu")
-    )
-
-    assert service.job_config.qpu_system is None
-    assert service.job_config.simulator_cluster.name == "eon_cpu"
+    assert service.job_config.qpu_system.name == "hw"
+    assert service.job_config.shots == 1000
+    assert service.maestro_config == passed["maestro_config"]
+    assert service.device_config == passed["device_config"]
 
 
 def test_a_passed_target_replaces_a_saved_one_the_key_can_no_longer_use(
@@ -3530,33 +3535,18 @@ def test_saved_maestro_and_device_configs_become_the_defaults(
     assert service.device_config == DeviceConfig(use_mitigation=True)
 
 
-def test_passed_maestro_and_device_configs_replace_the_saved_ones(
-    defaults_file, make_service_with_targets
-):
-    save_defaults(
-        defaults_file,
-        maestro_config=MaestroConfig(max_bond_dimension=64),
-        device_config=DeviceConfig(use_mitigation=True),
-    )
-
-    service = make_service_with_targets(
-        maestro_config=MaestroConfig(max_bond_dimension=8),
-        device_config=DeviceConfig(transpile_optimization_level=1),
-    )
-
-    assert service.maestro_config == MaestroConfig(max_bond_dimension=8)
-    assert service.device_config == DeviceConfig(transpile_optimization_level=1)
-
-
-def test_an_unknown_saved_target_names_the_file(
+def test_an_unknown_saved_target_names_the_file_and_how_to_fix_it(
     defaults_file, make_service_with_targets
 ):
     save_defaults(defaults_file, job_config=JobConfig(qpu_system="gone"))
 
-    with pytest.raises(ValueError, match="gone") as exc_info:
+    with pytest.raises(ValueError) as exc_info:
         make_service_with_targets()
 
-    assert str(exc_info.value).startswith(str(defaults_file))
+    message = str(exc_info.value)
+    assert message.startswith(f"{defaults_file}: ")
+    assert "'gone'" in message and "['hw']" in message
+    assert message.endswith(f"\n{SAVED_DEFAULTS_HINT}")
 
 
 def test_an_unknown_passed_target_does_not_blame_the_file(
@@ -3577,7 +3567,10 @@ def test_a_bad_saved_file_stops_construction(defaults_file, make_service_with_ta
     with pytest.raises(ValueError) as exc_info:
         make_service_with_targets()
 
-    assert str(exc_info.value).startswith(str(defaults_file))
+    message = str(exc_info.value)
+    assert message.startswith(str(defaults_file))
+    assert message.count(str(defaults_file)) == 1
+    assert message.endswith(f"\n{SAVED_DEFAULTS_HINT}")
 
 
 def test_saved_defaults_can_be_turned_off(defaults_file, make_service_with_targets):
@@ -3587,6 +3580,42 @@ def test_saved_defaults_can_be_turned_off(defaults_file, make_service_with_targe
     service = make_service_with_targets(use_saved_defaults=False)
 
     assert service.job_config.simulator_cluster.name == "qoro_maestro"
+
+
+def test_the_saved_defaults_in_use_are_logged_with_the_file(
+    defaults_file, make_service_with_targets, caplog
+):
+    save_defaults(
+        defaults_file,
+        job_config=JobConfig(simulator_cluster="eon_cpu", shots=2000),
+        maestro_config=MaestroConfig(max_bond_dimension=64),
+    )
+    caplog.set_level(logging.INFO, logger="divi.backends.runners._qoro")
+
+    make_service_with_targets(job_config=JobConfig(qpu_system="hw"))
+
+    assert caplog.messages == [
+        f"Using saved defaults from {defaults_file}: maestro_config"
+    ]
+
+
+def test_nothing_is_logged_without_saved_defaults(make_service_with_targets, caplog):
+    caplog.set_level(logging.INFO, logger="divi.backends.runners._qoro")
+
+    make_service_with_targets()
+
+    assert caplog.messages == []
+
+
+def test_circuit_packing_reads_the_same_with_and_without_saved_defaults(
+    defaults_file, make_service_with_targets
+):
+    without = make_service_with_targets().job_config.use_circuit_packing
+    save_defaults(defaults_file, job_config=JobConfig(simulator_cluster="eon_cpu"))
+
+    with_saved = make_service_with_targets().job_config.use_circuit_packing
+
+    assert without == with_saved
 
 
 class TestContracts(AsyncRunnerContractsBase):
