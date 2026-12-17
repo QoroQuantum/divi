@@ -4,35 +4,19 @@
 
 """Sector-balanced portfolios: one XY ring for all assets, or one XY mixer per sector.
 
-Pick 6 of 12 US industries, exactly 2 from each of three sectors, so that the
-holdings are as little correlated as possible (``PortfolioSelectionProblem``
-with the correlation matrix and ``risk_tolerance=0``: every industry scaled to
-the same volatility). With the sector rule, adding the least correlated name
-at each step no longer finds the best basket, which makes it a fair test
-case.
+Picks 6 of 12 US industries, exactly 2 from each of three sectors, minimising
+their average correlation (``PortfolioSelectionProblem`` on the correlation
+matrix with ``risk_tolerance=0``).
 
-Two ways to encode it with an XY mixer:
+* Global ring + penalty: ``use_constrained_mixer=True`` keeps 6 names, and a
+  ``LinearConstraint`` per sector penalises any sector not at 2.
+* One mixer per sector: a Dicke state of weight 2 in each sector and a complete
+  XY mixer inside each sector (``build_block_xy_mixer_edges``), which keep
+  every sample sector-balanced.
 
-* **Global ring + penalty.** ``use_constrained_mixer=True`` keeps exactly 6
-  names, and ``LinearConstraint`` adds a penalty for each sector that is not
-  at 2. The mixer happily moves names across sectors, so many samples break
-  the rule.
-* **One mixer per sector.** Start from a Dicke state of weight 2 inside each
-  sector and mix with a complete XY mixer inside each sector
-  (``build_block_xy_mixer_edges`` with its default ``connectivity="complete"``).
-  The circuit never leaves the sector-balanced portfolios. Every Dicke state
-  is an eigenstate of the complete mixer, and the extra XY terms (6 per sector
-  of 4 instead of 4 for a ring) add little depth next to the cost layer.
-  ``connectivity="ring"`` also works, with fewer gates and somewhat worse
-  results.
-
-Post-processing matters too: ``feasibility="repair"`` fixes broken samples
-with a greedy local search, which is strong on its own, so the script also
-reports ``"filter"`` and a baseline that repairs random bitstrings. On this
-small instance a single repaired random bitstring already finds the best
-basket, so the fair comparison between the two encodings is the share of
-balanced samples and how often the best basket is sampled, not the best
-repaired sample.
+Each run reports the share of balanced samples, how often the best basket is
+sampled, and the best sample under ``"filter"`` and ``"repair"``, against an
+exhaustive search, a greedy pick and repaired random bitstrings.
 
 Data: daily returns of the Kenneth R. French 49 industry portfolios,
 30 June 2025 to 30 June 2026 (Kenneth R. French Data Library).
@@ -43,7 +27,7 @@ import itertools
 import numpy as np
 from qiskit.circuit import QuantumCircuit
 
-from divi.hamiltonians import xy_mixer
+from divi.hamiltonians import compute_cost_scale, xy_mixer
 from divi.qprog.algorithms import QAOA
 from divi.qprog.initial_states import (
     DickeState,
@@ -63,6 +47,7 @@ TICKERS = [t for names in SECTORS.values() for t in names]
 PER_SECTOR = 2
 K = PER_SECTOR * len(SECTORS)
 BLOCKS = [list(range(4 * s, 4 * s + 4)) for s in range(len(SECTORS))]
+RAMP_GAMMA = 1.0
 
 CORR = np.array(
     [
@@ -127,7 +112,6 @@ def make_problem(cls):
         LinearConstraint({i: 1 for i in block}, "==", PER_SECTOR / K)
         for block in BLOCKS
     ]
-    # One name moved across sectors breaks two sectors by one name: penalty 2 * weight.
     return cls(
         np.zeros(len(TICKERS)),
         CORR,
@@ -162,25 +146,26 @@ def report(label, held, best, worst):
     )
 
 
-def linear_ramp(n_layers: int, spread: float) -> np.ndarray:
-    """LR-QAOA start (Montanez-Barrera and Michielsen, arXiv:2405.09169), gamma scaled to the objective."""
+def linear_ramp(n_layers: int) -> np.ndarray:
+    """LR-QAOA start (Montanez-Barrera and Michielsen, arXiv:2405.09169)."""
     i = np.arange(n_layers)
     params = np.empty((1, 2 * n_layers))
-    params[0, 0::2] = (i + 1) / n_layers * 6.0 / spread
+    params[0, 0::2] = (i + 1) / n_layers * RAMP_GAMMA
     params[0, 1::2] = -(1 - i / n_layers) * 0.4
     return params
 
 
-def run_qaoa(problem, backend, label, best, worst, spread):
+def run_qaoa(problem, backend, label, best, worst, n_baskets):
     qaoa = QAOA(
         problem,
         n_layers=2,
+        cost_scale_fn=compute_cost_scale,
         optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
         max_iterations=60,
         backend=backend,
         seed=1,
     )
-    qaoa.run(initial_params=linear_ramp(2, spread))
+    qaoa.run(initial_params=linear_ramp(2))
     samples = qaoa.get_top_solutions(n=None, include_decoded=True)
     ok = [s for s in samples if balanced(s.decoded)]
     share = sum(s.prob for s in ok)
@@ -194,7 +179,7 @@ def run_qaoa(problem, backend, label, best, worst, spread):
         )
         print(
             f"  sector-balanced samples {share:.0%}, best basket {hit:.1%} of samples "
-            f"(uniform: {1 / 216:.1%}), mean AR of a balanced sample {mean_ar:.3f}"
+            f"(uniform: {1 / n_baskets:.1%}), mean AR of a balanced sample {mean_ar:.3f}"
         )
         report(
             "best sample (filter)",
@@ -232,13 +217,10 @@ if __name__ == "__main__":
     print()
 
     ring = make_problem(PortfolioSelectionProblem)
-    # Scale for the angles: the spread of the objective. Here the exhaustive search
-    # gives it; on larger problems a few hundred random baskets estimate it well.
-    spread = avg_correlation(max(baskets, key=avg_correlation)) - avg_correlation(best)
-    run_qaoa(ring, backend, "Global ring + sector penalty", best, worst, spread)
+    run_qaoa(ring, backend, "Global ring + sector penalty", best, worst, len(baskets))
     print()
     block = make_problem(SectorBalancedProblem)
-    run_qaoa(block, backend, "Complete XY per sector", best, worst, spread)
+    run_qaoa(block, backend, "Complete XY per sector", best, worst, len(baskets))
     print()
     print("Classical baseline, Divi's repair on random bitstrings:")
     for n_starts in (1, 3, 10):
