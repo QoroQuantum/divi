@@ -94,7 +94,7 @@ class TrotterSpecStage(SpecStage[TrotterSpec]):
                 f"TrotterSpecStage expects a TrotterSpec, got {type(items).__name__}"
             )
 
-        terms, _ = _split_identity_terms(items.hamiltonian.simplify(atol=0))
+        terms, _ = _split_identity_terms(items.simplified_hamiltonian)
 
         strategy = self._trotterization_strategy
         n_samples = getattr(strategy, "n_hamiltonians_per_iteration", 1)

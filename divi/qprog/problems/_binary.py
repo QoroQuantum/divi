@@ -245,9 +245,9 @@ class BinaryOptimizationProblem(QAOAProblem):
         composer: Optional ``hybrid.traits.SubsamplesComposer`` for
             recombining sub-solutions; defaults to
             ``hybrid.SplatComposer``.
-        local_search: If ``True``, refine each aggregated candidate to a local
+        local_search: If ``True``, refine each composed candidate to a local
             minimum by greedy single-bit-flip descent against the full QUBO.
-            Works with any ``decomposer``.
+            Works with any ``decomposer`` and ``composer``.
 
     Raises:
         ImportError: If ``decomposer`` is given but the ``qubo-decompose``
@@ -902,19 +902,20 @@ class BinaryOptimizationProblem(QAOAProblem):
     ) -> list[SolutionEntry]:
         """Compose global candidate solutions into ``SolutionEntry`` results.
 
-        With ``local_search=True`` each candidate is refined to a local minimum by
-        greedy single-bit-flip descent against the full QUBO; otherwise the
-        dwave-hybrid composer is run. Variables of partitions without couplings
-        take their best value given the rest of the candidate.
+        Each candidate runs through the dwave-hybrid composer; with
+        ``local_search=True`` the composed solution is then refined to a local
+        minimum by greedy single-bit-flip descent against the full QUBO. Variables
+        of partitions without couplings take their best value given the rest of
+        the candidate.
 
         Returns:
             Entries with QUBO energies.
         """
-        solutions = [solution for _score, solution, _prob in candidates]
+        refined = self._compose_solutions(
+            [solution for _score, solution, _prob in candidates]
+        )
         if self._local_search:
-            refined = [self._greedy_bit_flip(solution) for solution in solutions]
-        else:
-            refined = self._compose_solutions(solutions)
+            refined = [self._greedy_bit_flip(bits) for bits, _energy in refined]
         return self._merge_entries(
             (
                 ("".join(map(str, bits)), prob, energy)

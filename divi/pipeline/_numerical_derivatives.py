@@ -60,10 +60,13 @@ def differentiate_with_retries(attempt: Callable[[float], Any], quantity: str) -
     """``attempt(initial_step)``, checked by :func:`check_convergence`, retried with
     a tenth of the step while the loss is not finite where it was evaluated, as
     near the edge of its domain."""
-    for retry in range(_MAX_STEP_RETRIES + 1):
-        result = attempt(_INITIAL_STEP / 10**retry)
+    step = _INITIAL_STEP
+    result = attempt(step)
+    for _ in range(_MAX_STEP_RETRIES):
         if not np.any(np.asarray(result.status) == _NON_FINITE_STATUS):
             break
+        step /= 10
+        result = attempt(step)
     check_convergence(result, quantity)
     return result
 

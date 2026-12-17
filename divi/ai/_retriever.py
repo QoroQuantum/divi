@@ -31,19 +31,20 @@ context — no separate ``MIN_DENSE_SCORE`` filter required.
 import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import bm25s
 import faiss
 import numpy as np
-from bm25s.tokenization import STOPWORDS_EN_PLUS
 from fastembed import TextEmbedding
+
+from divi._optional import import_optional
 
 from ._types import ChunkMeta
 
 if TYPE_CHECKING:
+    import bm25s
     from fastembed.rerank.cross_encoder import TextCrossEncoder
 
 
@@ -130,7 +131,16 @@ class SearchStack:
 _ALPHA_RUN = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2 = re.compile(r"([A-Z])([A-Z][a-z])")
-_STOPWORDS = frozenset(STOPWORDS_EN_PLUS)
+
+
+@cache
+def _load_stopwords() -> frozenset[str]:
+    """bm25s's English stopwords. bm25s is imported on first use, as importing
+    it starts JAX when JAX is installed."""
+    tokenization = import_optional(
+        "bm25s.tokenization", extra="ai", capability="divi-ai search"
+    )
+    return frozenset(tokenization.STOPWORDS_EN_PLUS)
 
 
 def tokenize(text: str) -> list[str]:
@@ -144,13 +154,14 @@ def tokenize(text: str) -> list[str]:
         "divi.qprog.problems._graphs" → ["divi", "qprog", "problems", "graphs"]
         "How do I configure ZNE?" → ["configure", "zne"]
     """
+    stopwords = _load_stopwords()
     tokens: list[str] = []
     for run in _ALPHA_RUN.findall(text):
         split = _CAMEL_BOUNDARY_1.sub(r"\1 \2", run)
         split = _CAMEL_BOUNDARY_2.sub(r"\1 \2", split)
         for t in split.split():
             tl = t.lower()
-            if tl in _STOPWORDS or len(tl) < 2:
+            if tl in stopwords or len(tl) < 2:
                 continue
             tokens.append(tl)
     return tokens

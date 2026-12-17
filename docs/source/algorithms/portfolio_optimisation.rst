@@ -67,6 +67,7 @@ omits it.
    import numpy as np
 
    from divi.backends import MaestroSimulator
+   from divi.hamiltonians import compute_cost_scale
    from divi.qprog.algorithms import QAOA
    from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
    from divi.qprog.problems import LinearConstraint, PortfolioSelectionProblem
@@ -94,6 +95,7 @@ omits it.
    qaoa = QAOA(
        problem,
        n_layers=2,
+       cost_scale_fn=compute_cost_scale,
        optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
        max_iterations=10,
        backend=MaestroSimulator(),
@@ -109,7 +111,8 @@ To warm-start from
 asset qubits (the first ``n_assets``) as ``qubits`` of an ``eq_cardinality``
 constraint; without them the service's XY ring also covers the slack qubits.
 Reference states can be assignments such as ``best.bitstring``; their slack
-is filled in. The recommended angles seed a new, untrained program.
+is filled in. The recommended angles seed a new, untrained program, converted
+by its ``cost_scale``.
 
 .. skip: next
 
@@ -133,11 +136,16 @@ is filled in. The recommended angles seed a new, untrained program.
    warm = QAOA(
        problem,
        n_layers=2,
+       cost_scale_fn=compute_cost_scale,
        optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
        max_iterations=10,
        backend=MaestroSimulator(),
    )
-   warm.run(initial_params=result.qaoa_initial_params(layers=2))
+   warm.run(
+       initial_params=result.qaoa_initial_params(
+           layers=2, cost_scale=warm.cost_scale
+       )
+   )
    print(warm.get_top_solutions(n=1, include_decoded=True, feasibility="repair")[0])
 
 Trading from a Current Portfolio
@@ -198,6 +206,7 @@ assets, and returns a :class:`~divi.qprog.mixins.SolutionEntry` whose
    import numpy as np
 
    from divi.backends import MaestroSimulator
+   from divi.hamiltonians import compute_cost_scale
    from divi.qprog.algorithms import QAOA
    from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
    from divi.qprog.problems import PortfolioSelectionProblem, QUBOPartitioningConfig
@@ -221,6 +230,7 @@ assets, and returns a :class:`~divi.qprog.mixins.SolutionEntry` whose
        problem=problem,
        program_factory=QAOA,
        n_layers=1,
+       cost_scale_fn=compute_cost_scale,
        optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
        max_iterations=5,
        backend=MaestroSimulator(),

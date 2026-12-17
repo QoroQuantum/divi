@@ -104,10 +104,10 @@ all = [
 
 [dependency-groups]
 dev = [
-    "ruff>=0.17,<0.18",
+    "ruff>=0.17.7,<0.18",
     "pre-commit>=4.7,<5.0",
-    "commitizen>=4.19,<5.0",
-    "pyrefly>=1.4,<2.0",
+    "commitizen>=4.20,<5.0",
+    "pyrefly>=1.5.3,<2.0",
     "types-networkx>=3.6",
     "types-requests>=2.33",
     "types-docutils>=0.22",
@@ -115,11 +115,11 @@ dev = [
     "types-pyperclip>=1.11",
 ]
 testing = [
-    "pytest>=9.1,<10.0",
+    "pytest>=9.2,<10.0",
     "pytest-mock>=3.17,<4.0",
-    "pytest-xdist>=3.8,<4.0",
-    "pytest-cov>=7.0,<8.0",
-    "sybil>=9.0",
+    "pytest-xdist>=3.9,<4.0",
+    "pytest-cov>=7.1,<8.0",
+    "sybil>=10.2",
 ]
 docs = [
     "qoro-divi[all]",

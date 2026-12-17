@@ -14,12 +14,13 @@ supplies its own operations; any other stage stays dense.
 Each operation also gives its pullback of a cotangent, its push-forward of
 tangents and the curvature it adds along them, so :class:`CompiledChain` carries
 derivatives of the whole reduction: exact for the affine, centring and pointwise
-operations and numerical, group by group, for a dense one.
+operations and numerical, group by group, for a dense one whose stage gives no
+Jacobian of its own.
 """
 
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -53,7 +54,10 @@ from ._numerical_derivatives import (
 )
 from ._result_table import ResultTable, is_reducing
 from .abc import (
+    BundleStage,
     ContractViolation,
+    CostVariance,
+    NodeKey,
     PipelineEnv,
     Stage,
     StageToken,
@@ -198,12 +202,10 @@ class _Dense:
         """The cotangent of the input ``x`` for the output's ``cotangent``."""
         layout = self.groups.layout
         pulled = np.zeros(len(x))
-        out = self.layout.offsets
         with _ignore_reduction_warnings():
-            for group, rows, children, reduction in self._probe_groups(x, env):
-                seed = cotangent[out[group] : out[group + 1]]
-                if not seed.any():
-                    continue
+            for _, seed, rows, children, reduction in self._probe_seeded_groups(
+                x, cotangent, env
+            ):
                 by_child = pull_back_numerically(reduction, children, seed)
                 for row, label in zip(rows, children):
                     pulled[layout.offsets[row] : layout.offsets[row + 1]] = by_child[
@@ -236,14 +238,12 @@ class _Dense:
     ) -> dict[int, npt.NDArray[np.float64]]:
         """The output's ``cotangent``-weighted curvature along the input's
         ``tangents``, by parameter-set label."""
-        out = self.layout.offsets
         labels = self.groups.table.read_param_labels()
         curvature: dict[int, npt.NDArray[np.float64]] = {}
         with _ignore_reduction_warnings():
-            for group, rows, children, reduction in self._probe_groups(x, env):
-                seed = cotangent[out[group] : out[group + 1]]
-                if not seed.any():
-                    continue
+            for _, seed, rows, children, reduction in self._probe_seeded_groups(
+                x, cotangent, env
+            ):
                 matrix = compute_curvature_numerically(
                     reduction,
                     children,
@@ -253,6 +253,16 @@ class _Dense:
                 label = int(labels[rows[0]])
                 curvature[label] = curvature.get(label, 0.0) + matrix
         return curvature
+
+    def compute_parameter_gradient(
+        self,
+        x: npt.NDArray[np.float64],
+        cotangent: npt.NDArray[np.float64],
+        env: PipelineEnv,
+    ) -> dict[int, npt.NDArray[np.float64]]:
+        """No contribution: the stage's own ``reduce`` depends on the parameters
+        only through its results."""
+        return {}
 
     @property
     def layout(self) -> RowLayout:
@@ -278,7 +288,10 @@ class _Dense:
         }
 
     def _probe_groups(
-        self, x: npt.NDArray[np.float64], env: PipelineEnv
+        self,
+        x: npt.NDArray[np.float64],
+        env: PipelineEnv,
+        selected: Iterable[int] | None = None,
     ) -> Iterator[
         tuple[
             int,
@@ -287,11 +300,11 @@ class _Dense:
             Callable[[Mapping[Any, Any]], Any],
         ]
     ]:
-        """Each group of the stage with its member rows, its children's values
-        read from ``x``, and its reduction."""
+        """Each group of the stage (or each ``selected`` one) with its member rows,
+        its children's values read from ``x``, and its reduction."""
         groups = self.groups
         layout, table = groups.layout, groups.table
-        for group in range(len(groups.first)):
+        for group in range(len(groups.first)) if selected is None else selected:
             rows = groups.rows[groups.starts[group] : groups.starts[group + 1]]
             children = {
                 table.read_label(self.stage.axis_name, row): build_value(
@@ -309,6 +322,28 @@ class _Dense:
                 groups.input_axes,
             )
             yield group, rows, children, reduction
+
+    def _probe_seeded_groups(
+        self,
+        x: npt.NDArray[np.float64],
+        cotangent: npt.NDArray[np.float64],
+        env: PipelineEnv,
+    ) -> Iterator[
+        tuple[
+            int,
+            npt.NDArray[np.float64],
+            npt.NDArray[np.intp],
+            dict[Any, Any],
+            Callable[[Mapping[Any, Any]], Any],
+        ]
+    ]:
+        """Each group the output's ``cotangent`` seeds, as :meth:`_probe_groups`
+        gives it, with its seed."""
+        out = self.layout.offsets
+        seeds = [cotangent[out[g] : out[g + 1]] for g in range(len(self.groups.first))]
+        selected = [group for group, seed in enumerate(seeds) if seed.any()]
+        for group, rows, children, reduction in self._probe_groups(x, env, selected):
+            yield group, seeds[group], rows, children, reduction
 
 
 @dataclass(frozen=True, eq=False)
@@ -335,7 +370,8 @@ class _Centre(_LinearOperation):
         env: PipelineEnv,
     ) -> npt.NDArray[np.float64]:
         """The centring is symmetric, so it pulls back as it pushes forward."""
-        return self.push_forward(x, cotangent[None], env)[0]
+        pushed = self.push_forward(x, np.atleast_2d(cotangent.T), env)
+        return pushed.T.reshape(cotangent.shape)
 
     def push_forward(
         self,
@@ -372,7 +408,7 @@ class _Pointwise:
         cotangent: npt.NDArray[np.float64],
         env: PipelineEnv,
     ) -> npt.NDArray[np.float64]:
-        return cotangent * self.slope(x, *self.args)
+        return (cotangent.T * self.slope(x, *self.args)).T
 
     def push_forward(
         self,
@@ -636,16 +672,18 @@ def _compile_level(
         foreign_axes,
         _list_token_axes(stage, token),
     )
-    operations = _build_private_operations(stage, groups, token, env)
-    if x is None:
-        if operations is None:
+    operations: list[_Operation] = _build_private_operations(
+        stage, groups, token, env
+    ) or [_Dense(stage, token, groups)]
+    last = operations[-1]
+    if isinstance(last, _Dense) and last.out_layout is None:
+        if x is None:
             raise _NeedsValues
-        return operations, [], operations[-1].layout
-    if operations is None:
-        dense = _Dense(stage, token, groups)
-        y, out_layout = dense.reduce_rows(x, env)
-        return [replace(dense, out_layout=out_layout)], [y], out_layout
-    return operations, _apply_in_turn(operations, x, env), operations[-1].layout
+        y, out_layout = last.reduce_rows(x, env)
+        return [replace(last, out_layout=out_layout)], [y], out_layout
+    if x is None:
+        return operations, [], last.layout
+    return operations, _apply_in_turn(operations, x, env), last.layout
 
 
 @dataclass(frozen=True, eq=False)
@@ -663,6 +701,16 @@ class CompiledChain:
     source: ResultTable
     """The structure of the rows the chain reads."""
     source_layout: RowLayout
+    measured_level: int
+    """The index into a run's values of what the measurement stage leaves."""
+    measured_table: ResultTable
+    """The structure of the rows the measurement stage leaves."""
+
+    @property
+    def measured_layout(self) -> RowLayout:
+        """The layout of what the measurement stage leaves."""
+        level = self.measured_level
+        return self.levels[level - 1].layout if level else self.source_layout
 
     @property
     def is_affine(self) -> bool:
@@ -688,16 +736,25 @@ class CompiledChain:
         values: Sequence[npt.NDArray[np.float64]] | None,
         cotangent: npt.NDArray[np.float64],
         env: PipelineEnv,
+        *,
+        start: int | None = None,
+        stop: int = 0,
     ) -> list[npt.NDArray[np.float64]]:
-        """The cotangent of each of ``values``, from the output's ``cotangent``.
+        """The cotangents of ``values[stop]`` to ``values[start]`` (the input to
+        the output by default), from ``cotangent`` on ``values[start]``.
 
-        ``values`` may be ``None`` for an affine chain, whose maps need none.
+        ``values`` may be ``None`` for an affine chain, whose maps need none. A
+        ``cotangent`` with one column per direction pulls them all back at once
+        through every level but a numerical dense one.
         """
         if values is None:
             values = [np.empty(0)] * (len(self.levels) + 1)
+        start = len(self.levels) if start is None else start
         cotangents = [cotangent]
-        for level, value in zip(reversed(self.levels), reversed(values[:-1])):
-            cotangents.append(level.pull_back(value, cotangents[-1], env))
+        for index in range(start - 1, stop - 1, -1):
+            cotangents.append(
+                self.levels[index].pull_back(values[index], cotangents[-1], env)
+            )
         return cotangents[::-1]
 
     def push_forward(
@@ -735,6 +792,29 @@ class CompiledChain:
             ).items():
                 curvature[label] = curvature.get(label, 0.0) + matrix
         return curvature
+
+    def compute_parameter_gradient(
+        self,
+        values: Sequence[npt.NDArray[np.float64]],
+        cotangents: Sequence[npt.NDArray[np.float64]],
+        env: PipelineEnv,
+    ) -> dict[int, npt.NDArray[np.float64]]:
+        """The output's cotangent-weighted derivative in the parameters at fixed
+        raw results, by parameter-set label, summed over the dense levels.
+
+        Args:
+            values: What :meth:`forward` gave.
+            cotangents: What :meth:`pull_back` gave.
+        """
+        gradients: dict[int, npt.NDArray[np.float64]] = {}
+        for index, level in enumerate(self.levels):
+            if not isinstance(level, _Dense):
+                continue
+            for label, gradient in level.compute_parameter_gradient(
+                values[index], cotangents[index + 1], env
+            ).items():
+                gradients[label] = gradients.get(label, 0.0) + gradient
+        return gradients
 
     def read_number_sets(self, stride: int) -> npt.NDArray[np.intp]:
         """The parameter set of each number the chain reads, its label over
@@ -784,6 +864,129 @@ class CompiledChain:
         """The results keyed as the stages leave them, from the final flat array."""
         return self.table.replace_values(rebuild_rows(y, self.layout)).to_results()
 
+    def propagate_covariance(
+        self,
+        values: Sequence[npt.NDArray[np.float64]],
+        blocks: Mapping[tuple[NodeKey, ...], CostVariance],
+        env: PipelineEnv,
+    ) -> dict[Any, CostVariance]:
+        """Each output's covariance from the independent ``blocks`` of what the
+        measurement stage leaves, each keyed by the rows it covers (their labels
+        in any order): to first order, plus the second-order term of every
+        pointwise level. Needs no :meth:`find_numerical_stage`.
+
+        A block reaches only the numbers that read it, so a ``nan`` block leaves
+        the others finite.
+
+        Raises:
+            ContractViolation: If a row has no block, or a block does not match
+                its rows.
+        """
+        stop = self.measured_level
+        table, layout = self.measured_table, self.measured_layout
+        row_of = {frozenset(table.build_key(row)): row for row in range(table.n_rows)}
+        entry_rows, entry_columns, entries = [], [], []
+        for keys, block in blocks.items():
+            rows = [row_of.pop(frozenset(key), None) for key in keys]
+            if None in rows:
+                raise ContractViolation(
+                    f"The shot-noise variance of results {keys!r} covers results "
+                    "the reduction does not hold."
+                )
+            numbers = gather_slots(layout, np.array(rows, dtype=np.intp))
+            block = np.atleast_2d(np.asarray(block, dtype=np.float64))
+            if block.shape != (numbers.size, numbers.size):
+                raise ContractViolation(
+                    f"The shot-noise variance of results {keys!r} has shape "
+                    f"{block.shape}, but they hold {numbers.size} numbers."
+                )
+            entry_rows.append(np.repeat(numbers, numbers.size))
+            entry_columns.append(np.tile(numbers, numbers.size))
+            entries.append(block.ravel())
+        if row_of:
+            key = table.build_key(next(iter(row_of.values())))
+            raise ContractViolation(f"No shot-noise variance for result {key!r}.")
+        size = len(values[stop])
+        covariance = csr_matrix(
+            (
+                np.concatenate(entries),
+                (np.concatenate(entry_rows), np.concatenate(entry_columns)),
+            ),
+            shape=(size, size),
+        )
+        cotangents = self.pull_back(
+            values, np.eye(int(self.layout.offsets[-1])), env, stop=stop
+        )
+        total = _transform_covariance(cotangents[0].T, covariance)
+        diagonal = np.diag_indices_from(total)
+        total[diagonal] = np.maximum(
+            total[diagonal]
+            + self._compute_second_order_terms(values, cotangents, covariance, env),
+            0.0,
+        )
+        out: dict[Any, CostVariance] = {}
+        offsets = self.layout.offsets
+        for row in range(self.table.n_rows):
+            numbers = slice(int(offsets[row]), int(offsets[row + 1]))
+            covariance = total[numbers, numbers]
+            key = self.table.build_key(row)
+            out[key] = float(covariance[0, 0]) if covariance.size == 1 else covariance
+        return out
+
+    def find_numerical_stage(self) -> Stage | None:
+        """The stage of the first level after the measurement stage whose
+        derivative is only numerical."""
+        return next(
+            (
+                level.stage
+                for level in self.levels[self.measured_level :]
+                if type(level) is _Dense
+            ),
+            None,
+        )
+
+    def _compute_second_order_terms(
+        self,
+        values: Sequence[npt.NDArray[np.float64]],
+        cotangents: Sequence[npt.NDArray[np.float64]],
+        covariance: csr_matrix,
+        env: PipelineEnv,
+    ) -> npt.NDArray[np.float64]:
+        """``-½ tr((D Σ_z)²)`` of each output number, summed over the pointwise
+        levels, ``D`` the number's cotangent there times the level's curvature and
+        ``Σ_z`` the covariance of the level's inputs it reads, from the
+        measurement level's ``covariance``; ``cotangents`` are the outputs'
+        columns from the measurement level up."""
+        stop = self.measured_level
+        corrections = np.zeros(cotangents[-1].shape[1])
+        for index in range(stop, len(self.levels)):
+            level = self.levels[index]
+            if not isinstance(level, _Pointwise):
+                continue
+            curvature = level.curvature(values[index], *level.args)
+            weights = cotangents[index - stop + 1] * curvature[:, None]
+            for number, weight in enumerate(weights.T):
+                read = np.flatnonzero(weight)
+                if not read.size:
+                    continue
+                unit = np.zeros((len(values[index]), read.size))
+                unit[read, np.arange(read.size)] = 1.0
+                inputs = self.pull_back(values, unit, env, start=index, stop=stop)[0]
+                scaled = weight[read, None] * _transform_covariance(
+                    inputs.T, covariance
+                )
+                corrections[number] -= 0.5 * float(np.sum(scaled * scaled.T))
+        return corrections
+
+
+def _transform_covariance(
+    jacobian: npt.NDArray[np.float64], covariance: csr_matrix
+) -> npt.NDArray[np.float64]:
+    """``J Σ Jᵀ``, with ``J``'s zero entries skipped, so an undefined entry of
+    ``Σ`` reaches only the rows of ``J`` that read it."""
+    sparse = csr_matrix(jacobian)
+    return (sparse @ covariance @ sparse.T).toarray()
+
 
 def compile_chain(
     stages: Sequence[Stage],
@@ -807,11 +1010,13 @@ def compile_chain(
         _NeedsValues: If ``x`` is ``None`` and a stage stays dense.
     """
     source, source_layout = table.replace_values([]), layout
+    measured_level, measured_table = 0, source
     levels: list[_Operation] = []
     values: list[npt.NDArray[np.float64]] = [] if x is None else [x]
     for idx, foreign_axes in list_reduction_levels(stages):
+        stage = stages[idx]
         operations, outputs, layout_after = _compile_level(
-            stages[idx],
+            stage,
             tokens[idx],
             foreign_axes,
             table,
@@ -822,7 +1027,18 @@ def compile_chain(
         levels.extend(operations)
         values.extend(outputs)
         layout = layout_after
-    chain = CompiledChain(levels, table, layout, tuple(tokens), source, source_layout)
+        if isinstance(stage, BundleStage) and stage.handles_measurement:
+            measured_level, measured_table = len(levels), table.replace_values([])
+    chain = CompiledChain(
+        levels,
+        table,
+        layout,
+        tuple(tokens),
+        source,
+        source_layout,
+        measured_level=measured_level,
+        measured_table=measured_table,
+    )
     return chain, values
 
 

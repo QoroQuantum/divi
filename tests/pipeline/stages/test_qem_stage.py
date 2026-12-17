@@ -122,7 +122,6 @@ def _symbolic_quepp_context() -> dict:
             )
         ],
         "symbolic": True,
-        "weight_symbols": [theta],
         "parameter_order": (theta,),
         "target_idx": 0,
         "ensemble_start": 1,
@@ -529,13 +528,12 @@ def test_symbolic_weights_bind_by_parameter_identity_not_name_order(
                 )
             ],
             "symbolic": True,
-            "weight_symbols": sorted([first, second], key=lambda p: p.name),
             "parameter_order": (first, second),
         }
     }
     dummy_pipeline_env.param_sets = np.array([[1.0, 2.0], [10.0, 20.0]])
 
-    bound = QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_context(
+    bound = QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_context(
         contexts[key], dummy_pipeline_env, 1
     )
 
@@ -545,15 +543,18 @@ def test_symbolic_weights_bind_by_parameter_identity_not_name_order(
 
 def test_symbolic_weights_without_a_parameter_set_are_refused(dummy_pipeline_env):
     with pytest.raises(
-        ContractViolation,
+        ValueError,
         match=exact_match(
-            "Symbolic QuEPP weights need the parameter set of the group being "
-            "reduced, but it belongs to none. Run ParameterBindingStage in the "
-            "pipeline so each result carries its parameter set."
+            "QuEPP weights are still symbolic — parameter values were never "
+            "substituted. Add ParameterBindingStage to the pipeline or use "
+            "QuEPP(sampling='exhaustive') to bind parameters before mitigation."
         ),
     ):
-        QEMStage(QuEPP(truncation_order=1, n_twirls=0))._bind_symbolic_context(
-            {"symbolic": True}, dummy_pipeline_env, None
+        QEMStage(QuEPP(truncation_order=1, n_twirls=0)).reduce(
+            {0: 0.5, 1: 0.4, 2: 0.3},
+            dummy_pipeline_env,
+            _symbolic_quepp_context(),
+            key={},
         )
 
 

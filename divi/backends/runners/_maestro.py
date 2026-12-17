@@ -398,7 +398,9 @@ class MaestroConfig(BaseModel):
     noise_realizations: int | None = None
     """``noise_realizations`` passed to Maestro's noisy entry points.  ``None``
     leaves Maestro to choose: one where it applies every channel exactly, and
-    its sampling default otherwise."""
+    its sampling default otherwise. Shots that share a sampled realisation are
+    correlated, so a shot-noise variance estimated from their counts is
+    optimistic; ``noise_realizations=shots`` makes every shot independent."""
 
     @model_validator(mode="before")
     @classmethod

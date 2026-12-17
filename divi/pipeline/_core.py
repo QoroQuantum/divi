@@ -18,7 +18,6 @@ from qiskit import QuantumCircuit
 
 from divi._warnings import find_outside_divi_stacklevel
 from divi.backends._cancellation import _funnel_sigint_to, raise_if_cancelled
-from divi.circuits import MetaCircuit
 from divi.circuits._core import combine_batch_frequencies
 from divi.exceptions import VJPUnavailableError
 from divi.reporting._events import ShowEvent
@@ -172,8 +171,9 @@ def _build_cost_variance(
     plan: PipelineTrace,
     row_node: Mapping[NodeKey, NodeKey],
     n_param_sets: int,
-) -> dict[tuple, CostVariance]:
-    """Shot-noise variance of every cost value, zero for unmeasured constants."""
+) -> dict[tuple[NodeKey, ...], CostVariance]:
+    """Independent blocks of the cost values' shot-noise covariance, each keyed by
+    the cost keys it covers; zero for unmeasured constants."""
     idx, stage = next(
         (idx, stage)
         for idx, stage in enumerate(stages)
@@ -188,16 +188,57 @@ def _build_cost_variance(
             row_plans[branch_key] = entry.select_plan(
                 dict(branch_key).get(PARAM_SET_AXIS)
             )
-    variance = stage._estimate_cost_variance(raw, plan.final_batch, row_node, row_plans)
-    if variance is None:
-        variance = _counts_to_cost_variance(raw, plan.final_batch, row_node)
-    constants = {
-        _build_cost_key(branch_key): _build_zero_variance(node)
+    blocks: dict[tuple[NodeKey, ...], CostVariance] | None = (
+        stage._estimate_cost_variance(raw, plan.final_batch, row_node, row_plans)
+    )
+    if blocks is None:
+        variances = _counts_to_cost_variance(raw, plan.final_batch, row_node)
+        blocks = {(key,): variance for key, variance in variances.items()}
+    constants: dict[tuple[NodeKey, ...], CostVariance] = {
+        (_build_cost_key(branch_key),): _build_filled_variance(
+            len(node.observable or ()), 0.0
+        )
         for key, node in plan.final_batch.items()
         if node.is_unmeasured
         for branch_key in batch_lineage({key: node}, n_param_sets).values()
     }
-    return variance | constants
+    return blocks | constants
+
+
+def _record_variance(
+    chain: CompiledChain | None,
+    values: Sequence[npt.NDArray[np.float64]],
+    reduced: ChildResults,
+    env: PipelineEnv,
+) -> None:
+    """Replace the measurement stage's variances in ``env.artifacts`` by those of
+    the ``reduced`` results, which ``chain`` (``None`` when it could not be
+    compiled) reduced, or by ``nan`` with a warning naming why they cannot be
+    had."""
+    blocks = env.artifacts.get("cost_variance")
+    if blocks is not None and chain is not None:
+        stage = chain.find_numerical_stage()
+        if stage is None:
+            env.artifacts["cost_variance"] = chain.propagate_covariance(
+                values, blocks, env
+            )
+            return
+        reason = f"{type(stage).__name__} has no exact derivative"
+    elif blocks is None:
+        reason = "the backend returned expectation values, not shot counts"
+    else:
+        reason = (
+            "the results are not numbers that the pipeline can propagate a "
+            "variance through"
+        )
+    warnings.warn(
+        f"Shot-noise variance is unavailable: {reason}.",
+        stacklevel=find_outside_divi_stacklevel(),
+    )
+    env.artifacts["cost_variance"] = {
+        key: _build_filled_variance(np.size(value), np.nan)
+        for key, value in reduced.items()
+    }
 
 
 def _read_result_format(plan: PipelineTrace) -> ResultFormat | None:
@@ -212,10 +253,10 @@ def _read_result_format(plan: PipelineTrace) -> ResultFormat | None:
     )
 
 
-def _build_zero_variance(node: MetaCircuit) -> CostVariance:
-    """A zero variance, or a zero covariance matrix for an observable tuple."""
-    n_observables = len(node.observable or ())
-    return 0.0 if n_observables <= 1 else np.zeros((n_observables, n_observables))
+def _build_filled_variance(size: int, value: float) -> CostVariance:
+    """``value`` as the variance of a result of one number, or as every entry of
+    the covariance matrix of a result of ``size`` numbers."""
+    return value if size <= 1 else np.full((size, size), value)
 
 
 def _resolve_seeds(
@@ -495,6 +536,8 @@ class CircuitPipeline:
             ValueError: If ``seeds`` do not match the outputs.
         """
         with _track_run(env):
+            for stage in self._stages:
+                stage.reject_curvature(env)
             plan = self._plan_differentiation(initial_spec, env, seeds)
             rule = self._resolve_shift_rule(plan, frequencies)
             if self._fits_adjoint(env):
@@ -690,22 +733,28 @@ class CircuitPipeline:
         seeds: npt.ArrayLike | Callable[[PipelineResult], npt.ArrayLike],
         rule: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
     ) -> tuple[PipelineResult, npt.NDArray[np.float64]]:
-        """The result and gradients from one submission of the ``rule``'s points."""
+        """The result and gradients from one submission of the ``rule``'s points,
+        plus what the stages' reductions depend on the parameters directly."""
         points, weights = rule
         stride, n_sets = len(points), len(env.param_sets)
         moved = move_to_points(env, points)
+        moved._shares_repeated_circuits = True
         run = self._submit_points(
             self.run_forward_pass(initial_spec, moved), moved, stride
         )
-        cotangent = _pull_back_seeds(
+        cotangents = _pull_back_seeds(
             run.chain, run.values, seeds, run.result, moved, stride
-        )[0]
+        )
         gradients = np.zeros((n_sets, points.shape[1]))
         np.add.at(
             gradients,
             run.chain.read_number_sets(stride),
-            ((weights @ run.numbers[1:]) * cotangent).T,
+            ((weights @ run.numbers[1:]) * cotangents[0]).T,
         )
+        for label, gradient in run.chain.compute_parameter_gradient(
+            run.values, cotangents, moved
+        ).items():
+            gradients[label // stride] += gradient
         return run.result, gradients
 
     def _differentiate_by_shift_pairs(
@@ -1058,14 +1107,29 @@ class CircuitPipeline:
         plan: PipelineTrace,
     ) -> ChildResults:
         """``raw_results`` reduced by the compiled chain, or by each stage's own
-        ``reduce`` for histograms and values that are not numbers."""
-        if raw_results and _read_result_format(plan) is ResultFormat.EXPVALS:
+        ``reduce`` for histograms and values that are not numbers.
+
+        With ``env.collect_variance``, ``env.artifacts["cost_variance"]`` then
+        holds each result's shot-noise variance, propagated from what the
+        measurement stage leaves, or ``nan`` with a warning naming why not.
+        """
+        expvals = bool(raw_results) and (
+            _read_result_format(plan) is ResultFormat.EXPVALS
+        )
+        chain, values = None, []
+        if expvals:
             try:
                 chain, values = self._prepare_chain(raw_results, env, plan)
-                return chain.read(values[-1])
             except UnflattenableError:
                 pass
-        return self._reduce_python(raw_results, env, plan)
+        reduced = (
+            self._reduce_python(raw_results, env, plan)
+            if chain is None
+            else chain.read(values[-1])
+        )
+        if expvals and env.collect_variance:
+            _record_variance(chain, values, reduced, env)
+        return reduced
 
     def _prepare_chain(
         self,

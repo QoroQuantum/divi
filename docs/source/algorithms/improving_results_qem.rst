@@ -245,6 +245,50 @@ QuEPP warns when ``K / n_rotations > 33%``:
    4 non-Clifford rotations (50%). Mitigation quality may degrade on shallow
    circuits — consider reducing truncation_order or using a deeper circuit.
 
+.. _qem-shot-noise-variance:
+
+Shot-Noise Variance of Mitigated Results
+----------------------------------------
+
+``program.evaluate(params, preprocessor, return_variance=True)`` returns each
+result's shot-noise variance alongside it, and shot-adaptive optimizers read the
+same quantity. Divi estimates it from the measurement counts and carries it
+through the mitigation stages, so a mitigated result reports how much its value
+spreads from finite shots alone. ZNE's extrapolation weights widen that spread,
+and so does QuEPP's ``1/η`` rescaling when η is below one (see
+`Signal Destruction and Automatic Fallback`_).
+
+The variance measures shot noise, not accuracy: it leaves out the mitigation's
+bias, the randomness of drawn paths or twirls, and any spread from the noise
+model's own sampling. Where it cannot be carried, it is ``nan`` and a warning
+says why.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Mitigation
+     - Shot-noise variance
+   * - ZNE with the built-in linear or Richardson extrapolator
+     - Carried exactly.
+   * - ZNE with a custom extrapolator
+     - ``nan``, with a warning.
+   * - QuEPP on a parameterised circuit, or ``sampling="exhaustive"``
+     - Carried to first order; with ``n_twirls`` set, the twirling rows below
+       also apply.
+   * - QuEPP Monte Carlo on a bound circuit
+     - A lower bound: the randomness of the drawn paths is left out.
+   * - Pauli twirling with a fixed seed
+     - Carried exactly.
+   * - Pauli twirling redrawn on every evaluation
+     - A lower bound: the randomness of the drawn twirls is left out.
+   * - A backend that computes expectation values itself
+     - ``nan``, with a warning: there are no shot counts.
+
+A sampled noise model whose shots share noise realisations makes the
+counts-based variance optimistic; see
+:attr:`~divi.backends.MaestroConfig.noise_realizations`.
+
 Performance Considerations
 --------------------------
 
@@ -290,6 +334,20 @@ Protocol authors subclass :class:`~divi.circuits.qem.QEMProtocol` and provide:
   ``QEMContext`` dictionary;
 - ``reduce(quantum_results, context)`` — one mitigated value per requested
   observable, emitting any diagnostics (for example warnings) itself.
+
+Optionally, for derivatives and shot-noise variance:
+
+- ``compute_jacobian(quantum_results, context)`` — the derivative of
+  ``reduce`` in its results. Without it, Divi differentiates ``reduce``
+  numerically;
+- ``bind_parameters(context, parameter_values)`` and
+  ``compute_parameter_jacobian(quantum_results, context, parameter_values)`` —
+  for a context that depends on the circuit's parameters, as QuEPP's symbolic
+  path weights do. Such a protocol gives ``compute_jacobian`` too;
+- ``reject_derivative()`` and ``reject_curvature()`` — raise ``ValueError``
+  when the protocol has no first or second derivatives.
+
+A subclass that overrides ``reduce`` overrides ``compute_jacobian`` too.
 
 ``expand`` may consume its input DAG, so copy it explicitly when returning
 independent variants. A protocol that overrides measurements owns the remapping

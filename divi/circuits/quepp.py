@@ -237,6 +237,12 @@ def _obs_to_stim_terms(
 #: lives there. Report above this factor even when η clears ``min_eta``.
 _ETA_AMPLIFICATION_LIMIT = 5.0
 
+#: A path whose exact value is no larger than this carries no signal for η.
+_SIGNAL_FLOOR = 1e-12
+
+#: Ratios this close, relatively, to a middle ratio count as tied with it.
+_MEDIAN_TIE_RTOL = 1e-9
+
 
 @dataclass
 class _ObservableCPT:
@@ -289,6 +295,17 @@ def _read_slots(results: np.ndarray, dag_idx: Any, slots: Any) -> np.ndarray:
     if results.ndim == 1:
         return results[dag_idx]
     return results[dag_idx, slots]
+
+
+def _read_ensemble(
+    entry: "_ObservableCPT", results: np.ndarray, ensemble_start: int
+) -> np.ndarray:
+    """``entry``'s noisy value in each of its ensemble circuits."""
+    return _read_slots(
+        results,
+        np.asarray(entry.dag_indices[ensemble_start:], dtype=np.intp),
+        np.asarray(entry.entry_slots, dtype=np.intp),
+    )
 
 
 def _split_into_single_terms(
@@ -1015,6 +1032,56 @@ def _warn_on_term_starvation(
     )
 
 
+def _compute_eta(
+    classical_values: np.ndarray,
+    ensemble_noisy: np.ndarray,
+    min_eta: float = 0.1,
+) -> tuple[float, None] | tuple[None, str]:
+    """Compute the rescaling factor η, the median of the noisy/ideal ratios.
+
+    Returns ``(eta, None)`` when η is usable, otherwise ``(None, reason)`` where
+    *reason* is ``"no_signal"`` (no path carries a measurable classical value),
+    ``"negative"`` (the noisy ensemble has the opposite sign to the exact one,
+    which rescaling cannot repair), or ``"below_floor"`` (η at or under
+    *min_eta*, where ``1/η`` would amplify noise rather than suppress it).
+    """
+    valid = np.abs(classical_values) > _SIGNAL_FLOOR
+    if not np.any(valid):
+        return None, "no_signal"
+    eta = float(np.median(ensemble_noisy[valid] / classical_values[valid]))
+    if eta < 0.0:
+        return None, "negative"
+    if eta <= min_eta:
+        return None, "below_floor"
+    return eta, None
+
+
+def _compute_eta_slopes(
+    classical_values: np.ndarray, ensemble_noisy: np.ndarray
+) -> np.ndarray:
+    """The derivative of :func:`_compute_eta`'s median in each noisy value;
+    ratios tied with a middle one share its slope equally."""
+    slopes = np.zeros(len(ensemble_noisy))
+    signal = np.flatnonzero(np.abs(classical_values) > _SIGNAL_FLOOR)
+    ratios = ensemble_noisy[signal] / classical_values[signal]
+    order = np.argsort(ratios)
+    for position in ((len(order) - 1) // 2, len(order) // 2):
+        tied = signal[
+            np.isclose(ratios, ratios[order[position]], rtol=_MEDIAN_TIE_RTOL, atol=0)
+        ]
+        slopes[tied] += 0.5 / len(tied) / classical_values[tied]
+    return slopes
+
+
+def _evaluate_expression(
+    expression: float | ParameterExpression, values: Mapping[Parameter, float]
+) -> float:
+    """``expression`` at ``values``."""
+    if not isinstance(expression, ParameterExpression):
+        return float(expression)
+    return float(expression.bind({p: values[p] for p in expression.parameters}))
+
+
 # ---------------------------------------------------------------------------
 # Circuit building from branch choices
 # ---------------------------------------------------------------------------
@@ -1334,15 +1401,7 @@ class QuEPP(QEMProtocol):
             OBSERVABLE_OVERRIDE: declared or observables,
         }
         if symbolic:
-            all_params: set[Parameter] = set().union(
-                *(
-                    rot.angle.parameters
-                    for rot in rotations
-                    if isinstance(rot.angle, ParameterExpression)
-                )
-            )
             context["symbolic"] = True
-            context["weight_symbols"] = sorted(all_params, key=lambda p: p.name)
         return merged_dags, context
 
     def dry_expand(
@@ -1538,67 +1597,54 @@ class QuEPP(QEMProtocol):
             stacklevel=find_outside_divi_stacklevel(),
         )
 
-    @staticmethod
-    def compute_eta(
-        classical_values: np.ndarray,
-        ensemble_noisy: np.ndarray,
-        min_eta: float = 0.1,
-    ) -> tuple[float, None] | tuple[None, str]:
-        """Compute the rescaling factor η from noisy/ideal ratios.
+    def bind_parameters(
+        self, context: QEMContext, parameter_values: Mapping[Parameter, float]
+    ) -> QEMContext:
+        """A copy of ``context`` with its symbolic path weights evaluated at
+        ``parameter_values``; ``context`` itself when they are bound."""
+        if not context.get("symbolic"):
+            return context
+        bound = dict(context)
+        bound["symbolic"] = False
+        if bound.get("per_obs"):
+            bound["per_obs"] = [
+                replace(
+                    entry,
+                    weights=np.array(
+                        [
+                            _evaluate_expression(w, parameter_values)
+                            for w in entry.weights
+                        ]
+                    ),
+                )
+                for entry in bound["per_obs"]
+            ]
+        return bound
 
-        Returns ``(eta, None)`` when η is usable, otherwise ``(None,
-        reason)`` where *reason* is ``"no_signal"`` (no path carries a
-        measurable classical value), ``"negative"`` (the noisy ensemble has
-        the opposite sign to the exact one, which rescaling cannot repair),
-        or ``"below_floor"`` (η at or under *min_eta*, where ``1/η`` would
-        amplify noise rather than suppress it).
-        """
-        valid = np.abs(classical_values) > 1e-12
-        if not np.any(valid):
-            return None, "no_signal"
-        eta = float(np.median(ensemble_noisy[valid] / classical_values[valid]))
-        if eta < 0.0:
-            return None, "negative"
-        if eta <= min_eta:
-            return None, "below_floor"
-        return eta, None
-
-    @staticmethod
-    def _evaluate_symbolic_weights(
-        per_obs_entry: "_ObservableCPT",
-        symbols: Sequence[Parameter],
-        param_values: Sequence[float] | np.ndarray,
-    ) -> None:
-        """Substitute concrete parameter values into symbolic weight expressions.
-
-        Updates the weights of a single ``per_obs`` entry in place.
-
-        Args:
-            per_obs_entry: One entry of the context's ``per_obs`` list, as
-                :meth:`expand` returns it.
-            symbols: The Qiskit :class:`~qiskit.circuit.Parameter` objects
-                referenced by the weight expressions.
-            param_values: Their numeric values, in the same positional order.
+    def reject_derivative(self) -> None:
+        """Refuse exhaustive sampling, which binds the parameters before
+        mitigating.
 
         Raises:
-            TypeError: If ``per_obs_entry`` is not an entry of the context's
-                ``per_obs`` list.
+            ValueError: If the protocol cannot be differentiated.
         """
-        if not isinstance(per_obs_entry, _ObservableCPT):
-            raise TypeError(
-                f"_evaluate_symbolic_weights expects a per_obs entry "
-                f"(context['per_obs'][i]); got {type(per_obs_entry).__name__}."
+        if self.requires_bound_params:
+            raise ValueError(
+                "QuEPP(sampling='exhaustive') binds the parameters before "
+                "mitigating, so its paths change with them and it cannot be "
+                "differentiated; use QuEPP(sampling='auto') on a parameterised "
+                "circuit."
             )
-        binding = {p: float(v) for p, v in zip(symbols, param_values)}
-        per_obs_entry.weights = np.array(
-            [
-                (
-                    float(w.bind({p: binding[p] for p in w.parameters}))
-                    if isinstance(w, ParameterExpression)
-                    else float(w)
-                )
-                for w in per_obs_entry.weights
-            ]
+
+    def reject_curvature(self) -> None:
+        """Refuse second derivatives, which the path weights do not propagate.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError(
+            "QuEPP has no Hessian: its context's second derivatives in the "
+            "parameters are not propagated."
         )
 
     def reduce(
@@ -1668,26 +1714,131 @@ class QuEPP(QEMProtocol):
         unusable (``None`` if it was usable), and whether η amplified the noise."""
         if not entry.target_slots:
             return 0.0, None, False
-        dag_indices = entry.dag_indices
         target_slots = np.asarray(entry.target_slots, dtype=np.intp)
-        target_rows = np.full(len(target_slots), dag_indices[target_idx])
+        target_rows = np.full(len(target_slots), entry.dag_indices[target_idx])
         target_noisy = sum(_read_slots(results, target_rows, target_slots).tolist())
-        ensemble_noisy = _read_slots(
-            results,
-            np.asarray(dag_indices[ensemble_start:], dtype=np.intp),
-            np.asarray(entry.entry_slots, dtype=np.intp),
-        )
+        ensemble_noisy = _read_ensemble(entry, results, ensemble_start)
         classical_est = float(entry.weights @ entry.classical_values)
         if n_rotations == 0:
             return classical_est, None, False
 
-        eta, rejection = self.compute_eta(entry.classical_values, ensemble_noisy)
+        eta, rejection = _compute_eta(entry.classical_values, ensemble_noisy)
         if eta is None:
             return float(target_noisy), rejection, False
 
         noisy_est = float(entry.weights @ ensemble_noisy)
         mitigated = classical_est + (target_noisy - noisy_est) / eta
         return mitigated, None, 1.0 / eta > _ETA_AMPLIFICATION_LIMIT
+
+    def compute_jacobian(
+        self, quantum_results: Sequence[Any], context: QEMContext
+    ) -> np.ndarray:
+        """The derivative of each value :meth:`reduce` returns in each number of
+        ``quantum_results``, shaped ``(n_observables, *results.shape)``, with the
+        bound context's weights held fixed."""
+        results = np.asarray(quantum_results, dtype=float)
+        return np.stack(
+            [
+                self._compute_entry_jacobian(
+                    entry,
+                    results,
+                    context["target_idx"],
+                    context["ensemble_start"],
+                    context["n_rotations"],
+                )
+                for entry in context["per_obs"]
+            ]
+        )
+
+    def _compute_entry_jacobian(
+        self,
+        entry: _ObservableCPT,
+        results: np.ndarray,
+        target_idx: int,
+        ensemble_start: int,
+        n_rotations: int,
+    ) -> np.ndarray:
+        """The derivative of :meth:`_mitigate_entry`'s value in each number of
+        ``results``."""
+        jacobian = np.zeros(results.shape)
+        if not entry.target_slots or n_rotations == 0:
+            return jacobian
+        rows = np.asarray(entry.dag_indices[ensemble_start:], dtype=np.intp)
+        slots = np.asarray(entry.entry_slots, dtype=np.intp)
+        target_slots = np.asarray(entry.target_slots, dtype=np.intp)
+        target_rows = np.full(len(target_slots), entry.dag_indices[target_idx])
+        target_noisy = sum(_read_slots(results, target_rows, target_slots).tolist())
+        ensemble_noisy = _read_slots(results, rows, slots)
+        eta, _ = _compute_eta(entry.classical_values, ensemble_noisy)
+        # A vector of results is one number a circuit, so every slot is column 0.
+        grid = jacobian.reshape(len(results), -1)
+        columns = (
+            (target_slots, slots)
+            if results.ndim > 1
+            else (np.zeros_like(target_slots), np.zeros_like(slots))
+        )
+        if eta is None:
+            np.add.at(grid, (target_rows, columns[0]), 1.0)
+            return jacobian
+        np.add.at(grid, (target_rows, columns[0]), 1.0 / eta)
+        residual = target_noisy - float(entry.weights @ ensemble_noisy)
+        eta_slopes = _compute_eta_slopes(entry.classical_values, ensemble_noisy)
+        np.add.at(
+            grid,
+            (rows, columns[1]),
+            -entry.weights / eta - residual * eta_slopes / eta**2,
+        )
+        return jacobian
+
+    def compute_parameter_jacobian(
+        self,
+        quantum_results: Sequence[Any],
+        context: QEMContext,
+        parameter_values: Mapping[Parameter, float],
+    ) -> np.ndarray | None:
+        """The derivative of each value :meth:`reduce` returns in each of the
+        circuit's parameters through the symbolic path weights; ``None`` when the
+        weights are bound. See
+        :meth:`~divi.circuits.qem.QEMProtocol.compute_parameter_jacobian`.
+
+        A weight ``w_j`` moves the value by ``c_j - N_j / η``: the classical
+        values with no rotations, and nothing when η is rejected or the entry has
+        no target terms."""
+        if not context.get("symbolic"):
+            return None
+        per_obs = context["per_obs"]
+        parameters = tuple(parameter_values)
+        results = np.asarray(quantum_results, dtype=float)
+        if "weight_slopes" not in context:
+            context["weight_slopes"] = [
+                [
+                    (index, column, weight.gradient(parameter))
+                    for index, weight in enumerate(entry.weights)
+                    if isinstance(weight, ParameterExpression)
+                    for column, parameter in enumerate(parameters)
+                    if parameter in weight.parameters
+                ]
+                for entry in per_obs
+            ]
+        jacobian = np.zeros((len(per_obs), len(parameters)))
+        for row, (entry, slopes) in enumerate(zip(per_obs, context["weight_slopes"])):
+            if not entry.target_slots:
+                continue
+            if context["n_rotations"] == 0:
+                sensitivities = np.asarray(entry.classical_values, dtype=float)
+            else:
+                ensemble_noisy = _read_ensemble(
+                    entry, results, context["ensemble_start"]
+                )
+                eta, _ = _compute_eta(entry.classical_values, ensemble_noisy)
+                if eta is None:
+                    continue
+                sensitivities = entry.classical_values - ensemble_noisy / eta
+            for weight, parameter, slope in slopes:
+                jacobian[row, parameter] += sensitivities[
+                    weight
+                ] * _evaluate_expression(slope, parameter_values)
+        return jacobian
 
     def _warn_eta_diagnostics(self, rejections: set[str], amplified: bool) -> None:
         # Messages carry no per-call counts on purpose: reduce runs for every

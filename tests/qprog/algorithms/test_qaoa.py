@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import re
 import warnings
 
 import networkx as nx
@@ -12,6 +13,8 @@ from qiskit.circuit import ParameterExpression
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits.zne import ZNE, LinearExtrapolator
+from divi.hamiltonians import compute_cost_scale
+from divi.hamiltonians._term_ops import _split_identity_terms
 from divi.hamiltonians.trotterization import (
     ExactTrotterization,
     QDrift,
@@ -33,7 +36,7 @@ from divi.qprog.problems import (
 )
 from divi.reporting._events import AdvanceEvent, FinishEvent, TerminalStatus
 from tests._helpers import bind_test_run_scope, exact_match
-from tests.qprog._helpers import build_unknown_frequencies_message
+from tests.qprog._helpers import _evaluate_losses, build_unknown_frequencies_message
 from tests.qprog._program_contracts import (
     ObservableMeasuringContractsBase,
     edit_checkpointed_subclass_state,
@@ -280,6 +283,315 @@ class TestGeneralQAOA:
         qaoa.run()
 
         assert qaoa.current_iteration == 1
+
+
+_SMALL_QUBO = np.array([[-1e-3, 2e-3, 1e-3], [0.0, -2e-3, 1.5e-3], [0.0, 0.0, -1e-3]])
+_LARGE_QUBO = np.array([[-1.0, np.sqrt(2.0)], [0.0, -np.pi]]) * 1e3
+_UNSCALED_HINT = (
+    "pass cost_scale_fn=compute_cost_scale (from divi.hamiltonians) "
+    "to scale it to order one"
+)
+
+
+def _build_constant_scale_fn(scale):
+    """A ``cost_scale_fn`` that returns ``scale`` for any Hamiltonian."""
+    return lambda hamiltonian: scale
+
+
+def _build_small_qubo_qaoa(backend, optimizer, **kwargs):
+    return _path_qaoa(
+        backend, optimizer, problem=BinaryOptimizationProblem(_SMALL_QUBO), **kwargs
+    )
+
+
+def _extract_cost_gate_angles(qaoa):
+    """The cost layer's rotation angles with every parameter bound to one."""
+    circuit = qaoa._build_qaoa_qiskit_circuit(qaoa.cost_hamiltonian)
+    bound = circuit.assign_parameters({p: 1.0 for p in circuit.parameters})
+    return [
+        float(instruction.operation.params[0])
+        for instruction in bound.data
+        if instruction.operation.name in ("rz", "rzz")
+    ]
+
+
+def _run_once(qaoa, **kwargs):
+    qaoa.run(max_iterations=1, perform_final_computation=False, **kwargs)
+
+
+def _run_once_without_out_of_reach_warning(qaoa, **kwargs):
+    """Run one iteration with the out-of-reach warning turned into an error."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="QAOA's optimal cost angle")
+        _run_once(qaoa, **kwargs)
+
+
+class TestCostScale:
+    """``cost_scale_fn`` divides the cost angle in the circuit; losses stay in the problem's units."""
+
+    def test_the_scale_is_one_without_a_function(
+        self, dummy_simulator, default_optimizer
+    ):
+        assert (
+            _build_small_qubo_qaoa(dummy_simulator, default_optimizer).cost_scale == 1.0
+        )
+
+    def test_the_cost_layer_applies_gamma_over_the_cost_scale(
+        self, dummy_simulator, default_optimizer
+    ):
+        unscaled = _build_small_qubo_qaoa(dummy_simulator, default_optimizer)
+        scaled = _build_small_qubo_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            cost_scale_fn=_build_constant_scale_fn(4.0),
+        )
+
+        np.testing.assert_allclose(
+            _extract_cost_gate_angles(scaled),
+            np.array(_extract_cost_gate_angles(unscaled)) / 4.0,
+        )
+
+    def test_cost_frequencies_scale_with_the_cost_scale(
+        self, dummy_simulator, default_optimizer
+    ):
+        qaoa = QAOA(
+            MaxCutProblem(nx.bull_graph()),
+            n_layers=2,
+            cost_scale_fn=_build_constant_scale_fn(4.0),
+            optimizer=default_optimizer,
+            backend=dummy_simulator,
+        )
+
+        frequencies = qaoa.parameter_space.frequencies
+        assert frequencies[0] == pytest.approx((0.25, 5))
+        assert frequencies[2] == pytest.approx((0.25, 5))
+        assert frequencies[1] == pytest.approx((2.0, 5))
+
+    def test_losses_agree_when_the_angles_move_with_the_cost_scale(
+        self, default_test_simulator, default_optimizer
+    ):
+        unscaled = _build_small_qubo_qaoa(default_test_simulator, default_optimizer)
+        scaled = _build_small_qubo_qaoa(
+            default_test_simulator,
+            default_optimizer,
+            cost_scale_fn=_build_constant_scale_fn(4.0),
+        )
+
+        loss, unmoved = _evaluate_losses(unscaled, np.array([[0.3, 0.7], [1.2, 0.7]]))
+        (rescaled,) = _evaluate_losses(scaled, np.array([[1.2, 0.7]]))
+
+        np.testing.assert_allclose(rescaled, loss, rtol=1e-9)
+        assert not np.allclose(unmoved, loss, rtol=1e-6, atol=0)
+
+    def test_the_function_is_called_on_the_programs_cost_hamiltonian(
+        self, dummy_simulator, default_optimizer
+    ):
+        qaoa = _build_small_qubo_qaoa(
+            dummy_simulator, default_optimizer, cost_scale_fn=compute_cost_scale
+        )
+
+        assert qaoa.cost_scale == pytest.approx(
+            compute_cost_scale(qaoa.cost_hamiltonian)
+        )
+        assert qaoa.cost_scale != 1.0
+
+    def test_assigning_the_cost_hamiltonian_recomputes_the_scale(
+        self, dummy_simulator, default_optimizer
+    ):
+        qaoa = _build_small_qubo_qaoa(
+            dummy_simulator, default_optimizer, cost_scale_fn=compute_cost_scale
+        )
+        before = qaoa.cost_scale
+
+        qaoa.cost_hamiltonian = qaoa.cost_hamiltonian * 10.0
+
+        assert qaoa.cost_scale == pytest.approx(10.0 * before)
+
+    def test_exact_trotterization_scales_on_the_truncated_hamiltonian(
+        self, dummy_simulator, default_optimizer
+    ):
+        qaoa = _build_small_qubo_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            cost_scale_fn=compute_cost_scale,
+            trotterization_strategy=ExactTrotterization(keep_top_n=1),
+        )
+        terms, _ = _split_identity_terms(qaoa.cost_hamiltonian)
+
+        assert qaoa.cost_scale == pytest.approx(np.abs(terms.coeffs).max())
+
+        qaoa.trotterization_strategy = None
+
+        assert qaoa.cost_scale == pytest.approx(
+            compute_cost_scale(qaoa.cost_hamiltonian)
+        )
+
+    def test_sampled_trotterization_scales_on_the_full_hamiltonian(
+        self, dummy_simulator, default_optimizer
+    ):
+        qaoa = _build_small_qubo_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            cost_scale_fn=compute_cost_scale,
+            trotterization_strategy=QDrift(
+                keep_fraction=0.3, sampling_budget=5, seed=42
+            ),
+        )
+
+        assert qaoa.cost_scale == pytest.approx(
+            compute_cost_scale(qaoa.cost_hamiltonian)
+        )
+
+    @pytest.mark.parametrize("value", [0.0, -1.0, np.inf, np.nan])
+    def test_a_function_returning_a_non_positive_or_non_finite_scale_is_rejected(
+        self, dummy_simulator, default_optimizer, value
+    ):
+        with pytest.raises(
+            ValueError,
+            match=exact_match(f"cost_scale must be positive and finite, got {value}."),
+        ):
+            _build_small_qubo_qaoa(
+                dummy_simulator,
+                default_optimizer,
+                cost_scale_fn=_build_constant_scale_fn(value),
+            )
+
+    def test_a_non_callable_scale_function_is_rejected(
+        self, dummy_simulator, default_optimizer
+    ):
+        with pytest.raises(
+            TypeError, match=exact_match("cost_scale_fn must be callable, got float.")
+        ):
+            _build_small_qubo_qaoa(
+                dummy_simulator, default_optimizer, cost_scale_fn=1e-3
+            )
+
+    def test_a_unit_scale_resumes_a_checkpoint_written_without_a_function(
+        self, dummy_simulator, default_optimizer, tmp_path
+    ):
+        _checkpointed_path_qaoa(dummy_simulator, default_optimizer, tmp_path)
+
+        restored = QAOA.load_state(
+            tmp_path,
+            backend=dummy_simulator,
+            problem=MaxCutProblem(nx.path_graph(3)),
+            cost_scale_fn=_build_constant_scale_fn(1.0),
+        )
+
+        assert restored.cost_scale == 1.0
+
+    def test_a_checkpoint_resumes_only_under_the_scale_that_wrote_it(
+        self, dummy_simulator, default_optimizer, tmp_path
+    ):
+        problem = BinaryOptimizationProblem(_SMALL_QUBO)
+        written = _checkpointed_path_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            tmp_path,
+            problem=problem,
+            cost_scale_fn=compute_cost_scale,
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=exact_match(
+                f"The checkpoint was written with cost_scale {written.cost_scale:.6g}, "
+                "but this program's is 1; pass the checkpointed run's "
+                "cost_scale_fn."
+            ),
+        ):
+            QAOA.load_state(tmp_path, backend=dummy_simulator, problem=problem)
+
+        restored = QAOA.load_state(
+            tmp_path,
+            backend=dummy_simulator,
+            problem=problem,
+            cost_scale_fn=compute_cost_scale,
+        )
+        assert restored.cost_scale == written.cost_scale
+
+    @pytest.mark.parametrize(
+        "qubo, kwargs, where, reach, hint",
+        [
+            (_SMALL_QUBO, {}, "beyond", "6.28", _UNSCALED_HINT),
+            (_LARGE_QUBO, {}, "far below", "6.28", _UNSCALED_HINT),
+            (
+                _SMALL_QUBO,
+                {"cost_scale_fn": _build_constant_scale_fn(1.0)},
+                "beyond",
+                "2",
+                "change cost_scale_fn to scale it to order one",
+            ),
+        ],
+        ids=["small-coefficients", "large-coefficients", "function-out-of-reach"],
+    )
+    def test_a_run_warns_when_the_starting_angles_miss_the_optimal_angle(
+        self, dummy_simulator, default_optimizer, qubo, kwargs, where, reach, hint
+    ):
+        qaoa = _path_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            problem=BinaryOptimizationProblem(qubo),
+            **kwargs,
+        )
+
+        with pytest.warns(
+            UserWarning,
+            match=rf"^QAOA's optimal cost angle is expected near \S+, {where} the "
+            rf"random starting angles, which span 0 to {reach}; "
+            rf"{re.escape(hint)}\.$",
+        ) as record:
+            _run_once(qaoa)
+
+        assert record[0].filename == __file__
+
+    def test_a_scaled_program_draws_its_cost_angles_near_the_optimum(
+        self, mocker, dummy_simulator, default_optimizer
+    ):
+        qaoa = _build_small_qubo_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            n_layers=2,
+            cost_scale_fn=compute_cost_scale,
+        )
+        optimize = mocker.spy(qaoa.optimizer, "optimize")
+
+        _run_once(qaoa)
+
+        gammas = optimize.call_args.kwargs["initial_params"][:, 0::2]
+        assert gammas.min() >= 0.0
+        assert gammas.max() <= 2.0
+
+    @pytest.mark.parametrize(
+        "problem, kwargs",
+        [
+            (
+                BinaryOptimizationProblem(_SMALL_QUBO),
+                {"cost_scale_fn": compute_cost_scale},
+            ),
+            (
+                MaxCutProblem(nx.bull_graph()),
+                {"cost_scale_fn": compute_cost_scale},
+            ),
+            (MaxCutProblem(nx.path_graph(3)), {}),
+        ],
+        ids=["scaled-unknown-period", "scaled-known-period", "unscaled-known-period"],
+    )
+    def test_a_run_does_not_warn_when_the_optimal_angle_is_within_the_draw(
+        self, dummy_simulator, default_optimizer, problem, kwargs
+    ):
+        qaoa = _path_qaoa(dummy_simulator, default_optimizer, problem=problem, **kwargs)
+
+        _run_once_without_out_of_reach_warning(qaoa)
+
+    def test_a_run_from_given_angles_does_not_warn(
+        self, dummy_simulator, default_optimizer
+    ):
+        qaoa = _build_small_qubo_qaoa(dummy_simulator, default_optimizer)
+
+        _run_once_without_out_of_reach_warning(
+            qaoa, initial_params=np.array([0.1, 0.2])
+        )
 
 
 class TestQAOAQDriftMultiSample:
@@ -570,18 +882,18 @@ def test_loaded_solution_is_decoded_by_the_constructed_problem(
     assert top.decoded != source._decode_solution_fn("10100")
 
 
-def _path_qaoa(dummy_simulator, default_optimizer, **kwargs):
+def _path_qaoa(dummy_simulator, default_optimizer, problem=None, **kwargs):
     return QAOA(
-        MaxCutProblem(nx.path_graph(3)),
+        MaxCutProblem(nx.path_graph(3)) if problem is None else problem,
         backend=dummy_simulator,
         optimizer=default_optimizer,
         **kwargs,
     )
 
 
-def _checkpointed_path_qaoa(backend, optimizer, checkpoint_dir):
+def _checkpointed_path_qaoa(backend, optimizer, checkpoint_dir, **kwargs):
     """Run a path-graph QAOA for one iteration, checkpointing into ``checkpoint_dir``."""
-    qaoa = _path_qaoa(backend, optimizer)
+    qaoa = _path_qaoa(backend, optimizer, **kwargs)
     qaoa.run(
         max_iterations=1,
         perform_final_computation=False,
@@ -616,14 +928,15 @@ def test_checkpoint_restores_numpy_problem_metadata_as_plain_python(
     }
 
 
+@pytest.mark.parametrize("key", ["problem_metadata", "cost_scale"])
 def test_load_rejects_a_state_missing_required_keys(
-    dummy_simulator, default_optimizer, tmp_path
+    dummy_simulator, default_optimizer, tmp_path, key
 ):
     _checkpointed_path_qaoa(dummy_simulator, default_optimizer, tmp_path)
 
     verify_load_state_rejects_missing_state_key(
         tmp_path,
-        "problem_metadata",
+        key,
         lambda: QAOA.load_state(
             tmp_path, backend=dummy_simulator, problem=MaxCutProblem(nx.path_graph(3))
         ),
@@ -916,7 +1229,11 @@ class TestCharacterize:
             "characterize_and_validate",
             return_value=make_characterization(report),
         )
-        qaoa = self._make_qaoa(default_test_simulator, default_optimizer)
+        qaoa = self._make_qaoa(
+            default_test_simulator,
+            default_optimizer,
+            cost_scale_fn=_build_constant_scale_fn(2.0),
+        )
         optimize = mocker.spy(qaoa.optimizer, "optimize")
 
         result = qaoa.characterize("service", ["010"])
@@ -924,10 +1241,29 @@ class TestCharacterize:
 
         assert characterize.call_args.args == (qaoa.problem, ["010"])
         assert qaoa.characterization is result
+        expected = np.array(angles)
+        expected[0::2] *= 2.0
         assert qaoa.n_layers == layers
         np.testing.assert_allclose(
-            optimize.call_args.kwargs["initial_params"][0], angles
+            optimize.call_args.kwargs["initial_params"][0], expected
         )
+
+    def test_a_characterised_start_does_not_warn_about_the_cost_angle(
+        self, mocker, dummy_simulator, default_optimizer
+    ):
+        mocker.patch.object(
+            _qaoa_module,
+            "characterize_and_validate",
+            return_value=make_characterization(TWO_LAYER_REPORT),
+        )
+        qaoa = self._make_qaoa(
+            dummy_simulator,
+            default_optimizer,
+            problem=BinaryOptimizationProblem(_SMALL_QUBO),
+        )
+        qaoa.characterize("service", ["010"])
+
+        _run_once_without_out_of_reach_warning(qaoa)
 
     @pytest.mark.parametrize(
         "report",

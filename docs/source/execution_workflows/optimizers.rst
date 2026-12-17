@@ -46,11 +46,15 @@ rule too.
 
 A run has no derivative, and raises :class:`~divi.pipeline.ContractViolation`
 before submitting anything, when it reads raw histograms, draws
-``estimator_samples``, samples its Hamiltonians (stochastic trotterisation),
-mitigates with QuEPP, or uses a mitigation protocol that needs bound
-parameters. A program whose parameters have no known frequencies is also
-refused when error mitigation such as zero-noise extrapolation rewrites its
-circuits.
+``estimator_samples``, samples its Hamiltonians (stochastic trotterisation), or
+uses a mitigation protocol that needs bound parameters, such as
+``QuEPP(sampling="exhaustive")``. A program whose parameters have no known
+frequencies is also refused when error mitigation such as zero-noise
+extrapolation rewrites its circuits.
+
+QuEPP on a parameterised circuit (the default ``sampling="auto"``) has
+gradients, so gradient-based optimizers can drive it. It has no Hessian, so
+``run_hessian`` and optimizers that need one refuse it.
 
 .. note::
 
@@ -116,9 +120,18 @@ either way each gradient component draws its own operator samples.
 instead (see :ref:`measuring-observables`). Another ``shot_distribution``,
 ``grouping_strategy="derandomised_shadows"`` or a backend that computes
 expectation values itself raises :class:`~divi.pipeline.ContractViolation` from
-``run()`` and :meth:`~divi.qprog.QuantumProgram.dry_run`, as do a
-data-binding loss other than a plain mean or sum of predictions and a parameter
-of unknown frequency.
+``run()`` and :meth:`~divi.qprog.QuantumProgram.dry_run`, as do a loss that is
+not linear in the measured expectation values (such as PCE's), a data-binding
+loss other than a plain mean or sum of predictions, and a parameter of unknown
+frequency.
+
+Shot-adaptive optimizers (ROSALIN, and QUIVER with adaptive shots) read the
+shot-noise variance of each loss evaluation. Divi carries it through error
+mitigation and data batches, so QUIVER adapts its shots under zero-noise
+extrapolation, QuEPP and Pauli twirling, and ROSALIN under zero-noise
+extrapolation and Pauli twirling, but not QuEPP. See
+:ref:`qem-shot-noise-variance` for what the variance covers and where it is
+unavailable.
 
 Early Stopping
 --------------

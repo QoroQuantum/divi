@@ -11,6 +11,7 @@ import pytest
 from qiskit.quantum_info import SparsePauliOp
 from scipy.linalg import block_diag
 
+from divi.hamiltonians import compute_cost_scale
 from divi.qprog.algorithms import PCE, QAOA, PolyEncoding
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.ensembles import PartitioningProgramEnsemble
@@ -623,6 +624,7 @@ class TestPortfolioSelection:
         qaoa = QAOA(
             _make_selection(use_constrained_mixer=True),
             n_layers=1,
+            cost_scale_fn=compute_cost_scale,
             max_iterations=2,
             optimizer=default_optimizer,
             backend=default_test_simulator,
@@ -787,6 +789,7 @@ def _partitioned_ensemble(problem, backend, max_iterations=5):
         problem=problem,
         program_factory=QAOA,
         n_layers=1,
+        cost_scale_fn=compute_cost_scale,
         optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
         max_iterations=max_iterations,
         backend=backend,

@@ -7,16 +7,18 @@
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
-from qiskit.circuit import Parameter
+from qiskit.circuit import Parameter, ParameterVector
 from qiskit.converters import circuit_to_dag, dag_to_circuit
 from qiskit.quantum_info import SparsePauliOp
 
 from divi.circuits import MetaCircuit
+from divi.circuits.quepp import QuEPP
 from divi.pipeline import CircuitPipeline, PipelineEnv
 from divi.pipeline.stages import (
     MeasurementStage,
     ParameterBindingStage,
     PauliTwirlStage,
+    QEMStage,
 )
 from tests._helpers import equal_up_to_phase, exact_match, unitary
 from tests.pipeline._helpers import (
@@ -144,6 +146,46 @@ def test_fast_path_twirls_rzz_through_its_cnots(dummy_pipeline_env):
         for body in qasm
         for line in body.splitlines()
     )
+
+
+@pytest.mark.usefixtures("suppress_quepp_warnings")
+def test_fast_path_twirls_parameter_sets_whose_mitigated_circuits_differ(
+    default_test_simulator,
+):
+    """QuEPP on bound circuits splits off a Y rotation's Clifford part only above
+    π/4, so these two parameter sets reach the twirl stage with different gate
+    sequences; batched, each still twirls as it does alone."""
+    angles = ParameterVector("t", 3)
+    qc = QuantumCircuit(2)
+    qc.ry(angles[0], 0)
+    qc.ry(angles[1], 1)
+    qc.cx(0, 1)
+    qc.ry(angles[2], 0)
+    meta = MetaCircuit(
+        circuit_bodies=(((), circuit_to_dag(qc)),),
+        parameters=tuple(angles),
+        observable=SparsePauliOp.from_list([("ZZ", 1.0), ("XI", 0.5)]),
+    )
+    pipeline = CircuitPipeline(
+        stages=[
+            DummySpecStage(meta=meta),
+            ParameterBindingStage(),
+            QEMStage(QuEPP(sampling="exhaustive", truncation_order=1, n_twirls=2)),
+            PauliTwirlStage(n_twirls=2, seed=0),
+            MeasurementStage(),
+        ],
+        suppress_performance_warnings=True,
+    )
+    param_sets = np.array([[0.3, 0.4, 0.2], [2.0, 1.9, 2.1]])
+
+    def run(sets):
+        env = PipelineEnv(backend=default_test_simulator, param_sets=sets)
+        return pipeline.run("x", env).group_by_param_set()
+
+    batched = run(param_sets)
+
+    for idx, params in enumerate(param_sets):
+        np.testing.assert_allclose(batched[idx], run(params[None])[0], atol=1e-12)
 
 
 def test_structural_twirl_leaves_circuits_without_two_qubit_cliffords(

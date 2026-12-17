@@ -91,7 +91,10 @@ rotation:
 Other useful :class:`~divi.pipeline.PipelineEnv` fields:
 
 - ``shots_override`` — per-run shot count without backend mutation.
-- ``collect_variance`` — records ``"cost_variance"`` in ``env.artifacts``;
+- ``collect_variance`` — records ``"cost_variance"`` in ``env.artifacts``: each
+  result's shot-noise variance, keyed as the results are, carried through the
+  stages after the measurement (a covariance matrix for a result of several
+  numbers, ``nan`` with a warning where it cannot be carried);
   :meth:`~divi.qprog.QuantumProgram.evaluate` sets it for
   ``return_variance=True``.
 - ``axes_to_preserve`` — axes that reduction must retain (see
@@ -689,20 +692,23 @@ depends on the stage:
 - **Built-in stages** hold their own weights: stacking a spec stage's circuits,
   averaging twirls or sampled Hamiltonians, the measurement stage's combination of
   terms into expectation values, ZNE's built-in linear and Richardson
-  extrapolators, and a data-binding mean, sum or supervised loss. A subclass that
-  overrides ``reduce`` loses them and is treated like any custom stage.
+  extrapolators, and a data-binding mean, sum or supervised loss. QuEPP's
+  corrected path sum is not linear, but carries its own exact derivative. A
+  subclass that overrides ``reduce`` loses them and is treated like any custom
+  stage.
 - **A custom ``reduce``** is called as written, group by group, and
   differentiated numerically by calling it at nearby values. It should be a smooth
   function of its group's values: where it is not, the derivative is unreliable
   and a warning says so. It runs many times, but a warning it raises itself shows
   once, on the run that gives the value, not on every call made to differentiate
-  it.
+  it. A shot-noise variance is not carried through it: results that pass
+  through a custom ``reduce`` report ``nan``, with a warning naming the stage.
 
 Results that are histograms, and runs that draw ``estimator_samples``, have no
 derivative, and a stage cannot change that. A stage can refuse a derivative of
 its own by overriding ``reject_derivative(env)`` to raise
-:class:`~divi.pipeline.ContractViolation`, which the pipeline calls before
-submitting anything.
+:class:`~divi.pipeline.ContractViolation`, and a Hessian alone by overriding
+``reject_curvature(env)``; the pipeline calls both before submitting anything.
 
 Where the backend offers adjoint differentiation, the pipeline lets it
 differentiate the circuits only if every stage leaves them as they are. A custom

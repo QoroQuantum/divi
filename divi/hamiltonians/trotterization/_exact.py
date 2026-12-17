@@ -69,7 +69,7 @@ class ExactTrotterization(TrotterizationStrategy):
         rng: np.random.Generator | None = None,
     ) -> TrotterizationResult:
         """Truncate the Hamiltonian to its top-magnitude terms."""
-        hamiltonian = spec.hamiltonian.simplify(atol=0)
+        hamiltonian = spec.simplified_hamiltonian
         if self.keep_fraction is None and self.keep_top_n is None:
             return TrotterizationResult(hamiltonian)
 

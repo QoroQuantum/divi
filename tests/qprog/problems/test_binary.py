@@ -1590,6 +1590,24 @@ class TestCommunityDecomposer:
         assert energy == pytest.approx(-1.5 * scale)
         np.testing.assert_array_equal(bits, [1, 1, 0, 0])
 
+    def test_local_search_polishes_the_composed_solution(self, mocker):
+        compose = mocker.spy(hybrid.SplatComposer, "next")
+        problem = BinaryOptimizationProblem(
+            make_known_qubo_bqm(),
+            decomposer=hybrid.EnergyImpactDecomposer(size=2),
+            composer=hybrid.SplatComposer(),
+            local_search=True,
+        )
+        problem.decompose()
+
+        ((_, _, bits, energy),) = problem.postprocess_candidates(
+            [(0.0, [1, 1, 1, 1], 1.0)]
+        )
+
+        assert compose.called
+        assert energy == pytest.approx(-1.5)
+        np.testing.assert_array_equal(bits, [1, 1, 0, 0])
+
     @pytest.mark.parametrize("local_search", [False, True], ids=["composer", "polish"])
     def test_interaction_free_cluster_takes_its_best_response(self, local_search):
         qubo = {(i,): b for i, b in enumerate([-1.0, -1.0, -5.0, -1.0, -1.0])}

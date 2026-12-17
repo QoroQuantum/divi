@@ -8,14 +8,8 @@ import numpy as np
 import pytest
 import sympy
 
-qp = pytest.importorskip("pennylane")
-
-from divi.pipeline import CircuitPipeline, PipelineEnv
-from divi.pipeline.stages import (
-    MeasurementStage,
-    ParameterBindingStage,
-    PennyLaneSpecStage,
-)
+from divi.pipeline import CircuitPipeline, PipelineEnv, stages
+from divi.pipeline.stages import MeasurementStage, ParameterBindingStage
 from tests._helpers import exact_match
 from tests.pipeline._helpers import reduce_table
 from tests.pipeline.stages._spec_stage_contracts import (
@@ -23,6 +17,8 @@ from tests.pipeline.stages._spec_stage_contracts import (
     verify_expand_mapping,
     verify_expand_sequence,
 )
+
+pytestmark = pytest.mark.usefixtures("qp")
 
 _UNBINDABLE_PARAM_COLUMNS_MESSAGE = exact_match(
     "env.param_sets has 2 parameter column(s) but a converted circuit exposes "
@@ -38,7 +34,7 @@ def _unsupported_measurement_message(got: str) -> str:
     )
 
 
-def _bell_script():
+def _bell_script(qp):
     """Non-parametric Bell-state QuantumScript."""
     return qp.tape.QuantumScript(
         ops=[qp.Hadamard(0), qp.CNOT(wires=[0, 1])],
@@ -46,7 +42,7 @@ def _bell_script():
     )
 
 
-def _parametric_script():
+def _parametric_script(qp):
     """Parametric QuantumScript with two sympy symbols."""
     theta, phi = sympy.symbols("theta phi")
     return qp.tape.QuantumScript(
@@ -58,9 +54,9 @@ def _parametric_script():
 class TestPennyLaneSpecStageExpand:
     """Expand: QuantumScript(s) are converted to MetaCircuit batches."""
 
-    def test_single_non_parametric(self, dummy_pipeline_env):
-        stage = PennyLaneSpecStage()
-        qs = _bell_script()
+    def test_single_non_parametric(self, qp, dummy_pipeline_env):
+        stage = stages.PennyLaneSpecStage()
+        qs = _bell_script(qp)
 
         batch, _ = stage.expand(qs, dummy_pipeline_env)
 
@@ -73,9 +69,9 @@ class TestPennyLaneSpecStageExpand:
         assert meta.measured_wires == (0, 1)
         assert meta.observable is None
 
-    def test_single_parametric(self, dummy_pipeline_env):
-        stage = PennyLaneSpecStage()
-        qs = _parametric_script()
+    def test_single_parametric(self, qp, dummy_pipeline_env):
+        stage = stages.PennyLaneSpecStage()
+        qs = _parametric_script(qp)
 
         batch, _ = stage.expand(qs, dummy_pipeline_env)
 
@@ -85,24 +81,24 @@ class TestPennyLaneSpecStageExpand:
         assert param_names == {"theta", "phi"}
         assert meta.observable is not None
 
-    def test_sequence(self, dummy_pipeline_env):
+    def test_sequence(self, qp, dummy_pipeline_env):
         verify_expand_sequence(
-            PennyLaneSpecStage(),
-            _bell_script(),
-            _parametric_script(),
+            stages.PennyLaneSpecStage(),
+            _bell_script(qp),
+            _parametric_script(qp),
             dummy_pipeline_env,
         )
 
-    def test_mapping(self, dummy_pipeline_env):
+    def test_mapping(self, qp, dummy_pipeline_env):
         verify_expand_mapping(
-            PennyLaneSpecStage(),
-            _bell_script(),
-            _parametric_script(),
+            stages.PennyLaneSpecStage(),
+            _bell_script(qp),
+            _parametric_script(qp),
             dummy_pipeline_env,
         )
 
     def test_invalid_input_raises(self, dummy_pipeline_env):
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         with pytest.raises(
             TypeError,
@@ -117,7 +113,7 @@ class TestPennyLaneSpecStageExpand:
 class TestPennyLaneSpecStageQNode:
     """Expand: QNode(s) are converted to MetaCircuit batches."""
 
-    def test_non_parametric_qnode(self, dummy_pipeline_env):
+    def test_non_parametric_qnode(self, qp, dummy_pipeline_env):
         dev = qp.device("default.qubit", wires=2)
 
         @qp.qnode(dev)
@@ -126,7 +122,7 @@ class TestPennyLaneSpecStageQNode:
             qp.CNOT(wires=[0, 1])
             return qp.probs()
 
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(bell, dummy_pipeline_env)
 
@@ -134,7 +130,7 @@ class TestPennyLaneSpecStageQNode:
         meta = batch[(("circuit", 0),)]
         assert meta.parameters == ()
 
-    def test_parametric_qnode(self, dummy_pipeline_env):
+    def test_parametric_qnode(self, qp, dummy_pipeline_env):
         dev = qp.device("default.qubit", wires=1)
 
         @qp.qnode(dev)
@@ -143,7 +139,7 @@ class TestPennyLaneSpecStageQNode:
             qp.RZ(y, wires=0)
             return qp.expval(qp.Z(0))
 
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(circuit, dummy_pipeline_env)
 
@@ -152,7 +148,7 @@ class TestPennyLaneSpecStageQNode:
         param_names = {p.name for p in meta.parameters}
         assert param_names == {"p0", "p1"}
 
-    def test_sequence_mixed_qnode_and_script(self, dummy_pipeline_env):
+    def test_sequence_mixed_qnode_and_script(self, qp, dummy_pipeline_env):
         dev = qp.device("default.qubit", wires=1)
 
         @qp.qnode(dev)
@@ -160,8 +156,8 @@ class TestPennyLaneSpecStageQNode:
             qp.Hadamard(0)
             return qp.probs()
 
-        qs = _bell_script()
-        stage = PennyLaneSpecStage()
+        qs = _bell_script(qp)
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand([qs, qnode_circuit], dummy_pipeline_env)
 
@@ -169,7 +165,7 @@ class TestPennyLaneSpecStageQNode:
         assert (("circuit", 0),) in batch
         assert (("circuit", 1),) in batch
 
-    def test_single_param_qnode(self, dummy_pipeline_env):
+    def test_single_param_qnode(self, qp, dummy_pipeline_env):
         """QNode with exactly one parameter doesn't break tuple unpacking."""
         dev = qp.device("default.qubit", wires=1)
 
@@ -178,7 +174,7 @@ class TestPennyLaneSpecStageQNode:
             qp.RX(x, wires=0)
             return qp.expval(qp.Z(0))
 
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(single_param, dummy_pipeline_env)
 
@@ -190,7 +186,7 @@ class TestPennyLaneSpecStageQNode:
 class TestPennyLaneSpecStageQNodeArray:
     """QNodes with array parameters are auto-detected and converted."""
 
-    def test_qnode_array_param_auto_detected(self, dummy_pipeline_env):
+    def test_qnode_array_param_auto_detected(self, qp, dummy_pipeline_env):
         dev = qp.device("default.qubit", wires=2)
 
         @qp.qnode(dev)
@@ -199,14 +195,14 @@ class TestPennyLaneSpecStageQNodeArray:
             qp.RY(params[1], wires=1)
             return qp.expval(qp.Z(0))
 
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(circuit, dummy_pipeline_env)
 
         meta = batch[(("circuit", 0),)]
         assert len(meta.parameters) == 2
 
-    def test_qnode_array_with_fixed_constants(self, dummy_pipeline_env):
+    def test_qnode_array_with_fixed_constants(self, qp, dummy_pipeline_env):
         """Only array-derived parameters become symbols; fixed constants stay numeric."""
         dev = qp.device("default.qubit", wires=2)
 
@@ -216,7 +212,7 @@ class TestPennyLaneSpecStageQNodeArray:
             qp.RY(np.pi / 2, wires=1)  # fixed constant
             return qp.probs()
 
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(circuit, dummy_pipeline_env)
 
@@ -224,7 +220,7 @@ class TestPennyLaneSpecStageQNodeArray:
         # Only the array-derived parameter is parametric on the DAG.
         assert len(meta.parameters) == 1
 
-    def test_qnode_multi_array_param_raises(self, dummy_pipeline_env):
+    def test_qnode_multi_array_param_raises(self, qp, dummy_pipeline_env):
         dev = qp.device("default.qubit", wires=2)
 
         @qp.qnode(dev)
@@ -233,7 +229,7 @@ class TestPennyLaneSpecStageQNodeArray:
             qp.RY(biases[0], wires=1)
             return qp.probs()
 
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         with pytest.raises(
             TypeError,
@@ -254,38 +250,38 @@ class TestPennyLaneSpecStageMeasurementValidation:
         "make_measurements, got",
         [
             pytest.param(
-                lambda: [qp.expval(qp.Z(0)), qp.probs()],
+                lambda qp: [qp.expval(qp.Z(0)), qp.probs()],
                 "['ExpectationMP', 'ProbabilityMP']",
                 id="multiple",
             ),
-            pytest.param(lambda: [qp.sample()], "['SampleMP']", id="unsupported"),
+            pytest.param(lambda qp: [qp.sample()], "['SampleMP']", id="unsupported"),
         ],
     )
     def test_rejects_anything_but_one_supported_measurement(
-        self, dummy_pipeline_env, make_measurements, got
+        self, qp, dummy_pipeline_env, make_measurements, got
     ):
         qs = qp.tape.QuantumScript(
-            ops=[qp.Hadamard(0)], measurements=make_measurements()
+            ops=[qp.Hadamard(0)], measurements=make_measurements(qp)
         )
         with pytest.raises(ValueError, match=_unsupported_measurement_message(got)):
-            PennyLaneSpecStage().expand(qs, dummy_pipeline_env)
+            stages.PennyLaneSpecStage().expand(qs, dummy_pipeline_env)
 
-    def test_counts_measurement_accepted(self, dummy_pipeline_env):
+    def test_counts_measurement_accepted(self, qp, dummy_pipeline_env):
         qs = qp.tape.QuantumScript(
             ops=[qp.Hadamard(0)],
             measurements=[qp.counts()],
         )
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(qs, dummy_pipeline_env)
         assert len(batch) == 1
 
-    def test_expval_measurement_accepted(self, dummy_pipeline_env):
+    def test_expval_measurement_accepted(self, qp, dummy_pipeline_env):
         qs = qp.tape.QuantumScript(
             ops=[qp.Hadamard(0)],
             measurements=[qp.expval(qp.Z(0))],
         )
-        stage = PennyLaneSpecStage()
+        stage = stages.PennyLaneSpecStage()
 
         batch, _ = stage.expand(qs, dummy_pipeline_env)
         assert len(batch) == 1
@@ -293,7 +289,7 @@ class TestPennyLaneSpecStageMeasurementValidation:
 
 def test_strip_circuit_axis(dummy_pipeline_env):
     """Reduce is inherited from CircuitSpecStage."""
-    stage = PennyLaneSpecStage()
+    stage = stages.PennyLaneSpecStage()
     results = {(("circuit", 0), ("obs_group", 0)): 1.5}
 
     reduced = reduce_table(stage, results, dummy_pipeline_env, token="single")
@@ -306,19 +302,21 @@ class TestPennyLaneSpecStageProperties:
     """Inherited properties from CircuitSpecStage."""
 
     def test_axis_name(self):
-        assert PennyLaneSpecStage().axis_name == "circuit"
+        assert stages.PennyLaneSpecStage().axis_name == "circuit"
 
     def test_volatile_is_false(self):
-        assert PennyLaneSpecStage().volatile is False
+        assert stages.PennyLaneSpecStage().volatile is False
 
 
 class TestPennyLaneSpecStagePipeline:
     """Full pipeline: spec → measurement → execute → reduce."""
 
-    def test_bell_probs(self, default_test_simulator):
-        verify_bell_probs(PennyLaneSpecStage(), _bell_script(), default_test_simulator)
+    def test_bell_probs(self, qp, default_test_simulator):
+        verify_bell_probs(
+            stages.PennyLaneSpecStage(), _bell_script(qp), default_test_simulator
+        )
 
-    def test_parametric_qnode_with_binding(self, default_test_simulator):
+    def test_parametric_qnode_with_binding(self, qp, default_test_simulator):
         """QNode with parameter binding produces expectation value."""
         dev = qp.device("default.qubit", wires=1)
 
@@ -330,7 +328,7 @@ class TestPennyLaneSpecStagePipeline:
 
         pipeline = CircuitPipeline(
             stages=[
-                PennyLaneSpecStage(),
+                stages.PennyLaneSpecStage(),
                 MeasurementStage(),
                 ParameterBindingStage(),
             ]
@@ -343,7 +341,9 @@ class TestPennyLaneSpecStagePipeline:
         expval = next(iter(result.values()))
         assert expval == pytest.approx([1.0], abs=1e-9)
 
-    def test_concrete_tape_with_trainable_subset_binds(self, default_test_simulator):
+    def test_concrete_tape_with_trainable_subset_binds(
+        self, qp, default_test_simulator
+    ):
         """A concrete-valued tape with an explicit trainable_params subset
         binds those slots from param_sets; non-trainable slots stay fixed.
 
@@ -358,7 +358,7 @@ class TestPennyLaneSpecStagePipeline:
 
         pipeline = CircuitPipeline(
             stages=[
-                PennyLaneSpecStage(),
+                stages.PennyLaneSpecStage(),
                 MeasurementStage(),
                 ParameterBindingStage(),
             ]
@@ -370,7 +370,7 @@ class TestPennyLaneSpecStagePipeline:
         expval = float(np.atleast_1d(next(iter(result.values())))[0])
         assert expval == pytest.approx(np.cos(0.3) * np.cos(0.7), abs=1e-9)
 
-    def test_concrete_tape_with_param_columns_raises(self, default_test_simulator):
+    def test_concrete_tape_with_param_columns_raises(self, qp, default_test_simulator):
         """A concrete tape with no bindable parameters must reject param_sets
         loudly rather than silently ignore them."""
         qs = qp.tape.QuantumScript(
@@ -379,7 +379,7 @@ class TestPennyLaneSpecStagePipeline:
         )
         pipeline = CircuitPipeline(
             stages=[
-                PennyLaneSpecStage(),
+                stages.PennyLaneSpecStage(),
                 MeasurementStage(),
                 ParameterBindingStage(),
             ]
@@ -391,7 +391,7 @@ class TestPennyLaneSpecStagePipeline:
             pipeline.run(initial_spec=qs, env=env)
 
 
-def _concrete_script():
+def _concrete_script(qp):
     return qp.tape.QuantumScript(
         ops=[qp.RX(0.0, wires=0)], measurements=[qp.expval(qp.Z(0))]
     )
@@ -408,18 +408,18 @@ _CONTAINERS = [
 
 
 @pytest.mark.parametrize("make_container", _CONTAINERS)
-def test_container_with_an_unbindable_circuit_rejects_param_columns(make_container):
+def test_container_with_an_unbindable_circuit_rejects_param_columns(qp, make_container):
     with pytest.raises(ValueError, match=_UNBINDABLE_PARAM_COLUMNS_MESSAGE):
-        PennyLaneSpecStage().expand(
-            make_container(_parametric_script(), _concrete_script()),
+        stages.PennyLaneSpecStage().expand(
+            make_container(_parametric_script(qp), _concrete_script(qp)),
             _param_columns_env(),
         )
 
 
 @pytest.mark.parametrize("make_container", _CONTAINERS)
-def test_container_of_parametric_circuits_accepts_param_columns(make_container):
-    batch, _ = PennyLaneSpecStage().expand(
-        make_container(_parametric_script(), _parametric_script()),
+def test_container_of_parametric_circuits_accepts_param_columns(qp, make_container):
+    batch, _ = stages.PennyLaneSpecStage().expand(
+        make_container(_parametric_script(qp), _parametric_script(qp)),
         _param_columns_env(),
     )
     assert len(batch) == 2

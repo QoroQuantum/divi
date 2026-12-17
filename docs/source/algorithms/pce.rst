@@ -51,10 +51,12 @@ statevector and from the parameter-shift rule elsewhere; the gradient is exact
 on a backend that computes expectation values and carries shot noise on a
 sampling backend.
 :class:`~divi.qprog.optimizers.QNGOptimizer`'s default pullback metric weights
-each variable by the objective's local slope. Shot-adaptive optimizers
-(:class:`~divi.qprog.optimizers.RosalinOptimizer`, and
-:class:`~divi.qprog.optimizers.QUIVEROptimizer` with adaptive shots) cannot
-drive PCE, whose loss has no shot-noise variance of its own.
+each variable by the objective's local slope. With an expectation-valued
+objective, PCE reports its loss's shot-noise variance, so
+:class:`~divi.qprog.optimizers.QUIVEROptimizer` adapts its shots.
+:class:`~divi.qprog.optimizers.RosalinOptimizer` cannot drive PCE, whose loss is
+not linear in the variables' expectation values, and neither can drive an
+objective that scores samples.
 
 .. dashboard-example: pce
 

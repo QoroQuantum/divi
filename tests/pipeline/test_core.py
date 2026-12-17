@@ -11,6 +11,7 @@ from functools import partial
 from inspect import signature
 from threading import Event
 
+import maestro
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
@@ -53,6 +54,7 @@ from divi.pipeline import (
     format_pipeline_tree,
 )
 from divi.pipeline import _core as pipeline_core
+from divi.pipeline._chain import CompiledChain
 from divi.pipeline._compilation import (
     _batch_has_free_parameters,
     _collapse_to_parent_results,
@@ -81,6 +83,8 @@ from divi.pipeline.stages import (
 )
 from divi.reporting._events import ProgressEvent, ShowEvent, build_polling_event
 from tests._helpers import (
+    NO_COUNTS_VARIANCE_WARNING,
+    NUMERICAL_QEM_VARIANCE_WARNING,
     FakeAsyncBackend,
     block_until_cancelled,
     build_dephasing_config,
@@ -97,11 +101,13 @@ from tests.qprog._helpers import build_unknown_frequencies_message
 from ._helpers import (
     DROPPED_RESULT_MESSAGE,
     N_MANY_BODIES,
+    RICHARDSON_WEIGHTS,
     DummySpecStage,
     ExpvalBackendSpy,
     FakeBackend,
     FanoutAndSumStage,
     ItemTokenStage,
+    MaxExtrapolator,
     MisTaggedFanoutStage,
     RecordingBackend,
     RecordingVJPBackend,
@@ -111,6 +117,7 @@ from ._helpers import (
     build_zne_pipeline,
     fill_measurement_groups,
     meta_from_circuit,
+    meta_with_observable,
     ones_execute_fn,
     parametric_twirlable_meta,
     run_binding_pipeline,
@@ -1396,6 +1403,111 @@ def test_collect_variance_falls_back_to_the_shot_noise_estimate():
     assert env.artifacts["cost_variance"] == {
         (("spec", "circ"),): pytest.approx(expected)
     }
+
+
+def _run_for_variance(stages, meta, *, backend=None, **env_kwargs):
+    """``stages`` run on ``meta`` (on a ``ShotsBackendSpy`` by default) with the
+    shot-noise variance collected, and the variance of the one result."""
+    env = PipelineEnv(
+        backend=backend or ShotsBackendSpy(shots=100),
+        collect_variance=True,
+        **env_kwargs,
+    )
+    CircuitPipeline(
+        stages=[CircuitSpecStage(), *stages, MeasurementStage()],
+        suppress_performance_warnings=True,
+    ).run(meta, env)
+    (variance,) = env.artifacts["cost_variance"].values()
+    return variance
+
+
+_Z_META = meta_with_observable(SparsePauliOp("Z"))
+
+
+def test_zne_variance_is_the_extrapolation_weights_squared():
+    variance = _run_for_variance([QEMStage(ZNE([1, 3, 5]))], _Z_META)
+
+    # Every folded circuit measures 0 on 80 of 100 shots, so Var(<Z>) = 0.64 / 100.
+    expected = float(np.sum(RICHARDSON_WEIGHTS**2)) * (1 - 0.6**2) / 100
+    assert variance == pytest.approx(expected)
+
+
+def test_weighted_random_sampling_covaries_the_zne_scales_through_their_shared_draw():
+    meta = meta_with_observable(SparsePauliOp.from_list([("Z", 1.0), ("X", -1.0)]))
+
+    unmitigated = _run_for_variance([], meta, estimator_samples=(100,))
+    variance = _run_for_variance(
+        [QEMStage(ZNE([1, 3, 5]))], meta, estimator_samples=(100,)
+    )
+
+    # Each group is drawn with probability ½ and returns 80 zeros and 20 ones, so
+    # a shot weighs ±2 and the groups' means are 1.2 and -1.2 over N = 200 shots.
+    # Every scale shares the draw, so the scales covary by the groups' spread,
+    # 2 · 100 · 1.2² / (N (N − 1)), out of each one's variance 4 / (N − 1).
+    shared = 1.44 / 199
+    assert unmitigated == pytest.approx(4 / 199)
+    assert variance == pytest.approx(
+        float(np.sum(RICHARDSON_WEIGHTS**2)) * (unmitigated - shared)
+        + float(np.sum(RICHARDSON_WEIGHTS)) ** 2 * shared
+    )
+
+
+def test_a_custom_extrapolator_warns_and_gives_nan():
+    with pytest.warns(
+        UserWarning,
+        match=exact_match(NUMERICAL_QEM_VARIANCE_WARNING),
+    ):
+        variance = _run_for_variance(
+            [QEMStage(ZNE([1, 3, 5], extrapolator=MaxExtrapolator()))], _Z_META
+        )
+
+    assert np.isnan(variance)
+
+
+def test_a_native_expval_backend_warns_and_gives_nan():
+    with pytest.warns(UserWarning, match=exact_match(NO_COUNTS_VARIANCE_WARNING)):
+        variance = _run_for_variance([], _Z_META, backend=ExpvalBackendSpy(shots=100))
+
+    assert np.isnan(variance)
+
+
+class _TextStage(FanoutAndSumStage):
+    """A stage that reduces its children to text."""
+
+    def reduce(self, results, env, token, *, key):
+        return ["text"]
+
+
+def test_results_that_are_not_numbers_warn_and_give_nan():
+    with pytest.warns(
+        UserWarning,
+        match=exact_match(
+            "Shot-noise variance is unavailable: the results are not numbers that "
+            "the pipeline can propagate a variance through."
+        ),
+    ):
+        variance = _run_for_variance([_TextStage("copy", 2)], _Z_META)
+
+    assert np.isnan(variance)
+
+
+@pytest.mark.usefixtures("suppress_quepp_warnings")
+def test_quepp_variance_is_finite_and_its_constant_adds_none():
+    quepp = [QEMStage(QuEPP(sampling="exhaustive", truncation_order=1, n_twirls=0))]
+    terms = [("Z", 1.0), ("X", 0.5)]
+    qc = QuantumCircuit(1)
+    qc.ry(0.4, 0)
+
+    variance = _run_for_variance(
+        quepp, meta_from_circuit(qc, observable=SparsePauliOp.from_list(terms))
+    )
+    shifted = _run_for_variance(
+        quepp,
+        meta_from_circuit(qc, observable=SparsePauliOp.from_list([*terms, ("I", 3.0)])),
+    )
+
+    assert np.isfinite(variance) and variance > 0
+    assert shifted == pytest.approx(variance)
 
 
 def test_run_with_default_execute_fn_and_shots_backend_auto_converts_counts(
@@ -2763,17 +2875,6 @@ class TestCircuitPipelineRunGradient:
             pytest.param(
                 [
                     CircuitSpecStage(),
-                    QEMStage(QuEPP(n_twirls=0)),
-                    MeasurementStage(),
-                    ParameterBindingStage(),
-                ],
-                {},
-                "QuEPP cannot be differentiated: its weights depend on the parameters.",
-                id="quepp",
-            ),
-            pytest.param(
-                [
-                    CircuitSpecStage(),
                     QEMStage(_BoundParametersProtocol()),
                     MeasurementStage(),
                     ParameterBindingStage(),
@@ -2858,6 +2959,111 @@ class TestCircuitPipelineRunGradient:
 
         submissions.assert_not_called()
         vjp_jobs.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "protocol, method, message",
+        [
+            pytest.param(
+                QuEPP(sampling="exhaustive", n_twirls=0),
+                "run_gradient",
+                "QuEPP(sampling='exhaustive') binds the parameters before mitigating, "
+                "so its paths change with them and it cannot be differentiated; use "
+                "QuEPP(sampling='auto') on a parameterised circuit.",
+                id="exhaustive-gradient",
+            ),
+            pytest.param(
+                QuEPP(n_twirls=0),
+                "run_hessian",
+                "QuEPP has no Hessian: its context's second derivatives in the "
+                "parameters are not propagated.",
+                id="hessian",
+            ),
+        ],
+    )
+    @pytest.mark.filterwarnings("ignore:QuEPP:UserWarning")
+    def test_quepp_derivatives_it_cannot_give_are_refused_before_any_submission(
+        self, default_test_simulator, mocker, protocol, method, message
+    ):
+        submissions = mocker.spy(default_test_simulator, "submit_circuits")
+        pipeline = CircuitPipeline(
+            stages=[
+                CircuitSpecStage(),
+                QEMStage(protocol),
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ],
+            suppress_performance_warnings=True,
+        )
+
+        with pytest.raises(ContractViolation, match=exact_match(message)):
+            getattr(pipeline, method)(
+                _vjp_meta(), _vjp_env(default_test_simulator), _COTANGENTS
+            )
+
+        submissions.assert_not_called()
+
+    @pytest.mark.parametrize("n_twirls", [0, 2], ids=["plain", "twirled"])
+    @pytest.mark.usefixtures("suppress_quepp_warnings")
+    def test_quepp_gradient_carries_its_path_weights_dependence(
+        self, make_maestro_simulator, mocker, n_twirls
+    ):
+        angles = ParameterVector("t", 3)
+        qc = QuantumCircuit(2)
+        qc.ry(angles[0], 0)
+        qc.rz(angles[1], 1)
+        qc.cx(0, 1)
+        qc.rx(angles[2], 0)
+        meta = MetaCircuit(
+            circuit_bodies=(((), circuit_to_dag(qc)),),
+            parameters=tuple(angles),
+            observable=SparsePauliOp.from_list(
+                [("ZZ", 0.9), ("XI", 0.4), ("IZ", -0.3)]
+            ),
+        )
+        # Noise that damps each Pauli differently, so QuEPP's paths do not all
+        # share one rescaling and its path weights' term is not zero.
+        noise = maestro.NoiseModel()
+        noise.set_dephasing(0, 0.1)
+        noise.set_bit_flip(1, 0.06)
+        backend = make_maestro_simulator(
+            maestro_config=MaestroConfig(
+                noise_model=noise, simulation_type="DensityMatrix"
+            )
+        )
+        twirl = [PauliTwirlStage(n_twirls=n_twirls, seed=1)] if n_twirls else []
+        pipeline = CircuitPipeline(
+            stages=[
+                CircuitSpecStage(),
+                QEMStage(QuEPP(truncation_order=2, n_twirls=0)),
+                *twirl,
+                MeasurementStage(),
+                ParameterBindingStage(),
+            ]
+        )
+        params = np.array([[0.4, 0.7, -0.3], [-0.2, 0.5, 1.1]])
+
+        def evaluate(points):
+            env = PipelineEnv(backend=backend, param_sets=np.atleast_2d(points))
+            return [value[0] for value in pipeline.run(meta, env).values()]
+
+        forward = PipelineEnv(backend=backend, param_sets=params)
+        pipeline.run(meta, forward)
+        weight_term = mocker.spy(CompiledChain, "compute_parameter_gradient")
+        env = PipelineEnv(backend=backend, param_sets=params)
+        _, gradients = pipeline.run_gradient(meta, env, np.ones((2, 1)))
+
+        for point, gradient in zip(params, gradients):
+            expected = compute_central_difference_gradient(
+                lambda points: [evaluate(p)[0] for p in points], point, 1e-5
+            )
+            np.testing.assert_allclose(gradient, expected, atol=1e-7)
+        assert np.abs(np.stack(list(weight_term.spy_return.values()))).max() > 1e-3
+        # The two-term rule moves each set to 7 points; only the target circuit
+        # (one per twirl) changes with them, while the Clifford path circuits,
+        # the same for every set, run once.
+        targets = max(n_twirls, 1)
+        paths = forward.artifacts["circuit_count"] // len(params) - targets
+        assert env.artifacts["circuit_count"] == len(params) * 7 * targets + paths
 
     @pytest.mark.parametrize("method", ["run_gradient", "run_hessian"])
     @pytest.mark.parametrize(

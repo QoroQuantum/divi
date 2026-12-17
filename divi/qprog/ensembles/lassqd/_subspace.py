@@ -13,7 +13,6 @@ from itertools import combinations
 
 import numpy as np
 import scipy.optimize
-import scipy.sparse
 from pyscf import ao2mo, lib, mcscf, mrpt
 from pyscf.fci import selected_ci
 
@@ -21,11 +20,11 @@ from ._integrals import AOIntegrals, _exact_mean_field
 from ._sqd import (
     ci_string_to_int,
     compute_spatial_rdms,
-    project_onto_determinants,
+    project_onto_subspace,
     resolves_spin,
     solve_lowest_roots,
     spatial_to_spin_integrals,
-    subspace_determinants,
+    subtract_from_diagonal,
     to_sci_vector,
 )
 from ._state import (
@@ -55,15 +54,13 @@ class _SubspaceCI(selected_ci.SelectedCI):
     ):
         super().__init__()
         self.verbose = 0
-        n_orb = len(strings_alpha[0])
         self._strs = (
             np.array(
                 [ci_string_to_int(half) for half in strings_alpha], dtype=np.int64
             ),
             np.array([ci_string_to_int(half) for half in strings_beta], dtype=np.int64),
         )
-        self._shape = (len(strings_alpha), len(strings_beta))
-        self._dets = subspace_determinants(strings_alpha, strings_beta, n_orb)
+        self._sectors = (tuple(strings_alpha), tuple(strings_beta))
         self._spin = 0.5 * (multiplicity - 1)
         self.nroots = nroots
         self._lambda_penalty = lambda_penalty
@@ -98,11 +95,9 @@ class _SubspaceCI(selected_ci.SelectedCI):
         h_spin, g_spin = spatial_to_spin_integrals(
             np.asarray(h1e), ao2mo.restore(1, eri, norb), norb
         )
-        h_proj, s2_proj = project_onto_determinants(*self._dets, h_spin, g_spin, norb)
-        deviation = s2_proj - self._spin * (self._spin + 1.0) * scipy.sparse.eye_array(
-            len(self._dets[0]), format="csr"
-        )
-        _, vectors = solve_lowest_roots(
+        h_proj, s2_proj = project_onto_subspace(*self._sectors, h_spin, g_spin, norb)
+        deviation = subtract_from_diagonal(s2_proj, self._spin * (self._spin + 1.0))
+        values, vectors = solve_lowest_roots(
             h_proj,
             deviation,
             self._lambda_penalty,
@@ -110,10 +105,15 @@ class _SubspaceCI(selected_ci.SelectedCI):
             spin=self._spin,
             block=True,
         )
-        energies = [float(v @ (h_proj @ v)) + ecore for v in vectors.T]
+        # <H> is the penalised eigenvalue less the penalty.
+        penalties = np.sum((deviation @ vectors) ** 2, axis=0)
+        energies = [
+            float(value - self._lambda_penalty * penalty) + ecore
+            for value, penalty in zip(values, penalties)
+        ]
+        shape = tuple(map(len, self._sectors))
         civecs = [
-            selected_ci._as_SCIvector(v.reshape(self._shape), self._strs)
-            for v in vectors.T
+            selected_ci._as_SCIvector(v.reshape(shape), self._strs) for v in vectors.T
         ]
         return energies, civecs
 

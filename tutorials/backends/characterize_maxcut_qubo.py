@@ -59,7 +59,9 @@ def main() -> None:
         max_iterations=1,
         backend=get_backend(shots=SHOTS),
     )
-    qaoa.run(initial_params=report.qaoa_initial_params(layers=1))
+    qaoa.run(
+        initial_params=report.qaoa_initial_params(layers=1, cost_scale=qaoa.cost_scale)
+    )
 
     best = report.classical["best_energy"]
     found = problem.compute_energy(qaoa.get_top_solutions(n=1)[0].bitstring)

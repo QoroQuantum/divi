@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import bm25s
 import faiss
 import numpy as np
 import pytest
@@ -74,7 +73,7 @@ class TestRetrieve:
     """End-to-end retrieve() with a mocked reranker."""
 
     @staticmethod
-    def _stack(chunks, embedder, mock_rerank_scores, mocker):
+    def _stack(bm25s, chunks, embedder, mock_rerank_scores, mocker):
         """Build a SearchStack with a 4-dim dense index and a real BM25 index."""
         dim = 4
         rng = np.random.default_rng(0)
@@ -131,16 +130,16 @@ class TestRetrieve:
         ],
         ids=["drops_below_gate", "gate_is_inclusive", "all_below_gate"],
     )
-    def test_rerank_gate(self, mocker, rerank_scores, kept):
+    def test_rerank_gate(self, bm25s, mocker, rerank_scores, kept):
         """Chunks with rerank score below the gate (-2.0) are dropped."""
         chunks = self._make_chunks(len(rerank_scores))
         embedder = self._make_query_embedder(mocker)
-        stack = self._stack(chunks, embedder, rerank_scores, mocker)
+        stack = self._stack(bm25s, chunks, embedder, rerank_scores, mocker)
 
         results = retrieve("mod body", stack, top_k=len(rerank_scores))
         assert [r.score for r in results] == kept
 
-    def test_bails_on_out_of_corpus_identifier(self, mocker):
+    def test_bails_on_out_of_corpus_identifier(self, bm25s, mocker):
         """Query with a CamelCase identifier absent from corpus → empty.
 
         Also asserts the reranker is not invoked: the sanity check should
@@ -150,13 +149,13 @@ class TestRetrieve:
         embedder = self._make_query_embedder(mocker)
         # Rerank scores set high so that if the bail logic regresses, the
         # chunks would clearly pass the gate and the test would fail.
-        stack = self._stack(chunks, embedder, [5.0, 5.0, 5.0], mocker)
+        stack = self._stack(bm25s, chunks, embedder, [5.0, 5.0, 5.0], mocker)
 
         # "GPUSimulator" is a CamelCase identifier not in the corpus.
         assert retrieve("How do I use GPUSimulator?", stack, top_k=5) == []
         stack.reranker.rerank.assert_not_called()
 
-    def test_exempt_starter_words_do_not_trigger_bail(self, mocker):
+    def test_exempt_starter_words_do_not_trigger_bail(self, bm25s, mocker):
         """Common English query starters that match _IDENTIFIER_RE but live
         in _VOCAB_CHECK_STOPWORDS (e.g. ``Explain``, ``Show``) must NOT
         trigger the out-of-corpus bail, even when absent from the corpus.
@@ -167,7 +166,7 @@ class TestRetrieve:
         """
         chunks = self._make_chunks(3)
         embedder = self._make_query_embedder(mocker)
-        stack = self._stack(chunks, embedder, [2.5, 1.0, 0.5], mocker)
+        stack = self._stack(bm25s, chunks, embedder, [2.5, 1.0, 0.5], mocker)
 
         # "Explain", "Show", "Compare", and "Describe" all match the
         # identifier regex (Proper-noun ≥ 4 chars) but are exempt. The
@@ -178,11 +177,11 @@ class TestRetrieve:
             results = retrieve(f"{opener} the mod body", stack, top_k=3)
             assert results, f"unexpected bail for query starter {opener!r}"
 
-    def test_results_sorted_by_rerank_score(self, mocker):
+    def test_results_sorted_by_rerank_score(self, bm25s, mocker):
         chunks = self._make_chunks(4)
         embedder = self._make_query_embedder(mocker)
         # Out-of-order: highest at index 2
-        stack = self._stack(chunks, embedder, [1.0, 0.5, 5.0, 2.0], mocker)
+        stack = self._stack(bm25s, chunks, embedder, [1.0, 0.5, 5.0, 2.0], mocker)
 
         results = retrieve("mod body", stack, top_k=4)
         assert [r.score for r in results] == [5.0, 2.0, 1.0, 0.5]

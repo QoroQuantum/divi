@@ -303,7 +303,7 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         )
         assert list(losses.items()) == [(0, 1.0), (1, 2.0)]
 
-    def test_evaluate_cost_param_sets_threads_estimator_samples(self, mocker):
+    def test_evaluate_cost_variances_threads_estimator_samples(self, mocker):
         program = self._create_sample_program(mocker)
         evaluate = mocker.patch.object(
             program,
@@ -312,15 +312,14 @@ class TestProgram(BaseVariationalQuantumAlgorithmTest):
         )
         param_sets = np.zeros((2, 4))
 
-        losses = program._evaluate_cost_param_sets(
-            param_sets,
-            estimator_samples=[2, 8],
-            collect_variance=True,
+        losses, variances = program._evaluate_cost_variances(
+            param_sets, estimator_samples=[2, 8]
         )
 
         assert evaluate.call_args.kwargs["estimator_samples"] == [2, 8]
         assert evaluate.call_args.kwargs["return_variance"] is True
         assert losses == {0: 1.0, 1: 2.0}
+        assert variances == pytest.approx({0: 0.1, 1: 0.2})
 
     def test_evaluate_routes_initial_spec_and_params_to_execute(self, mocker):
         """``evaluate`` itself (not only ``_evaluate_cost_param_sets``) wires the
@@ -3456,15 +3455,62 @@ def _incommensurate_qaoa(backend, **kwargs):
     return _gradient_qaoa(backend, weights=(1.0, np.sqrt(2), 1.0, 1.0), **kwargs)
 
 
-def _folded_qaoa(backend):
-    """A one-layer QAOA on a three-node path whose circuits ZNE folds."""
+_FOLDING = ZNE(scale_factors=[1, 3])
+
+
+def _folded_qaoa(backend, qem_protocol=_FOLDING):
+    """A one-layer QAOA on a three-node path whose circuits ``qem_protocol`` folds."""
     return QAOA(
         MaxCutProblem(nx.path_graph(3)),
         n_layers=1,
-        qem_protocol=ZNE(scale_factors=[1, 3]),
+        qem_protocol=qem_protocol,
         optimizer=ScipyOptimizer(method=ScipyMethod.L_BFGS_B),
         backend=backend,
     )
+
+
+def _measure_folded_loss_variances(backend, qem_protocol=_FOLDING, **kwargs):
+    """The loss variances of two parameter sets of :func:`_folded_qaoa`."""
+    qaoa = _folded_qaoa(backend, qem_protocol)
+    params = np.full((2, qaoa.n_layers * qaoa.n_params_per_layer), 0.3)
+    params[1] += 0.4
+    _, variances = qaoa._evaluate_cost_variances(params, **kwargs)
+    return variances
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"shots": 4000}, id="fixed-shots"),
+        pytest.param({"estimator_samples": 4000}, id="weighted-random"),
+    ],
+)
+def test_zne_scales_the_loss_variance_by_its_squared_weights(
+    make_maestro_simulator, kwargs
+):
+    backend = make_maestro_simulator(
+        force_sampling=True, maestro_config=MaestroConfig(seed=7)
+    )
+
+    unmitigated = _measure_folded_loss_variances(backend, None, **kwargs)
+    mitigated = _measure_folded_loss_variances(backend, **kwargs)
+
+    # Linear extrapolation from scales 1 and 3 weighs them 1.5 and -0.5, and the
+    # noiseless folded circuits spread alike, so the variance grows by 2.5.
+    ratios = [mitigated[idx] / unmitigated[idx] for idx in (0, 1)]
+    assert ratios == pytest.approx([2.5, 2.5], rel=0.1)
+
+
+def test_loss_variance_scales_inversely_with_shots_under_zne(make_maestro_simulator):
+    backend = make_maestro_simulator(
+        force_sampling=True, maestro_config=MaestroConfig(seed=7)
+    )
+
+    few = _measure_folded_loss_variances(backend, shots=1000)
+    many = _measure_folded_loss_variances(backend, shots=4000)
+
+    ratios = [few[idx] / many[idx] for idx in (0, 1)]
+    assert ratios == pytest.approx([4.0, 4.0], rel=0.3)
 
 
 def _return_nothing(self, *args, **kwargs):
