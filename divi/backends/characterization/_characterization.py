@@ -503,7 +503,9 @@ class CharacterizationResult:
             q: 1 for q in self.structure.get("fixed_to_one") or []
         }
 
-    def qaoa_initial_params(self, layers: int | None = None) -> np.ndarray | None:
+    def qaoa_initial_params(
+        self, layers: int | None = None, *, cost_scale: float
+    ) -> np.ndarray | None:
         """Angles ready for :class:`~divi.qprog.algorithms.QAOA`'s ``run``.
 
         Returns one ``initial_params`` set of shape ``(2 * layers,)``,
@@ -511,8 +513,14 @@ class CharacterizationResult:
         run from a characterisation is one line::
 
             result = characterize_and_validate(problem, ["01"], service=service)
-            qaoa = QAOA(problem, n_layers=result.recommended_layers)
-            qaoa.run(initial_params=result.qaoa_initial_params())
+            qaoa = QAOA(
+                problem,
+                n_layers=result.recommended_layers,
+                cost_scale_fn=compute_cost_scale,
+            )
+            qaoa.run(
+                initial_params=result.qaoa_initial_params(cost_scale=qaoa.cost_scale)
+            )
 
         :attr:`recommended_layers` minimises QAOA's mean energy, and that
         layer count can draw an optimal assignment rarely. To take the best of
@@ -520,14 +528,21 @@ class CharacterizationResult:
         :attr:`recommended_layers_for_sampling`::
 
             layers = result.recommended_layers_for_sampling or result.recommended_layers
-            qaoa = QAOA(problem, n_layers=layers)
-            qaoa.run(initial_params=result.qaoa_initial_params(layers))
+            qaoa = QAOA(problem, n_layers=layers, cost_scale_fn=compute_cost_scale)
+            qaoa.run(
+                initial_params=result.qaoa_initial_params(
+                    layers, cost_scale=qaoa.cost_scale
+                )
+            )
 
         Args:
             layers: Layer count to warm-start; defaults to
                 :attr:`recommended_layers` (the mean-energy pick), else the
                 requested layers. Must match the ``n_layers`` of the ``QAOA``
                 you feed it into.
+            cost_scale: The ``QAOA``'s :attr:`~divi.qprog.algorithms.QAOA.cost_scale`;
+                the ``γ`` entries are multiplied by it. ``1`` keeps the report's
+                units.
 
         Returns:
             The angles, or ``None`` when the report carries none.
@@ -549,9 +564,11 @@ class CharacterizationResult:
         gammas, betas = list(entry.get("gammas") or []), list(entry.get("betas") or [])
         if not gammas or len(gammas) != len(betas):
             return None
-        return np.asarray(
+        params = np.asarray(
             [angle for g, b in zip(gammas, betas) for angle in (g, b)], dtype=float
         )
+        params[0::2] *= cost_scale
+        return params
 
     def __repr__(self) -> str:
         lines = [

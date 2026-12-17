@@ -13,7 +13,7 @@ import rustworkx as rx
 from qiskit.circuit import Parameter, QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.hamiltonians import x_mixer
+from divi.hamiltonians import compute_cost_scale, x_mixer
 from divi.hamiltonians._term_ops import _spo_to_qiskit_basis_gates
 from divi.qprog.algorithms import QAOA
 from divi.qprog.checkpointing import CheckpointConfig
@@ -452,6 +452,7 @@ def test_qaoa_filter_keeps_max_weight_cycles_ranked_by_log_weight(
     qaoa = QAOA(
         problem,
         n_layers=1,
+        cost_scale_fn=compute_cost_scale,
         optimizer=default_optimizer,
         max_iterations=2,
         backend=default_test_simulator,
@@ -1272,6 +1273,19 @@ def ensemble_args(dummy_simulator):
 @pytest.fixture
 def graph_ensemble(ensemble_args):
     return PartitioningProgramEnsemble(**ensemble_args)
+
+
+def test_each_partition_gets_its_own_cost_scale(ensemble_args):
+    ensemble = PartitioningProgramEnsemble(
+        **ensemble_args, cost_scale_fn=compute_cost_scale
+    )
+    ensemble.create_programs()
+
+    programs = list(ensemble.programs.values())
+
+    scales = [program.cost_scale for program in programs]
+    assert scales == [compute_cost_scale(p.cost_hamiltonian) for p in programs]
+    assert len(set(scales)) > 1
 
 
 def _seed_second_partition_all_ones(ensemble):

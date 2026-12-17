@@ -22,6 +22,7 @@ from divi.hamiltonians._term_ops import (
     _spo_to_qiskit_basis_gates_numeric,
     _spo_to_qiskit_basis_gates_symbolic,
     _spo_wires,
+    compute_cost_scale,
     generate_empty_spo,
     to_spo,
 )
@@ -179,6 +180,86 @@ class TestSplitIdentityTerms:
             assert terms.size == 0
         else:
             assert terms.simplify() == expected_remaining.simplify()
+
+
+class TestComputeCostScale:
+    """The cost scale is the Hamiltonian's non-constant magnitude, in its own units."""
+
+    def test_one_body_terms_give_their_rms(self):
+        spo = SparsePauliOp(["IZ", "ZI"], coeffs=[3.0, 4.0])
+
+        assert compute_cost_scale(spo) == pytest.approx(np.sqrt(12.5))
+
+    def test_couplings_give_their_rms_times_the_root_degree(self):
+        triangle = SparsePauliOp(["ZZI", "IZZ", "ZIZ"], coeffs=[0.5, 0.5, 0.5])
+
+        assert compute_cost_scale(triangle) == pytest.approx(0.5 * np.sqrt(2.0))
+
+    def test_terms_sharing_a_qubit_add_their_squares(self):
+        spo = SparsePauliOp(["IZ", "ZI", "ZZ"], coeffs=[1.0, 1.0, 2.0])
+
+        assert compute_cost_scale(spo) == pytest.approx(np.sqrt(1.0 + 4.0))
+
+    def test_idle_qubits_do_not_dilute_the_scale(self):
+        spo = SparsePauliOp(["ZZII"], coeffs=[3.0])
+
+        assert compute_cost_scale(spo) == pytest.approx(3.0)
+
+    def test_higher_order_terms_count_on_every_qubit_they_act_on(self):
+        spo = SparsePauliOp(["ZZZ", "ZZI"], coeffs=[2.0, 3.0])
+
+        assert compute_cost_scale(spo) == pytest.approx(
+            np.sqrt((4.0 + 13.0 + 13.0) / 3)
+        )
+
+    def test_the_constant_term_does_not_count(self):
+        spo = SparsePauliOp(["II", "ZZ"], coeffs=[100.0, 0.5])
+
+        assert compute_cost_scale(spo) == pytest.approx(0.5)
+
+    @pytest.mark.parametrize("residue", [1e-17, 1e-10])
+    def test_qubits_touched_only_by_round_off_do_not_dilute_the_scale(self, residue):
+        spo = SparsePauliOp(["IZ", "ZI"], coeffs=[1.0, residue])
+
+        assert compute_cost_scale(spo) == pytest.approx(1.0)
+
+    @pytest.mark.parametrize(
+        "spo",
+        [
+            SparsePauliOp("II"),
+            SparsePauliOp(["ZI", "II"], coeffs=[0.0, 5.0]),
+            generate_empty_spo(2),
+        ],
+        ids=["constant-only", "zero-coefficients", "no-terms"],
+    )
+    def test_a_hamiltonian_without_a_non_constant_term_has_unit_scale(self, spo):
+        assert compute_cost_scale(spo) == 1.0
+
+    @pytest.mark.parametrize("factor", [1.0, 1e-3, 1e-170, 1e155])
+    def test_the_scale_follows_the_coefficients_linearly(self, simple_spo, factor):
+        assert compute_cost_scale(factor * simple_spo) == pytest.approx(
+            factor * np.sqrt((10.0 + 13.0) / 2), rel=1e-9, abs=0
+        )
+
+    def test_a_pauli_dict_gives_the_scale_of_its_operator(self):
+        assert compute_cost_scale({"ZZ": 0.5, "ZI": 1.0}) == pytest.approx(
+            compute_cost_scale(SparsePauliOp(["ZZ", "IZ"], coeffs=[0.5, 1.0]))
+        )
+
+    def test_duplicate_terms_are_merged_before_squaring(self):
+        spo = SparsePauliOp(["ZI", "ZI"], coeffs=[1.0, 1.0])
+
+        assert compute_cost_scale(spo) == pytest.approx(2.0)
+
+    def test_x_and_y_terms_count_on_the_qubits_they_act_on(self):
+        spo = SparsePauliOp(["XX", "YI"], coeffs=[1.0, 2.0])
+
+        assert compute_cost_scale(spo) == pytest.approx(np.sqrt((1.0 + 5.0) / 2))
+
+    def test_a_weak_qubit_above_round_off_counts(self):
+        spo = SparsePauliOp(["IZ", "ZI"], coeffs=[1.0, 1e-6])
+
+        assert compute_cost_scale(spo) == pytest.approx(np.sqrt(0.5))
 
 
 class TestSortHamiltonianTermsSpo:

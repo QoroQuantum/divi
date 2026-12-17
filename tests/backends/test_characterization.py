@@ -716,7 +716,18 @@ class TestCharacterizationResult:
         ids=["recommended", "explicit"],
     )
     def test_qaoa_initial_params_interleave_the_curve_angles(self, layers, expected):
-        np.testing.assert_array_equal(_result().qaoa_initial_params(layers), expected)
+        np.testing.assert_array_equal(
+            _result().qaoa_initial_params(layers, cost_scale=1.0), expected
+        )
+
+    def test_qaoa_initial_params_require_the_cost_scale(self):
+        with pytest.raises(TypeError, match="cost_scale"):
+            _result().qaoa_initial_params(2)
+
+    def test_qaoa_initial_params_scale_only_the_cost_angles(self):
+        np.testing.assert_allclose(
+            _result().qaoa_initial_params(2, cost_scale=2.0), [0.6, 0.9, 1.0, 0.4]
+        )
 
     def test_qaoa_initial_params_fall_back_to_the_starting_angles(self):
         """With no layer count computed, the report's (heuristic) starting angles are used."""
@@ -731,7 +742,10 @@ class TestCharacterizationResult:
         )
 
         np.testing.assert_array_equal(
-            result.qaoa_initial_params(), [0.1, 0.2, 0.3, 0.4]
+            result.qaoa_initial_params(cost_scale=1.0), [0.1, 0.2, 0.3, 0.4]
+        )
+        np.testing.assert_allclose(
+            result.qaoa_initial_params(cost_scale=2.0), [0.2, 0.2, 0.6, 0.4]
         )
 
     def test_qaoa_initial_params_reject_layers_without_angles(self):
@@ -741,7 +755,7 @@ class TestCharacterizationResult:
                 "No angles at layers=7; the report has them for [1, 2, 3]."
             ),
         ):
-            _result().qaoa_initial_params(layers=7)
+            _result().qaoa_initial_params(layers=7, cost_scale=1.0)
 
     @pytest.mark.parametrize(
         "angles",
@@ -751,7 +765,7 @@ class TestCharacterizationResult:
     def test_qaoa_initial_params_none_for_incomplete_angles(self, angles):
         result = _result(report={"qaoa": {}, "angles": angles})
 
-        assert result.qaoa_initial_params() is None
+        assert result.qaoa_initial_params(cost_scale=1.0) is None
 
     def test_repr_lists_the_summary_and_the_advice(self):
         assert repr(_result()) == "\n".join(
@@ -1799,7 +1813,7 @@ class TestQoroServiceValidationHtmlE2E:
         assert {"gammas", "betas", "source", "convention"} <= set(result.angles)
         assert {"exact", "qaoa_lambda"} <= set(result.penalty)
         assert result.constraints["constraints"][0]["type"] == "eq_cardinality"
-        assert result.qaoa_initial_params() is not None
+        assert result.qaoa_initial_params(cost_scale=1.0) is not None
 
     def test_recommendations_have_structured_shape(self, completed_validation_job):
         """Each recommendation is ``{level, topic, text}`` with plain text.

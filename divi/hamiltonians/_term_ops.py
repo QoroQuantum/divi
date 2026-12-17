@@ -62,6 +62,43 @@ def _assert_hermitian_spo(spo: SparsePauliOp) -> None:
         )
 
 
+#: Qubits whose norm is below this share of the largest are touched only by round-off.
+_COST_SCALE_RTOL = 1e-8
+
+
+def compute_cost_scale(hamiltonian: ObservableLike) -> float:
+    """Magnitude of a cost Hamiltonian's non-constant terms, ``1.0`` if it has none.
+
+    ``sqrt(sum_T |T| c_T**2 / n)`` over the Pauli terms ``T`` with coefficients
+    ``c_T``, ``n`` counting the qubits they act on. For a diagonal cost, its
+    square is a quarter of the mean squared energy change from flipping one bit
+    (Hadfield et al. 2022, Lemma 2.5.3). For ``sum c_ij Z_i Z_j`` it is the
+    root-mean-square ``c_ij`` times the square root of the mean degree
+    (Sureshbabu et al. 2024); with unit coefficients, the square root of the mean
+    degree ``sum_k k m_k / n`` (Braydwood and Lotshaw 2026). Qubits touched only
+    by round-off are ignored.
+
+    Args:
+        hamiltonian: A cost Hamiltonian with real coefficients, in any form
+            :func:`to_spo` accepts.
+
+    Returns:
+        The scale, in the units of the coefficients.
+    """
+    spo = to_spo(hamiltonian).simplify(atol=0)
+    terms, qubits = np.divmod(
+        np.flatnonzero(spo.paulis.x | spo.paulis.z),
+        _require_qiskit_num_qubits(spo.num_qubits),
+    )
+    magnitudes = np.abs(spo.coeffs[terms])
+    largest = magnitudes.max() if magnitudes.size else 0.0
+    if not largest:
+        return 1.0
+    squared_norms = np.bincount(qubits, weights=(magnitudes / largest) ** 2)
+    active = squared_norms > _COST_SCALE_RTOL**2 * squared_norms.max()
+    return float(largest * np.sqrt(squared_norms[active].mean()))
+
+
 def _require_qiskit_num_qubits(num_qubits: int | None) -> int:
     """Return Qiskit's nullable ``num_qubits`` value as Divi's required int."""
     if num_qubits is None:

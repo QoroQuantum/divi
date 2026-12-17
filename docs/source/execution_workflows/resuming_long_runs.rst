@@ -172,7 +172,7 @@ To resume from a checkpoint, use the ``load_state()`` class method:
    vqe_resumed.max_iterations = 20  # Set new target
    vqe_resumed.run()
 
-**Important**: When loading from a checkpoint, you must provide all the original constructor arguments (problem definition, ansatz, etc.) because checkpoints only store **runtime state**, not the problem configuration. ``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint and must not be passed.
+**Important**: When loading from a checkpoint, you must provide all the original constructor arguments (problem definition, ansatz, etc.) because checkpoints only store **runtime state**, not the problem configuration. ``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint and must not be passed. A QAOA run with a ``cost_scale_fn`` resumes only with the same function.
 
 The loaded program keeps checkpointing into ``checkpoint_dir`` when ``run()`` or ``sample_solution()`` is called without a ``checkpoint_config``, so a resumed run extends the original directory. It also keeps the checkpoint's ``checkpoint_interval`` and ``keep_last_n``; a ``checkpoint_config`` passed to ``run()`` replaces them. A checkpoint written before these settings were saved resumes with the defaults, every iteration and no limit.
 
