@@ -86,8 +86,11 @@ if __name__ == "__main__":
         )
         results[bond_length] = (mean_field, exact, vqe)
 
-    coupled_cluster = cc.CCSD(results[2.5][0]).run(verbose=0)
-    print(f"\nRHF-based CCSD at 2.5 Å converged: {coupled_cluster.converged}")
+    try:
+        converged = cc.CCSD(results[2.5][0]).run(verbose=0).converged
+    except np.linalg.LinAlgError:
+        converged = False
+    print(f"\nRHF-based CCSD at 2.5 Å converged: {converged}")
 
     print("\nPart 2: natural occupations")
     for bond_length in (1.1, 2.5):
