@@ -88,6 +88,7 @@ See :doc:`installation` for optional extras and nightly builds.
    :caption: Tools
 
    tools/divi_ai
+   tools/config_helper
    tools/qubo_characterization
 
 .. toctree::

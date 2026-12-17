@@ -600,41 +600,12 @@ settings. The QPU system decides which device runs the job, so
 with the other configurations, ``QoroService(device_config=...)`` sets a default
 for every QPU job, and a per-call ``device_config`` replaces it.
 
-.. _saved-qoro-defaults:
+Saving Your Defaults
+^^^^^^^^^^^^^^^^^^^^
 
-Saving Your Defaults with ``divi-config-helper``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Set your target and its options once, and every ``QoroService()`` uses them,
-with no :class:`~divi.backends.JobConfig`,
-:class:`~divi.backends.MaestroConfig` or :class:`~divi.backends.DeviceConfig`
-in your scripts. ``divi-config-helper`` needs ``QORO_API_KEY`` and a network
-connection, because it lists the targets your key can use:
-
-.. code-block:: console
-
-   $ divi-config-helper
-
-Choose a QPU system or simulator cluster: Enter makes it your default target,
-and ``e`` edits its options without changing the default. The next screen lists
-the options the target takes, with an explanation of the highlighted one (the
-device options its vendors accept, see
-:meth:`~divi.backends.QoroService.fetch_vendor_blueprints`, or Maestro's
-simulator options); ``s`` reviews and saves, and the footer lists the other
-keys. ``--advanced`` starts with the advanced options shown. A value outside an
-option's range is flagged in the review, and the service rejects jobs that use
-it.
-
-Running it again starts from what you saved, and choosing a target of the other
-kind keeps the other kind's options. The file is ``qoro.json`` in divi's user
-configuration folder (for example ``~/.config/divi/qoro.json`` on Linux).
-
-Arguments you pass still take precedence: a ``job_config`` overrides only the
-fields you set, so ``QoroService(job_config=JobConfig(shots=500))`` keeps the
-saved target, while a ``maestro_config`` or ``device_config`` replaces the saved
-one. Pass ``use_saved_defaults=False`` to ignore the file. If it cannot be read
-or names a target your key can no longer use, ``QoroService()`` raises a
-``ValueError`` naming it; run ``divi-config-helper`` again to replace it.
+To set your target and its options once instead of in every script, run
+``divi-config-helper``: every ``QoroService()`` then starts from what it saved,
+and arguments you pass still take precedence. See :ref:`saved-qoro-defaults`.
 
 .. _Backend Selection Guide:
 .. _analytic-vs-sampling:

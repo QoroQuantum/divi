@@ -135,9 +135,11 @@ class DocStubQoroService(AsyncJobBackend):
         auth_token=None,
         job_config=None,
         maestro_config=None,
+        device_config=None,
         polling_interval=3.0,
         max_retries=5000,
         track_depth=False,
+        use_saved_defaults=True,
     ):
         jc = job_config or JobConfig(shots=1000)
         if jc.simulator_cluster is None and jc.qpu_system is None:
