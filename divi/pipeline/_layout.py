@@ -6,7 +6,7 @@
 rows of them sit in one flat ``float64`` array."""
 
 import numbers
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -107,14 +107,20 @@ def scan_value(value: Any, leaves: list, leaf_types: tuple[type, ...] = ()) -> S
     raise UnflattenableError(f"a {type(value).__name__} is not a number or a container")
 
 
+#: How each kind of container is built from its keys and its children's values.
+_CONTAINERS: dict[str, Callable[[tuple, list], Any]] = {
+    "list": lambda keys, children: children,
+    "tuple": lambda keys, children: tuple(children),
+    "dict": lambda keys, children: dict(zip(keys, children)),
+}
+
+
 def build_value(template: Shape, leaves: Iterator[Any]) -> Any:
     """The value of shape ``template`` read from the next numbers of ``leaves``."""
     if template is None:
         return next(leaves)
-    items = [build_value(child, leaves) for child in template.children]
-    if template.kind == "dict":
-        return dict(zip(template.keys, items))
-    return tuple(items) if template.kind == "tuple" else items
+    children = [build_value(child, leaves) for child in template.children]
+    return _CONTAINERS[template.kind](template.keys, children)
 
 
 def flatten_value(value: Any) -> npt.NDArray[np.float64]:

@@ -38,7 +38,7 @@ from ._polynomial import (
     qubo_to_matrix,
 )
 from ._rdm import sum_spin_rdms
-from ._term_ops import to_spo
+from ._term_ops import compute_cost_scale, to_spo
 from ._types import (
     BinaryPolynomialProblem,
     CompiledBinaryPolynomial,
@@ -66,6 +66,7 @@ __all__ = [
     "to_spo",
     "bit_flip_mixer",
     "compile_problem",
+    "compute_cost_scale",
     "edge_driver",
     "hubo_to_binary_polynomial",
     "normalize_binary_polynomial_problem",

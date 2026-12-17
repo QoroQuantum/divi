@@ -31,7 +31,6 @@ from dataclasses import asdict
 from importlib import metadata
 from pathlib import Path
 
-import bm25s
 import faiss
 import numpy as np
 from docutils.frontend import get_default_settings
@@ -41,6 +40,8 @@ from docutils.utils import new_document
 from fastembed import TextEmbedding
 from rich.console import Console
 from rich.progress import track
+
+from divi._optional import import_optional
 
 from ._retriever import SearchStack
 from ._retriever import tokenize as _bm25_tokenize
@@ -1038,6 +1039,7 @@ def build_index(
     # Build BM25 index over the *unstripped* chunk text — the prefix carries
     # the qualified name / section title, which is the strongest BM25 signal.
     print("Building BM25 index …")
+    bm25s = import_optional("bm25s", extra="ai", capability="divi-ai indexing")
     bm25 = bm25s.BM25()
     bm25.index([_bm25_tokenize(c.text) for c in all_chunks], show_progress=False)
 
@@ -1153,6 +1155,7 @@ def load_search_stack() -> "SearchStack":
     _check_index_staleness()
     index, chunks = load_index(DATA_DIR)
     embedder = TextEmbedding(model_name=EMBEDDING_MODEL)
+    bm25s = import_optional("bm25s", extra="ai", capability="divi-ai search")
     bm25 = bm25s.BM25.load(str(bm25_dir))
     return SearchStack(index=index, chunks=chunks, embedder=embedder, bm25=bm25)
 

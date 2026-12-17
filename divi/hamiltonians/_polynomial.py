@@ -433,7 +433,6 @@ def _eval_poly_2d_parallel_jit(
     return energies
 
 
-@numba.njit(cache=True)
 def _eval_poly_2d_jit(
     x_vals: npt.NDArray[np.float64],
     term_indices: npt.NDArray[np.int32],
@@ -606,7 +605,6 @@ def _sum_poly_rows_parallel_jit(
     return energies
 
 
-@numba.njit(cache=True)
 def _sum_poly_rows_exactly_jit(
     values: npt.NDArray[np.integer],
     term_indices: npt.NDArray[np.int32],
@@ -626,7 +624,6 @@ def _sum_poly_rows_exactly_jit(
     )
 
 
-@numba.njit(cache=True)
 def _sum_poly_rows_jit(
     values: npt.NDArray[np.integer],
     term_indices: npt.NDArray[np.int32],

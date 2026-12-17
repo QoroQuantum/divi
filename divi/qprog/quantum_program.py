@@ -31,7 +31,6 @@ from divi.pipeline import (
 from divi.pipeline.abc import (
     CostVariance,
     NodeKey,
-    _read_param_set_index,
     _resolve_estimator_samples,
 )
 from divi.pipeline.stages import (
@@ -644,7 +643,12 @@ class QuantumProgram(ABC):
                 ``shots``.
             return_variance: Also return per-set shot-noise variance: a float
                 for one observable, the covariance matrix of the observables
-                for a tuple of several, ``nan`` where it is unavailable.
+                for a tuple of several: the spread from finite shots only,
+                carried through error mitigation and data batches, without
+                mitigation bias, randomly drawn paths or twirls, or noise-model
+                sampling. It is ``nan``, with a warning, where it cannot be
+                carried, such as through a custom extrapolator or from a backend
+                that returns expectation values.
 
         Returns:
             ``{param_set_idx: value}`` in index order (value shape per
@@ -790,23 +794,9 @@ class QuantumProgram(ABC):
     ) -> dict[int, CostVariance]:
         """Map the last pipeline run's shot-noise variance to each param-set index.
 
-        The variance is computed at the counts stage with only the obs_group axis
-        stripped. For a plain expval cost that leaves exactly the param_set axis,
-        so each index maps to one variance, or to the covariance matrix of a
-        tuple of observables. A pipeline with extra reduce axes (e.g. ZNE
-        scales, a QNN data batch) yields several entries per index; collapsing
-        them would be wrong, so such indices — and any value absent from the
-        artifact (e.g. native-expval backends produce none) — are reported as
-        ``nan`` so the optimizer falls back to its variance-free path.
+        The pipeline keys the variance as it keys its results, so each index maps
+        to one variance, or to the covariance matrix of a result of several
+        numbers; ``nan`` for an index the artifact lacks.
         """
-        raw_var = self._last_cost_variance or {}
-        by_idx: dict[int, CostVariance] = {}
-        collided: set[int] = set()
-        for key, variance in raw_var.items():
-            idx = _read_param_set_index(key)
-            if idx in by_idx:
-                collided.add(idx)
-            by_idx[idx] = variance
-        for idx in collided:
-            by_idx[idx] = float("nan")
+        by_idx = PipelineResult(self._last_cost_variance or {}).group_by_param_set()
         return {idx: by_idx.get(idx, float("nan")) for idx in values}

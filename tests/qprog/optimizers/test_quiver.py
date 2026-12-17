@@ -15,7 +15,7 @@ from divi.qprog.algorithms import QAOA
 from divi.qprog.optimizers import QUIVEROptimizer
 from divi.qprog.optimizers._spsa import _cost_fn_supports_variance
 from divi.qprog.problems import MaxCutProblem
-from tests._helpers import exact_match
+from tests._helpers import NO_COUNTS_VARIANCE_WARNING, exact_match
 from tests.qprog.optimizers._helpers import (
     FIXED_SINGLE_DIRECTION,
     callback_trace,
@@ -23,6 +23,8 @@ from tests.qprog.optimizers._helpers import (
     small_vqe,
 )
 from tests.qprog.optimizers._helpers import sphere_cost_fn_batch_aware as _sphere
+
+_NO_COUNTS_WARNING = exact_match(NO_COUNTS_VARIANCE_WARNING)
 
 
 def _linear(slope):
@@ -278,12 +280,8 @@ def test_cost_variance_is_positive_and_scales_inversely_with_shots(
     vqe.backend.set_seed(7)
     theta = np.linspace(0.1, 1.0, vqe.n_layers * vqe.n_params_per_layer)
 
-    var_low = vqe._map_cost_shot_variances(
-        vqe._evaluate_cost_param_sets(theta[None, :], shots=500, collect_variance=True)
-    )
-    var_high = vqe._map_cost_shot_variances(
-        vqe._evaluate_cost_param_sets(theta[None, :], shots=8000, collect_variance=True)
-    )
+    _, var_low = vqe._evaluate_cost_variances(theta[None, :], shots=500)
+    _, var_high = vqe._evaluate_cost_variances(theta[None, :], shots=8000)
     assert np.isfinite(var_low[0]) and var_low[0] > 0
     assert np.isfinite(var_high[0]) and var_high[0] > 0
     # 16× shots: 1/M scaling gives 16, 1/√M would give 4.
@@ -293,13 +291,12 @@ def test_cost_variance_is_positive_and_scales_inversely_with_shots(
 def test_cost_variance_is_nan_on_native_expval_backend(
     default_test_simulator, default_optimizer
 ):
-    """On a native-expval backend no counts are produced, so the variance is nan
-    and QUIVER falls back to fixed-M (V-from-spread only)."""
+    """On a native-expval backend no counts are produced, so the variance is nan,
+    with a warning, and QUIVER falls back to fixed-M (V-from-spread only)."""
     vqe = small_vqe(default_test_simulator, default_optimizer)
     theta = np.linspace(0.1, 1.0, vqe.n_layers * vqe.n_params_per_layer)
-    variances = vqe._map_cost_shot_variances(
-        vqe._evaluate_cost_param_sets(theta[None, :], collect_variance=True)
-    )
+    with pytest.warns(UserWarning, match=_NO_COUNTS_WARNING):
+        _, variances = vqe._evaluate_cost_variances(theta[None, :])
     assert np.isnan(variances[0])
 
 
@@ -649,21 +646,6 @@ def test_quiver_runs_under_qaoa_with_variance(sampling_test_simulator):
     assert qaoa._last_cost_variance is not None
 
 
-def test_variance_nan_when_keys_collapse_across_extra_axes(
-    sampling_test_simulator, default_optimizer
-):
-    """A pipeline with reduce axes beyond ``param_set`` (e.g. ZNE scales) yields
-    several variance entries per parameter set; they cannot be collapsed to one
-    scalar, so the variance is reported as nan and the optimizer falls back."""
-    vqe = small_vqe(sampling_test_simulator, default_optimizer)
-    vqe._last_cost_variance = {
-        (("circuit", 0), ("zne_scale", 1), ("param_set", 0)): 0.01,
-        (("circuit", 0), ("zne_scale", 3), ("param_set", 0)): 0.04,
-    }
-    variances = vqe._map_cost_shot_variances({0: 0.5})
-    assert np.isnan(variances[0])
-
-
 def test_shots_override_is_ignored_on_analytic_expval_backend(
     default_test_simulator, default_optimizer
 ):
@@ -671,23 +653,22 @@ def test_shots_override_is_ignored_on_analytic_expval_backend(
     no-op (analytic expval ignores shots), not a ham_ops/shot_groups crash."""
     vqe = small_vqe(default_test_simulator, default_optimizer)
     theta = np.linspace(0.1, 1.0, vqe.n_layers * vqe.n_params_per_layer)
-    losses = vqe._evaluate_cost_param_sets(
-        theta[None, :], shots=128, collect_variance=True
-    )
-    variances = vqe._map_cost_shot_variances(losses)
+    with pytest.warns(UserWarning, match=_NO_COUNTS_WARNING):
+        losses, variances = vqe._evaluate_cost_variances(theta[None, :], shots=128)
     assert np.isfinite(losses[0])
     assert np.isnan(variances[0])
 
 
 def test_quiver_runs_on_analytic_backend(default_test_simulator, default_optimizer):
     """QUIVER always sends a shots override; on an analytic backend that override
-    must be silently ignored rather than crashing, with variance falling back to
-    nan (fixed-M, V-from-spread only)."""
+    is ignored rather than crashing, with variance falling back to nan, with a
+    warning (fixed-M, V-from-spread only)."""
     vqe = small_vqe(default_test_simulator, default_optimizer)
     vqe.optimizer = QUIVEROptimizer(
         learning_rate=0.2, epsilon=0.1, V_init=2, adapt_M=True
     )
     vqe.max_iterations = 6
-    vqe.run(perform_final_computation=False)
+    with pytest.warns(UserWarning, match=_NO_COUNTS_WARNING):
+        vqe.run(perform_final_computation=False)
     assert len(vqe.losses_history) == 6
     assert np.isfinite(vqe.best_loss)

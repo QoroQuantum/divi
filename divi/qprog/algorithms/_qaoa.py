@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from collections.abc import Mapping, Sequence
+import math
+import warnings
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from functools import cached_property
 from typing import Any, Literal, Self
@@ -14,6 +16,7 @@ from qiskit.circuit import ParameterVector, QuantumCircuit
 from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import SparsePauliOp
 
+from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import QoroService
 from divi.backends.characterization import (
     CharacterizationOptions,
@@ -26,6 +29,7 @@ from divi.hamiltonians._term_ops import (
     ObservableLike,
     _spo_to_qiskit_basis_gates,
     _spo_wires,
+    compute_cost_scale,
     to_spo,
 )
 from divi.hamiltonians.trotterization import (
@@ -46,11 +50,18 @@ from divi.reporting._session import run_in_scope
 
 logger = logging.getLogger(__name__)
 
+#: Typical optimal cost angle in the units of ``compute_cost_scale``.
+_TYPICAL_SCALED_COST_ANGLE = 0.5
+#: Width of the random cost-angle draw in a scaled program without a known period.
+_SCALED_COST_ANGLE_DRAW_WIDTH = 2.0
+#: Draw width over expected optimum at which QAOA warns.
+_MAX_DRAW_TO_OPTIMUM_RATIO = 100.0
+
 
 def _pick_characterized_layers(result: CharacterizationResult) -> int:
     """The layer count recommended for sampling, else for the lowest energy."""
     layers = result.recommended_layers_for_sampling or result.recommended_layers
-    if layers is None or result.qaoa_initial_params(layers) is None:
+    if layers is None or result.qaoa_initial_params(layers, cost_scale=1.0) is None:
         raise ValueError("The characterisation report recommends no depth with angles.")
     return layers
 
@@ -71,6 +82,11 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
     the cost layer, ``β`` the mixer). Shape is ``(n_param_sets, 2 * n_layers)``;
     a single set may be passed as a 1-D array of length ``2 * n_layers``. Only
     the shape is validated, so match this layout exactly.
+
+    **Cost angle units:** the cost layer applies ``exp(-i · γ / cost_scale · H)``,
+    so an angle on ``H`` itself, such as a characterisation report's, is
+    multiplied by :attr:`cost_scale` before use. Losses stay in the problem's
+    units.
     """
 
     def __init__(
@@ -81,6 +97,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         trotterization_strategy: TrotterizationStrategy | None = None,
         max_iterations: int = 10,
         n_layers: int = 1,
+        cost_scale_fn: Callable[[SparsePauliOp], float] | None = None,
         **kwargs,
     ):
         """Initialise the QAOA algorithm.
@@ -95,9 +112,25 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
             max_iterations: Maximum number of optimisation iterations.
                 Defaults to 10.
             n_layers: Number of QAOA layers (circuit depth). Defaults to 1.
+            cost_scale_fn: Deterministic map from the cost Hamiltonian to
+                :attr:`~divi.qprog.algorithms.QAOA.cost_scale`.
+                :func:`~divi.hamiltonians.compute_cost_scale` makes ``γ``
+                independent of the units of the coefficients. With a scale
+                function, random starting ``γ`` are drawn near the expected
+                optimum unless ``γ`` has a known period. ``None`` keeps the
+                scale at ``1``.
             **kwargs: Passed to :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`,
                 including ``optimizer`` and ``backend``.
+
+        Raises:
+            TypeError: If ``cost_scale_fn`` is not callable.
+            ValueError: If it returns a scale that is not positive and finite.
         """
+        if cost_scale_fn is not None and not callable(cost_scale_fn):
+            raise TypeError(
+                f"cost_scale_fn must be callable, got {type(cost_scale_fn).__name__}."
+            )
+        self._cost_scale_fn = cost_scale_fn
         super().__init__(**kwargs)
 
         self.characterization: CharacterizationResult | None = None
@@ -124,15 +157,45 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         self.max_iterations = max_iterations
         self.current_iteration = 0
         self.trotterization_strategy = trotterization_strategy
+        self.cost_scale  # Validates the scale at construction.
 
     @cached_property
     def _trotter_spec(self) -> TrotterSpec:
         """The spec the cost pipeline trotterizes, built once per cost Hamiltonian."""
         return TrotterSpec(self.cost_hamiltonian)
 
+    @cached_property
+    def cost_scale(self) -> float:
+        """Divisor of the cost angle in the circuit.
+
+        ``cost_scale_fn`` of the cost Hamiltonian after any
+        :class:`~divi.hamiltonians.trotterization.ExactTrotterization` truncation,
+        else ``1``; recomputed when the Hamiltonian or strategy changes.
+
+        Raises:
+            ValueError: If the scale is not positive and finite.
+        """
+        if self._cost_scale_fn is None:
+            return 1.0
+        scale = float(self._cost_scale_fn(self._cost_layer_hamiltonian))
+        if not (np.isfinite(scale) and scale > 0):
+            raise ValueError(f"cost_scale must be positive and finite, got {scale}.")
+        return scale
+
+    @cached_property
+    def _cost_layer_hamiltonian(self) -> SparsePauliOp:
+        """The Hamiltonian the cost layer applies."""
+        if isinstance(self.trotterization_strategy, ExactTrotterization):
+            return self.trotterization_strategy.process_hamiltonian(
+                self._trotter_spec
+            ).effective_hamiltonian
+        return self.cost_hamiltonian
+
     def _drop_built_circuits(self) -> None:
         super()._drop_built_circuits()
         self.__dict__.pop("_trotter_spec", None)
+        self.__dict__.pop("_cost_layer_hamiltonian", None)
+        self.__dict__.pop("cost_scale", None)
 
     @property
     def mixer_hamiltonian(self) -> SparsePauliOp:
@@ -278,22 +341,69 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
                 "Characterisation models the X mixer; this program uses another."
             )
 
+    def _compute_cost_angle_draw_width(self) -> float | None:
+        """Width of the random cost-angle draw, ``None`` when it spans γ's period."""
+        space = self.parameter_space
+        if space.periods[0] <= space.search_widths[0]:
+            return None
+        if self._cost_scale_fn is not None:
+            return _SCALED_COST_ANGLE_DRAW_WIDTH
+        return float(space.search_widths[0])
+
+    def _build_cost_angle_reach_message(self, reach: float) -> str | None:
+        """Why random cost angles in ``[0, reach]`` miss the expected optimum."""
+        optimum = (
+            _TYPICAL_SCALED_COST_ANGLE
+            * self.cost_scale
+            / compute_cost_scale(self._cost_layer_hamiltonian)
+        )
+        if optimum > reach:
+            where = "beyond"
+        elif reach >= _MAX_DRAW_TO_OPTIMUM_RATIO * optimum:
+            where = "far below"
+        else:
+            return None
+        hint = (
+            "pass cost_scale_fn=compute_cost_scale (from divi.hamiltonians) to "
+            "scale it to order one"
+            if self._cost_scale_fn is None
+            else "change cost_scale_fn to scale it to order one"
+        )
+        return (
+            f"QAOA's optimal cost angle is expected near {optimum:.3g}, {where} "
+            f"the random starting angles, which span 0 to {reach:.3g}; {hint}."
+        )
+
     def _initialize_param_sets(self) -> npt.NDArray[np.float64]:
         if (
-            self.characterization is None
-            or (angles := self.characterization.qaoa_initial_params(self.n_layers))
-            is None
+            self.characterization is not None
+            and (
+                angles := self.characterization.qaoa_initial_params(
+                    self.n_layers, cost_scale=self.cost_scale
+                )
+            )
+            is not None
         ):
-            return super()._initialize_param_sets()
-        return self.parameter_space.build_population(
-            angles, self.optimizer.n_param_sets, self._rng
-        )
+            return self.parameter_space.build_population(
+                angles, self.optimizer.n_param_sets, self._rng
+            )
+        param_sets = super()._initialize_param_sets()
+        reach = self._compute_cost_angle_draw_width()
+        if reach is None:
+            return param_sets
+        if message := self._build_cost_angle_reach_message(reach):
+            warnings.warn(
+                message, UserWarning, stacklevel=find_outside_divi_stacklevel()
+            )
+        param_sets[:, 0::2] *= reach / self.parameter_space.search_widths[0::2]
+        return param_sets
 
     def _save_subclass_state(self) -> dict[str, Any]:
         """Save QAOA-specific runtime state."""
         state = {
             **super()._save_subclass_state(),
             "problem_metadata": _to_jsonable(self.problem_metadata),
+            "cost_scale": self.cost_scale,
         }
         if self.characterization is not None:
             state["characterization"] = asdict(self.characterization)
@@ -304,10 +414,17 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
 
         Raises:
             CheckpointCorruptedError: If a required state key is missing.
+            ValueError: If the checkpoint was written under another cost scale.
         """
         super()._load_subclass_state(state)
-        require_state_keys(state, "problem_metadata")
+        require_state_keys(state, "problem_metadata", "cost_scale")
 
+        if not math.isclose(state["cost_scale"], self.cost_scale, rel_tol=1e-9):
+            raise ValueError(
+                f"The checkpoint was written with cost_scale {state['cost_scale']:.6g}, "
+                f"but this program's is {self.cost_scale:.6g}; pass the checkpointed "
+                "run's cost_scale_fn."
+            )
         self.problem_metadata = state["problem_metadata"]
         if "characterization" in state:
             self.characterization = CharacterizationResult(**state["characterization"])
@@ -327,6 +444,7 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         qc = QuantumCircuit(n_qubits)
         qc.compose(self.initial_state.build(self._circuit_wires), inplace=True)
 
+        cost_spo = cost_spo / self.cost_scale
         for layer_params in self._params:
             gamma, beta = layer_params
             _spo_to_qiskit_basis_gates(qc, cost_spo, gamma, cost_qubits)
@@ -344,10 +462,12 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
         This template supports callers that inspect ``cost_circuit`` without
         driving a pipeline.
         """
-        return self._build_meta_circuit(
-            self.trotterization_strategy.process_hamiltonian(self._trotter_spec),
-            ham_id=0,
+        result = (
+            TrotterizationResult(self._cost_layer_hamiltonian)
+            if isinstance(self.trotterization_strategy, ExactTrotterization)
+            else self.trotterization_strategy.process_hamiltonian(self._trotter_spec)
         )
+        return self._build_meta_circuit(result, ham_id=0)
 
     @run_in_scope("QAOA solution sampling")
     def sample_solution(

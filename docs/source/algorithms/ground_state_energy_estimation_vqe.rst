@@ -415,7 +415,7 @@ Measured gradients carry shot noise, so fixed thresholds stop meaning
 anything: noise alone can exceed ``gradient_threshold`` and an operator chosen
 by the largest measured gradient may be noise. On a backend that samples,
 ``AdaptVQE`` therefore works with the uncertainty of every estimate, taken
-from the measurement counts:
+from the measurement counts and carried through any error mitigation:
 
 - **Significance** — a gradient counts only when it clears a test that keeps
   the chance of any false detection in a step below ``significance``, across

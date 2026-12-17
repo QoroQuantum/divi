@@ -135,6 +135,21 @@ def _pick(target, *, edit_only=False):
     return [_row(target), "e" if edit_only else "enter"]
 
 
+#: Pauses a row step waits for the screen holding its row before failing.
+_MOUNT_PAUSES = 50
+
+
+async def _table_holding(pilot, key):
+    """The showing screen's table once it holds a row ``key``; the key press
+    before a row step can leave a pushed screen still mounting."""
+    for _ in range(_MOUNT_PAUSES):
+        tables = pilot.app.screen.query(DataTable)
+        if tables and key in tables.first().rows:
+            return tables.first()
+        await pilot.pause()
+    raise AssertionError(f"No table row {key!r} on {pilot.app.screen!r}.")
+
+
 def _press(app, *steps, read=lambda screen: screen):
     """Run ``steps`` against ``app`` and return ``read`` of the screen showing at the end.
 
@@ -146,7 +161,7 @@ def _press(app, *steps, read=lambda screen: screen):
             await pilot.pause()
             for step in steps:
                 if isinstance(step, _Row):
-                    table = app.screen.query_one(DataTable)
+                    table = await _table_holding(pilot, step)
                     table.move_cursor(row=table.get_row_index(step))
                 else:
                     await pilot.press(step)

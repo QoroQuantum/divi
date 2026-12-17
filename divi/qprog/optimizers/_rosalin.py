@@ -273,10 +273,17 @@ class RosalinOptimizer(CheckpointableOptimizer):
         return 1
 
     def validate_program(self, program) -> None:
-        """Require known frequencies for every parameter, a data-binding loss
-        that is the mean or sum of predictions, and a measurement stage that
-        random estimator samples can run through on the program's backend."""
+        """Require known frequencies for every parameter, a loss linear in the
+        cost values, a data-binding loss that is the mean or sum of predictions,
+        and a measurement stage that random estimator samples can run through on
+        the program's backend."""
         program.parameter_space.require_known_frequencies()
+        if not program._has_constant_slopes:
+            raise ContractViolation(
+                f"RosalinOptimizer applies the parameter-shift rule to the loss, "
+                f"but {type(program).__name__}'s loss is not linear in the measured "
+                "expectation values. Use SPSAOptimizer or a gradient-free optimizer."
+            )
         if (
             isinstance(program, DataBindingMixin)
             and program.feature_batch is not None

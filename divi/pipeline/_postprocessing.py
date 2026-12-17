@@ -12,7 +12,7 @@ variance.
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from itertools import chain, repeat
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -25,6 +25,9 @@ from divi.pipeline.abc import OBS_GROUP_AXIS, ChildResults, CostVariance, NodeKe
 # ---------------------------------------------------------------------------
 # Expectation-value computation helpers
 # ---------------------------------------------------------------------------
+
+#: One row's measured bitstrings' weighted values and their counts.
+_WeightedShots = tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
 
 _BIT_CHARS = frozenset("01")
 _PAULI_CHARS = frozenset("IXYZ")
@@ -77,67 +80,160 @@ def _compute_bitstring_eigenvalues(
     return 1.0 - 2.0 * parity.astype(np.float64)
 
 
-def _batched_expectation(
-    shots_dicts: Sequence[Mapping[str, int]],
-    pauli_labels: Sequence[str],
+class _Basis(NamedTuple):
+    """Histograms measured with the same Pauli labels on the same width, their
+    counts listed flat over the union of their measured states."""
+
+    branch_keys: tuple[NodeKey, ...]
+    node_keys: tuple[NodeKey, ...]
+    labels: tuple[str, ...]
+    n_observables: int
+    """How many observables each histogram's node has."""
+    eigenvalues: npt.NDArray[np.float64]
+    """Each label's ±1 eigenvalue in each state, ``(n_labels, n_states)``."""
+    rows: npt.NDArray[np.intp]
+    """Each count's histogram."""
+    states: npt.NDArray[np.intp]
+    """Each count's state."""
+    counts: npt.NDArray[np.float64]
+    shots: npt.NDArray[np.float64]
+    """Each histogram's total."""
+
+    def compute_expectations(self) -> npt.NDArray[np.float64]:
+        """Each histogram's expectation of each label, ``(n_histograms,
+        n_labels)``; zero for an empty histogram."""
+        n_histograms, n_states = len(self.shots), self.eigenvalues.shape[1]
+        index_size = np.dtype(np.intp).itemsize
+        dense_bytes = n_histograms * n_states * np.dtype(np.float64).itemsize
+        sparse_bytes = (
+            len(self.counts) * (np.dtype(np.float64).itemsize + index_size)
+            + (n_histograms + 1) * index_size
+        )
+        if n_histograms * n_states > 1_000_000 and sparse_bytes < dense_bytes:
+            # Large batches usually contain sparse histograms: CSR storage avoids
+            # materialising every histogram/state pair.
+            count_matrix = csr_matrix(
+                (self.counts, (self.rows, self.states)), shape=(n_histograms, n_states)
+            )
+        else:
+            count_matrix = np.zeros((n_histograms, n_states))
+            count_matrix[self.rows, self.states] = self.counts
+        totals = np.where(self.shots == 0, 1.0, self.shots)
+        return count_matrix @ self.eigenvalues.T / totals[:, None]
+
+    def compute_values(
+        self, coefficients: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.float64]:
+        """Each count's state's value ``Σ_P a_P λ_P`` for every histogram's
+        ``(n_labels, n_outputs)`` ``coefficients`` ``a``, ``(n_counts,
+        n_outputs)``."""
+        return np.einsum(
+            "nlk,ln->nk", coefficients[self.rows], self.eigenvalues[:, self.states]
+        )
+
+    def split_by_row(self, values: npt.NDArray[Any]) -> list[npt.NDArray[Any]]:
+        """``values``, one per count, split into each histogram's."""
+        ends = np.cumsum(np.bincount(self.rows, minlength=len(self.shots)))[:-1]
+        return np.split(values, ends)
+
+
+def _build_basis(
+    labels: tuple[str, ...],
     n_qubits: int,
-) -> npt.NDArray[np.float64]:
-    """Vectorised counts → expectation values for multiple Pauli observables.
-
-    Args:
-        shots_dicts: Per-circuit shot histograms.
-        pauli_labels: Pauli label strings in the same bit order as the
-            histogram keys, e.g. ``["ZII", "IZI", "ZZI"]``.
-        n_qubits: Total qubit count.
-
-    Returns:
-        Array of shape ``(n_observables, n_histograms)``.
-    """
-    n_histograms = len(shots_dicts)
-
-    # Aggregate unique measured states.
-    unique_bitstrings = list(dict.fromkeys(chain.from_iterable(shots_dicts)))
-    n_unique_states = len(unique_bitstrings)
-    bitstring_to_idx_map = {bs: i for i, bs in enumerate(unique_bitstrings)}
-    eigenvalues = _compute_bitstring_eigenvalues(
-        unique_bitstrings, pauli_labels, n_qubits
-    )
-
-    lengths = np.fromiter(map(len, shots_dicts), dtype=np.intp, count=n_histograms)
+    n_observables: int,
+    members: Sequence[tuple[NodeKey, NodeKey, Mapping[str, int]]],
+) -> _Basis:
+    """The basis of ``members``' ``(branch key, node key, histogram)``."""
+    branch_keys, node_keys, histograms = zip(*members) if members else ((), (), ())
+    states_of = {
+        bitstring: index
+        for index, bitstring in enumerate(
+            dict.fromkeys(chain.from_iterable(histograms))
+        )
+    }
+    lengths = np.fromiter(map(len, histograms), dtype=np.intp, count=len(histograms))
     n_counts = int(lengths.sum())
-    columns = np.fromiter(
-        map(bitstring_to_idx_map.__getitem__, chain.from_iterable(shots_dicts)),
-        dtype=np.intp,
-        count=n_counts,
-    )
+    rows = np.repeat(np.arange(len(histograms)), lengths)
     counts = np.fromiter(
-        chain.from_iterable(shots_dict.values() for shots_dict in shots_dicts),
+        chain.from_iterable(histogram.values() for histogram in histograms),
         dtype=np.float64,
         count=n_counts,
     )
-    rows = np.repeat(np.arange(n_histograms), lengths)
-    totals = np.bincount(rows, weights=counts, minlength=n_histograms)
-    totals[totals == 0] = 1.0
-
-    dense_size = n_histograms * n_unique_states
-    index_size = np.dtype(np.intp).itemsize
-    dense_bytes = dense_size * np.dtype(np.float64).itemsize
-    sparse_bytes = (
-        n_counts * (np.dtype(np.float64).itemsize + index_size)
-        + (n_histograms + 1) * index_size
+    return _Basis(
+        branch_keys,
+        node_keys,
+        labels,
+        n_observables,
+        _compute_bitstring_eigenvalues(list(states_of), labels, n_qubits),
+        rows,
+        np.fromiter(
+            map(states_of.__getitem__, chain.from_iterable(histograms)),
+            dtype=np.intp,
+            count=n_counts,
+        ),
+        counts,
+        np.bincount(rows, weights=counts, minlength=len(histograms)),
     )
-    if dense_size > 1_000_000 and sparse_bytes < dense_bytes:
-        # Large batches usually contain sparse histograms: CSR storage avoids
-        # materialising every histogram/state pair.
-        indptr = np.concatenate(([0], np.cumsum(lengths)))
-        count_matrix = csr_matrix(
-            (counts, columns, indptr), shape=(n_histograms, n_unique_states)
-        )
-    else:
-        count_matrix = np.zeros((n_histograms, n_unique_states))
-        count_matrix[rows, columns] = counts
 
-    return (count_matrix @ eigenvalues.T / totals[:, None]).T
+
+def _group_by_basis(
+    raw: ChildResults,
+    batch: Mapping[Any, MetaCircuit],
+    row_node: Mapping[NodeKey, NodeKey],
+) -> list[_Basis]:
+    """``raw``'s histograms grouped by measured labels, width and number of
+    observables, each group tabulated as one basis.
+
+    Raises:
+        TypeError: If a result is not a bitstring→count histogram.
+    """
+    members: defaultdict[tuple, list] = defaultdict(list)
+    for branch_key, counts in raw.items():
+        node_key = _find_row_node(row_node, branch_key)
+        node = batch[node_key]
+        group = node.measurement_groups[cast(int, dict(branch_key)[OBS_GROUP_AXIS])]
+        members[
+            tuple(map(str, group)), node.n_qubits, len(node.observable or ())
+        ].append((branch_key, node_key, _check_histogram(branch_key, counts)))
+    return [
+        _build_basis(labels, n_qubits, n_observables, rows)
+        for (labels, n_qubits, n_observables), rows in members.items()
+    ]
+
+
+def _build_row_scales(
+    basis: _Basis, scale_by_row: Mapping[NodeKey, Any]
+) -> npt.NDArray[np.float64]:
+    """Each histogram's per-label factor in ``scale_by_row`` (``1`` when absent),
+    ``(n_histograms, n_labels)``."""
+    scales = np.ones((len(basis.branch_keys), len(basis.labels)))
+    for row, key in enumerate(basis.branch_keys):
+        if key in scale_by_row:
+            scales[row] = scale_by_row[key]
+    return scales
+
+
+def _build_row_coefficients(
+    basis: _Basis,
+    batch: Mapping[Any, MetaCircuit],
+    scales: npt.NDArray[np.float64],
+    tables: dict[NodeKey, dict[str, npt.NDArray[np.float64]]],
+) -> npt.NDArray[np.float64]:
+    """Each histogram's coefficient of each label in each of its node's
+    observables, times the histogram's per-label ``scales``: ``(n_histograms,
+    n_labels, n_observables)``. ``tables`` caches each node's coefficient table
+    across bases."""
+    absent = np.zeros(basis.n_observables)
+    by_node = {}
+    for node_key in dict.fromkeys(basis.node_keys):
+        if node_key not in tables:
+            tables[node_key] = _build_coefficient_table(batch[node_key])
+        table = tables[node_key]
+        by_node[node_key] = np.stack(
+            [table.get(label, absent) for label in basis.labels]
+        )
+    coefficients = np.stack([by_node[key] for key in basis.node_keys])
+    return coefficients * scales[:, :, None]
 
 
 def _check_histogram(branch_key: tuple, counts: Any) -> Mapping[str, int]:
@@ -158,18 +254,6 @@ def _check_histogram(branch_key: tuple, counts: Any) -> Mapping[str, int]:
     )
 
 
-def _locate_group(
-    branch_key: NodeKey,
-    batch: Mapping[Any, MetaCircuit],
-    row_node: Mapping[NodeKey, NodeKey],
-) -> tuple[NodeKey, tuple[object, ...], int]:
-    """``(batch_key, group_labels, n_qubits)`` of one branch key's measurement."""
-    bk = _find_row_node(row_node, branch_key)
-    node = batch[bk]
-    obs_group_idx = cast(int, dict(branch_key)[OBS_GROUP_AXIS])
-    return bk, node.measurement_groups[obs_group_idx], node.n_qubits
-
-
 def _build_cost_key(branch_key: NodeKey) -> NodeKey:
     """The key a branch's cost value is reported under: its branch key without the
     ``obs_group`` axis."""
@@ -184,66 +268,17 @@ def _counts_to_expvals(
     """Convert shot counts → numeric expectation values.
 
     Called between *execute* and *_reduce* when ``env.result_format`` is
-    ``EXPVALS`` and the backend does not support expval natively.  Each
-    branch key is routed to its node by ``row_node``, then the correct
-    observable group and wire order are looked up from the MetaCircuit to
-    compute the expectation value.
+    ``EXPVALS`` and the backend does not support expval natively. Histograms
+    measured in the same basis share one batched pass.
 
     Returns a ``{position: float}`` dict per branch key, one entry per term of
     the branch's measurement group.
     """
-    members_by_measurement: defaultdict[
-        tuple[NodeKey, int], list[tuple[NodeKey, Mapping[str, int]]]
-    ] = defaultdict(list)
-    for branch_key, counts in raw.items():
-        measurement = (
-            _find_row_node(row_node, branch_key),
-            cast(int, dict(branch_key)[OBS_GROUP_AXIS]),
-        )
-        members_by_measurement[measurement].append(
-            (branch_key, _check_histogram(branch_key, counts))
-        )
-    # Measurements in the same basis on the same width share one batched pass.
-    members_by_group: defaultdict[
-        tuple[tuple[str, ...], int], list[tuple[NodeKey, Mapping[str, int]]]
-    ] = defaultdict(list)
-    for (node_key, group_idx), members in members_by_measurement.items():
-        node = batch[node_key]
-        labels = tuple(map(str, node.measurement_groups[group_idx]))
-        members_by_group[(labels, node.n_qubits)].extend(members)
-
     values: ChildResults = {}
-    for (labels, n_qubits), members in members_by_group.items():
-        expvals = _batched_expectation(
-            [counts for _, counts in members], labels, n_qubits
-        )
-        for (branch_key, _), col in zip(members, expvals.T):
-            values[branch_key] = dict(enumerate(col.tolist()))
-
+    for basis in _group_by_basis(raw, batch, row_node):
+        for branch_key, row in zip(basis.branch_keys, basis.compute_expectations()):
+            values[branch_key] = dict(enumerate(row.tolist()))
     return {branch_key: values[branch_key] for branch_key in raw}
-
-
-def _observable_coeff_map(
-    node: MetaCircuit,
-) -> dict[str, float] | None:
-    """Big-endian ``{pauli_label: real_coeff}`` for a single-observable cost.
-
-    Returns ``None`` when the node carries multiple observables (a multi-output
-    program), for which a single scalar cost variance is undefined. Labels are
-    padded to ``node.n_qubits`` to match the stored measurement groups.
-    """
-    observable = node.observable
-    if observable is None or len(observable) != 1:
-        return None
-    op = observable[0]
-    le_labels = op.paulis.to_labels()
-    coeffs = np.real(np.asarray(op.coeffs)).astype(np.float64)
-    n_qubits = node.n_qubits
-    coeff_map: dict[str, float] = {}
-    for le_label, coeff in zip(le_labels, coeffs, strict=True):
-        be_label = le_label[::-1].ljust(n_qubits, "I")
-        coeff_map[be_label] = coeff_map.get(be_label, 0.0) + float(coeff)
-    return coeff_map
 
 
 def _counts_to_cost_variance(
@@ -256,9 +291,8 @@ def _counts_to_cost_variance(
     for groups whose shot counts are fixed in advance.
 
     A row's group scales term ``P`` by its factor ``f_gP`` in ``factors_by_row``
-    (``1`` when absent), so the
-    cost is ``Σ_g mean_g(y)`` over the per-shot values
-    ``y = Σ_{P∈g} c_P f_gP λ_P`` of ±1 eigenvalues ``λ_P``. Groups are
+    (``1`` when absent), so the cost is ``Σ_g mean_g(y)`` over the per-shot
+    values ``y = Σ_{P∈g} c_P f_gP λ_P`` of ±1 eigenvalues ``λ_P``. Groups are
     independent, so the variance is ``Σ_g Var_g(y) / M_g`` for ``M_g`` shots,
     covariance between a group's terms included. ``Var_g(y)`` is the mean of
     ``y²`` less the square of ``Σ_P c_P f_gP P̂``, where ``P̂ = Σ_g f_gP <P>_g``
@@ -268,72 +302,57 @@ def _counts_to_cost_variance(
     Returns ``{cost_key: variance}``, where ``cost_key`` is the branch key with
     the ``obs_group`` axis stripped. A spec with several observables yields their
     covariance matrix, from :func:`_counts_to_observable_covariance`; a group
-    with no shots yields ``nan``.
+    with no shots, or a spec without an observable, yields ``nan``.
     """
     factors_by_row = factors_by_row or {}
-    tuples = {
-        bk
-        for bk, node in batch.items()
-        if node.observable is not None and len(node.observable) > 1
-    }
     by_tuple = {
-        branch_key: counts
-        for branch_key, counts in raw.items()
-        if row_node[branch_key] in tuples
+        key: counts
+        for key, counts in raw.items()
+        if len(batch[row_node[key]].observable or ()) > 1
     }
-    raw = {key: counts for key, counts in raw.items() if key not in by_tuple}
-    coeffs_by_bk = {bk: _observable_coeff_map(node) for bk, node in batch.items()}
+    singles = {key: counts for key, counts in raw.items() if key not in by_tuple}
 
-    # Per cost key: each group's (labels, c·f, eigenvalues, counts, shots).
-    groups_by_cost: defaultdict[tuple, list[tuple]] = defaultdict(list)
-    estimates_by_cost: defaultdict[tuple, defaultdict[str, float]] = defaultdict(
-        lambda: defaultdict(float)
-    )
-    invalid_keys: set[tuple] = set()
-    for branch_key, counts in raw.items():
-        bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
-        cost_key = _build_cost_key(branch_key)
-        coeff_map = coeffs_by_bk[bk]
-        if coeff_map is None:
-            invalid_keys.add(cost_key)
+    cost_ids: dict[tuple, int] = {}
+    label_ids: dict[str, int] = {}
+    invalid: set[int] = set()
+    measured = []
+    for basis in _group_by_basis(singles, batch, row_node):
+        keys = np.array(
+            [
+                cost_ids.setdefault(_build_cost_key(key), len(cost_ids))
+                for key in basis.branch_keys
+            ]
+        )
+        invalid.update(keys[basis.shots <= 0].tolist())
+        if basis.n_observables != 1:
+            invalid.update(keys.tolist())
             continue
+        labels = np.array(
+            [label_ids.setdefault(label, len(label_ids)) for label in basis.labels]
+        )
+        measured.append((basis, keys, labels, _build_row_scales(basis, factors_by_row)))
 
-        counts = _check_histogram(branch_key, counts)
-        shots = sum(counts.values())
-        if shots <= 0:
-            # A group with no shots invalidates the whole cost variance rather
-            # than silently deflating the sum.
-            invalid_keys.add(cost_key)
-            continue
-
-        labels = [str(p) for p in group_labels]
-        bitstrings = list(counts)
-        eigenvalues = _compute_bitstring_eigenvalues(bitstrings, labels, n_qubits)
-        frequencies = np.asarray([counts[b] for b in bitstrings], dtype=np.float64)
-        factors = np.ones(len(labels)) * factors_by_row.get(branch_key, 1.0)
-
-        estimates = estimates_by_cost[cost_key]
-        for label, factor, expval in zip(
-            labels, factors, eigenvalues @ frequencies / shots, strict=True
-        ):
-            estimates[label] += factor * expval
-        coefficients = np.asarray([coeff_map.get(label, 0.0) for label in labels])
-        groups_by_cost[cost_key].append(
-            (labels, coefficients * factors, eigenvalues, frequencies, shots)
+    # Pool each term's estimate over the groups of a cost value that measure it.
+    estimates = np.zeros((len(cost_ids), len(label_ids)))
+    for basis, keys, labels, scales in measured:
+        np.add.at(
+            estimates, (keys[:, None], labels), scales * basis.compute_expectations()
         )
 
-    out: dict[tuple, CostVariance] = dict.fromkeys(invalid_keys, float("nan"))
-    for cost_key, groups in groups_by_cost.items():
-        if cost_key in invalid_keys:
-            continue
-        estimates = estimates_by_cost[cost_key]
-        variance = 0.0
-        for labels, scaled, eigenvalues, frequencies, shots in groups:
-            mean = scaled @ np.asarray([estimates[label] for label in labels])
-            mean_square = frequencies @ (scaled @ eigenvalues) ** 2 / shots
-            variance += (mean_square - mean**2) / shots
-        # A pooled mean can exceed a group's own, so clamp the sum at zero.
-        out[cost_key] = max(0.0, float(variance))
+    tables: dict[NodeKey, dict[str, npt.NDArray[np.float64]]] = {}
+    variances = np.zeros(len(cost_ids))
+    for basis, keys, labels, scales in measured:
+        coefficients = _build_row_coefficients(basis, batch, scales, tables)
+        values = basis.compute_values(coefficients)[:, 0]
+        shots = np.where(basis.shots > 0, basis.shots, 1.0)
+        mean_square = np.bincount(basis.rows, basis.counts * values**2, len(shots))
+        mean = np.sum(coefficients[:, :, 0] * estimates[keys[:, None], labels], axis=1)
+        np.add.at(variances, keys, (mean_square / shots - mean**2) / shots)
+
+    out: dict[tuple, CostVariance] = {
+        key: float("nan") if index in invalid else max(0.0, float(variances[index]))
+        for key, index in cost_ids.items()
+    }
     out.update(
         _counts_to_observable_covariance(by_tuple, batch, row_node, factors_by_row)
     )
@@ -358,37 +377,28 @@ def _counts_to_observable_covariance(
     :func:`_counts_to_cost_variance`, one row and column per observable.
     """
     factors_by_row = factors_by_row or {}
-    tables: dict[tuple, dict[str, npt.NDArray[np.float64]]] = {}
+    tables: dict[NodeKey, dict[str, npt.NDArray[np.float64]]] = {}
     out: dict[tuple, npt.NDArray[np.float64]] = {}
-    for branch_key, counts in raw.items():
-        bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
-        if bk not in tables:
-            tables[bk] = _build_coefficient_table(batch[bk])
-        table = tables[bk]
-        n_obs = len(batch[bk].observable or ())
-        cost_key = _build_cost_key(branch_key)
-        counts = _check_histogram(branch_key, counts)
-        shots = sum(counts.values())
-        if shots <= 0:
-            out[cost_key] = np.full((n_obs, n_obs), np.nan)
-            continue
-        labels = [str(p) for p in group_labels]
-        bitstrings = list(counts)
-        frequencies = np.asarray([counts[b] for b in bitstrings], dtype=np.float64)
-        factors = np.ones(len(labels)) * factors_by_row.get(branch_key, 1.0)
-        coefficients = factors * np.stack(
-            [table.get(label, np.zeros(n_obs)) for label in labels], axis=1
+    for basis in _group_by_basis(raw, batch, row_node):
+        coefficients = _build_row_coefficients(
+            basis, batch, _build_row_scales(basis, factors_by_row), tables
         )
-        values = coefficients @ _compute_bitstring_eigenvalues(
-            bitstrings, labels, n_qubits
-        )
-        mean = values @ frequencies / shots
-        covariance = (
-            (values * frequencies) @ values.T / shots - np.outer(mean, mean)
-        ) / shots
-        if cost_key in out:
-            covariance = covariance + out[cost_key]
-        out[cost_key] = covariance
+        for key, shots, states, counts, row_coefficients in zip(
+            basis.branch_keys,
+            basis.shots,
+            basis.split_by_row(basis.states),
+            basis.split_by_row(basis.counts),
+            coefficients,
+        ):
+            if shots > 0:
+                values = basis.eigenvalues[:, states].T @ row_coefficients
+                mean = counts @ values / shots
+                second = (counts[:, None] * values).T @ values / shots
+                covariance = (second - np.outer(mean, mean)) / shots
+            else:
+                covariance = np.full((basis.n_observables,) * 2, np.nan)
+            cost_key = _build_cost_key(key)
+            out[cost_key] = out.get(cost_key, 0.0) + covariance
     return out
 
 
@@ -405,90 +415,98 @@ def _build_coefficient_table(node: MetaCircuit) -> dict[str, npt.NDArray[np.floa
     return table
 
 
-def _welford_add(
-    state: tuple[int, float, float], value: float, count: int
-) -> tuple[int, float, float]:
-    """Add ``count`` copies of ``value`` to a ``(samples, mean, M2)`` Welford state."""
-    n_samples, mean, m2 = state
-    updated = n_samples + count
-    delta = value - mean
-    return (
-        updated,
-        mean + delta * count / updated,
-        m2 + delta * delta * n_samples * count / updated,
-    )
-
-
-def _counts_to_wrs_cost_variance(
+def _read_wrs_values(
     raw: ChildResults,
     batch: Mapping[Any, MetaCircuit],
     row_node: Mapping[NodeKey, NodeKey],
     weights_by_row: Mapping[NodeKey, np.ndarray],
-    empty_draws_by_row: Mapping[NodeKey, int],
-) -> dict[tuple, CostVariance]:
-    """Estimate the variance of a weighted-random-sampling cost estimator.
-
-    Each measured bitstring contributes ``Σ_P c_P w_P λ_P`` over the selected
-    group's terms, where ``w_P`` is the row's group weight for term ``P`` (its
-    inverse inclusion probability, in ``weights_by_row``) and ``λ_P`` the term's
-    ±1 eigenvalue. The sample variance of these weighted values includes both
-    quantum measurement noise and multinomial group-selection noise, including
-    covariance between terms measured from the same bitstring. Draws that
-    measured no term (``empty_draws_by_row``) were never submitted and count as
-    zero samples.
-    """
-    coeffs_by_bk = {bk: _observable_coeff_map(node) for bk, node in batch.items()}
-    # Per-result weighted Welford state: (sample count, mean, centered sum of
-    # squares). Updating once per histogram bin avoids expanding individual
-    # shots and avoids cancellation in ``sum(y²) - sum(y)² / n``.
-    moments: dict[tuple, tuple[int, float, float]] = {}
-    empty_draws: dict[tuple, int] = {}
-    invalid_keys: set[tuple] = set()
-
-    for branch_key, counts in raw.items():
-        bk, group_labels, n_qubits = _locate_group(branch_key, batch, row_node)
-        cost_key = _build_cost_key(branch_key)
-        coeff_map = coeffs_by_bk[bk]
-        if coeff_map is None:
-            invalid_keys.add(cost_key)
+) -> dict[NodeKey, _WeightedShots | None]:
+    """Each row's measured bitstrings' weighted values ``Σ_P c_P w_P λ_P`` and
+    counts, ``w_P`` the row's group weight for term ``P`` (its inverse inclusion
+    probability, in ``weights_by_row``) and ``λ_P`` the term's ±1 eigenvalue;
+    ``None`` for a row with no shots or a cost of several observables."""
+    tables: dict[NodeKey, dict[str, npt.NDArray[np.float64]]] = {}
+    reads: dict[NodeKey, _WeightedShots | None] = {}
+    for basis in _group_by_basis(raw, batch, row_node):
+        if basis.n_observables != 1:
+            reads.update(dict.fromkeys(basis.branch_keys))
             continue
-
-        counts = _check_histogram(branch_key, counts)
-        if sum(counts.values()) <= 0:
-            invalid_keys.add(cost_key)
-            continue
-        empty_draws[cost_key] = empty_draws_by_row[branch_key]
-
-        labels = [str(label) for label in group_labels]
-        coefficients = weights_by_row[branch_key] * np.asarray(
-            [coeff_map.get(label, 0.0) for label in labels], dtype=np.float64
+        coefficients = _build_row_coefficients(
+            basis, batch, _build_row_scales(basis, weights_by_row), tables
         )
-        bitstrings = list(counts)
-        weighted_values = coefficients @ _compute_bitstring_eigenvalues(
-            bitstrings, labels, n_qubits
-        )
-        state = moments.get(cost_key, (0, 0.0, 0.0))
-        for bitstring, weighted_value in zip(
-            bitstrings, weighted_values.tolist(), strict=True
+        values = basis.compute_values(coefficients)[:, 0]
+        for key, shots, row_values, row_counts in zip(
+            basis.branch_keys,
+            basis.shots,
+            basis.split_by_row(values),
+            basis.split_by_row(basis.counts),
         ):
-            state = _welford_add(state, weighted_value, counts[bitstring])
-        moments[cost_key] = state
+            reads[key] = (row_values, row_counts) if shots > 0 else None
+    return reads
 
-    for cost_key, state in moments.items():
-        if empty_draws[cost_key]:
-            moments[cost_key] = _welford_add(state, 0.0, empty_draws[cost_key])
 
-    out: dict[tuple, CostVariance] = {}
-    for cost_key in moments.keys() | invalid_keys:
-        if cost_key in invalid_keys:
-            out[cost_key] = float("nan")
-            continue
-        n_shots, _mean_y, m2_y = moments[cost_key]
-        if n_shots < 2:
-            out[cost_key] = float("nan")
-            continue
-        out[cost_key] = max(0.0, m2_y) / (n_shots * (n_shots - 1))
+def _counts_to_wrs_cost_variance(
+    reads: Mapping[NodeKey, _WeightedShots | None],
+    empty_draws_by_row: Mapping[NodeKey, int],
+    draw_by_row: Mapping[NodeKey, Any],
+) -> dict[tuple[NodeKey, ...], CostVariance]:
+    """Shot-noise covariance of weighted-random-sampling cost estimators from
+    their rows' weighted values (from :func:`_read_wrs_values`): one block per
+    group draw (``draw_by_row``) over the cost values it measures.
 
+    A cost value's variance is the sample variance of its weighted values over
+    the draw's ``N`` samples, the draws that measured nothing
+    (``empty_draws_by_row``) counting as zeros; it holds both quantum and
+    group-selection noise. Cost values ``a`` and ``b`` of one draw share its
+    group selection, so they covary by
+    ``Σ_g n_g (ȳ_ag − ȳ_a)(ȳ_bg − ȳ_b) / (N (N − 1))``, ``n_g`` of the samples in
+    group ``g`` and ``ȳ_ag`` the mean of ``a``'s group-``g`` values. A cost value
+    with a row without shots, or fewer than two samples, is ``nan``.
+    """
+    rows_by_draw: defaultdict[Any, defaultdict[tuple, dict[Any, Any]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    empty_draws: dict[Any, float] = {}
+    for branch_key, read in reads.items():
+        draw = draw_by_row[branch_key]
+        empty_draws[draw] = float(empty_draws_by_row[branch_key])
+        group = dict(branch_key)[OBS_GROUP_AXIS]
+        rows_by_draw[draw][_build_cost_key(branch_key)][group] = read
+
+    out: dict[tuple[NodeKey, ...], CostVariance] = {}
+    for draw, by_cost in rows_by_draw.items():
+        groups = sorted({group for rows in by_cost.values() for group in rows})
+        # A last group of value zero holds the draws that measured nothing.
+        shots = np.append(np.zeros(len(groups)), empty_draws[draw])
+        means = np.zeros((len(by_cost), len(groups) + 1))
+        variances = np.full(len(by_cost), np.nan)
+        for index, rows in enumerate(by_cost.values()):
+            if any(read is None for read in rows.values()):
+                means[index] = np.nan
+                continue
+            for column, group in enumerate(groups):
+                values, counts = rows[group]
+                shots[column] = counts.sum()
+                means[index, column] = values @ counts / shots[column]
+            y = np.concatenate([*(rows[g][0] for g in groups), [0.0]])
+            c = np.concatenate([*(rows[g][1] for g in groups), [empty_draws[draw]]])
+            n_samples = c.sum()
+            if n_samples > 1:
+                m2 = c @ (y - y @ c / n_samples) ** 2
+                variances[index] = max(0.0, float(m2)) / (n_samples * (n_samples - 1))
+        n_samples = shots.sum()
+        if n_samples > 1:
+            centred = means - (means @ shots / n_samples)[:, None]
+            covariance = (centred * shots) @ centred.T / (n_samples * (n_samples - 1))
+        else:
+            covariance = np.full((len(by_cost),) * 2, np.nan)
+        covariance[np.diag_indices_from(covariance)] = variances
+        undefined = np.isnan(variances)
+        covariance[undefined, :] = np.nan
+        covariance[:, undefined] = np.nan
+        out[tuple(by_cost)] = (
+            float(covariance[0, 0]) if len(by_cost) == 1 else covariance
+        )
     return out
 
 

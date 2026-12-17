@@ -13,7 +13,7 @@ import rustworkx as rx
 from qiskit.circuit import Parameter, QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from divi.hamiltonians import x_mixer
+from divi.hamiltonians import compute_cost_scale, x_mixer
 from divi.hamiltonians._term_ops import _spo_to_qiskit_basis_gates
 from divi.qprog.algorithms import QAOA
 from divi.qprog.checkpointing import CheckpointConfig
@@ -452,6 +452,7 @@ def test_qaoa_filter_keeps_max_weight_cycles_ranked_by_log_weight(
     qaoa = QAOA(
         problem,
         n_layers=1,
+        cost_scale_fn=compute_cost_scale,
         optimizer=default_optimizer,
         max_iterations=2,
         backend=default_test_simulator,
@@ -1274,6 +1275,19 @@ def graph_ensemble(ensemble_args):
     return PartitioningProgramEnsemble(**ensemble_args)
 
 
+def test_each_partition_gets_its_own_cost_scale(ensemble_args):
+    ensemble = PartitioningProgramEnsemble(
+        **ensemble_args, cost_scale_fn=compute_cost_scale
+    )
+    ensemble.create_programs()
+
+    programs = list(ensemble.programs.values())
+
+    scales = [program.cost_scale for program in programs]
+    assert scales == [compute_cost_scale(p.cost_hamiltonian) for p in programs]
+    assert len(set(scales)) > 1
+
+
 def _seed_second_partition_all_ones(ensemble):
     """Seed partition 1 with all-ones and every other partition with all-zeros.
 
@@ -1557,6 +1571,29 @@ class TestIsolatedNodes:
         assert problem.evaluate_global_solution(
             base[:4] + [1 - value]
         ) == problem.evaluate_global_solution(base)
+
+    @pytest.mark.parametrize(
+        "problem_cls",
+        [MaxIndependentSetProblem, MinVertexCoverProblem, MaxCliqueProblem],
+    )
+    def test_skipping_every_partition_still_fills_the_isolated_node(
+        self, problem_cls, dummy_simulator
+    ):
+        graph = nx.path_graph(4)
+        graph.add_node(4)
+        problem = problem_cls(graph, config=_SPLIT_PATH_CONFIG)
+        ensemble = PartitioningProgramEnsemble(
+            **{**_ENSEMBLE_ARGS, "problem": problem, "backend": dummy_simulator}
+        )
+        ensemble.create_programs()
+        _seed_partitions_selecting(ensemble, set(range(4)))
+        all_skipped = problem.postprocess_candidates([(0.0, [0] * 5, 1.0)])[0]
+
+        entries = ensemble.get_top_solutions(
+            n=None, strategy=BeamSearchStrategy(allow_skip=True)
+        )
+
+        assert all_skipped.decoded in [entry.decoded for entry in entries]
 
     @pytest.mark.parametrize(
         "problem_cls, expected",

@@ -556,6 +556,7 @@ def _solve_fragment_rohf(
             mean_field.kernel()
         if not mean_field.converged:
             continue
+        stable = False
         for attempt in range(_STABILITY_RESTARTS + 1):
             mo_coeff, stable = stability.rohf_internal(
                 mean_field, with_symmetry=False, return_status=True

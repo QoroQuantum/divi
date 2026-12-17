@@ -40,6 +40,12 @@ def _neg_sum_evaluate(solution):
     return -sum(solution)
 
 
+def _coupled_evaluate(solution):
+    """Score x + y - 3xy: only the pair [1, 1] beats the empty solution."""
+    x, y = solution
+    return x + y - 3 * x * y
+
+
 def _write_extend(variable_maps):
     """Returns an extend_fn that writes decoded bits into global positions."""
 
@@ -511,6 +517,48 @@ class TestBeamSearchAggregateEdgeCases:
         )
 
         assert result == [0, 0, 0]
+
+    def test_allow_skip_keeps_initial_value(self):
+        """With allow_skip, a partition whose candidates all raise the score stays put."""
+        programs = _mock_programs(
+            {
+                "A": [SolutionEntry(bitstring="1", prob=1.0, decoded=[1])],
+                "B": [SolutionEntry(bitstring="1", prob=1.0, decoded=[1])],
+            }
+        )
+        extend = _write_extend({"A": [0], "B": [1]})
+
+        forced = BeamSearchStrategy(beam_width=4).aggregate(
+            programs, [0, 0], extend, _sum_evaluate
+        )
+        skipped = BeamSearchStrategy(beam_width=4, allow_skip=True).aggregate(
+            programs, [0, 0], extend, _sum_evaluate
+        )
+
+        assert [entry[:2] for entry in forced] == [(2, [1, 1])]
+        assert skipped[0][:2] == (0, [0, 0])
+
+    def test_allow_skip_does_not_repeat_a_candidate_equal_to_the_skip(self):
+        """A candidate equal to the skipped value takes one beam slot, not two."""
+        programs = _mock_programs(
+            {
+                "A": [
+                    SolutionEntry(bitstring="0", prob=0.5, decoded=[0]),
+                    SolutionEntry(bitstring="1", prob=0.5, decoded=[1]),
+                ],
+                "B": [
+                    SolutionEntry(bitstring="0", prob=0.5, decoded=[0]),
+                    SolutionEntry(bitstring="1", prob=0.5, decoded=[1]),
+                ],
+            }
+        )
+        extend = _write_extend({"A": [0], "B": [1]})
+
+        results = BeamSearchStrategy(
+            beam_width=2, n_partition_candidates=2, allow_skip=True
+        ).aggregate(programs, [0, 0], extend, _coupled_evaluate)
+
+        assert results[0][:2] == (-1, [1, 1])
 
     def test_program_with_no_candidates_skipped(self):
         """A program returning no candidates is skipped with a warning."""
@@ -1068,6 +1116,118 @@ class TestHierarchicalAggregateCost:
 
         assert full == [0, 1]  # global optimum, cost -10
         assert narrow == [1, 1]  # local-best prefixes only, cost 4
+
+
+# ──────────────────────────────────────────────────────────────────────
+#  allow_skip: shared by both strategies
+# ──────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            lambda allow_skip: BeamSearchStrategy(beam_width=4, allow_skip=allow_skip),
+            id="beam",
+        ),
+        pytest.param(
+            lambda allow_skip: HierarchicalStrategy(
+                group_size=1, allow_skip=allow_skip
+            ),
+            id="hierarchical_merging",
+        ),
+        pytest.param(
+            lambda allow_skip: HierarchicalStrategy(
+                group_size=4, allow_skip=allow_skip
+            ),
+            id="hierarchical_single_group",
+        ),
+    ]
+)
+def make_strategy(request):
+    return request.param
+
+
+class TestAllowSkip:
+    """``allow_skip`` lets a partition keep its ``initial_solution`` values."""
+
+    @staticmethod
+    def _aggregate(
+        strategy,
+        candidates_by_id,
+        var_maps,
+        initial_solution,
+        evaluate_fn=_sum_evaluate,
+    ):
+        return strategy.aggregate(
+            _mock_programs(candidates_by_id),
+            initial_solution,
+            _write_extend(var_maps),
+            evaluate_fn,
+        )
+
+    def test_partition_stays_put_when_every_candidate_raises_the_score(
+        self, make_strategy
+    ):
+        candidates = {
+            "A": [SolutionEntry(bitstring="1", prob=0.5, decoded=[1])],
+            "B": [SolutionEntry(bitstring="1", prob=0.5, decoded=[1])],
+        }
+        var_maps = {"A": [0], "B": [1]}
+
+        forced = self._aggregate(make_strategy(False), candidates, var_maps, [0, 0])
+        skipped = self._aggregate(make_strategy(True), candidates, var_maps, [0, 0])
+
+        assert [entry[:2] for entry in forced] == [(2, [1, 1])]
+        assert skipped[0] == (0, [0, 0], 1.0)
+
+    def test_beam_keeps_a_candidate_equal_to_the_skip_with_its_own_probability(self):
+        candidates = {
+            "A": [
+                SolutionEntry(bitstring="0", prob=0.7, decoded=[0]),
+                SolutionEntry(bitstring="1", prob=0.3, decoded=[1]),
+            ]
+        }
+
+        result = self._aggregate(
+            BeamSearchStrategy(beam_width=4, allow_skip=True),
+            candidates,
+            {"A": [0]},
+            [0],
+        )
+
+        assert result == [(0, [0], 0.7), (1, [1], 0.3)]
+
+    def test_skip_survives_a_candidate_that_overwrites_another_partition(
+        self, make_strategy
+    ):
+        candidates = {
+            "A": [SolutionEntry(bitstring="1", prob=1.0, decoded=[1])],
+            "B": [SolutionEntry(bitstring="0", prob=1.0, decoded=[0])],
+        }
+        var_maps = {"A": [0], "B": [0]}
+
+        result = self._aggregate(
+            make_strategy(True), candidates, var_maps, [0], _neg_sum_evaluate
+        )
+
+        assert result[0][:2] == (-1, [1])
+
+    def test_skip_and_candidates_compose_across_partitions(self, make_strategy):
+        candidates = {
+            "A": [SolutionEntry(bitstring="1", prob=0.5, decoded=[1])],
+            "B": [SolutionEntry(bitstring="0", prob=0.5, decoded=[0])],
+        }
+        var_maps = {"A": [0], "B": [1]}
+
+        result = self._aggregate(make_strategy(True), candidates, var_maps, [0, 1])
+
+        assert {tuple(solution) for _, solution, _ in result} == {
+            (0, 1),
+            (1, 1),
+            (0, 0),
+            (1, 0),
+        }
+        assert result[0][:2] == (0, [0, 0])
 
 
 _single_candidate_strategies = pytest.mark.parametrize(

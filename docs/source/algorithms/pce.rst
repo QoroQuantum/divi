@@ -27,6 +27,17 @@ single assignment. The sign rounds the trained relaxation, so that assignment's
 energy can differ from the optimised soft loss. On a sampling backend a multi-basis evaluation measures up
 to three circuits, one per Pauli letter, where the parity encodings measure one.
 
+The parity encodings do not suit problems whose solutions set only a few
+variables to 1, such as picking :math:`K` assets out of many. Each sample holds
+the parities of one basis state, so at the default qubit count about half its
+variables are 1, whatever the parameters: with 280 variables, every
+``DenseEncoding`` sample sets at least 127. ``feasibility="repair"`` then
+supplies the cardinality, not the circuit. Use
+:class:`~divi.qprog.algorithms.ProgressivePCE` with its default multi-basis
+encoding: it reads signs of expectation values and raises ``alpha`` until they
+binarise. :class:`~divi.qprog.algorithms.PCE` at a fixed ``alpha`` can still
+miss the cardinality.
+
 ``objective`` selects what is minimised during optimisation:
 
 - :class:`~divi.qprog.algorithms.SoftObjective` (the default) evaluates the
@@ -51,10 +62,12 @@ statevector and from the parameter-shift rule elsewhere; the gradient is exact
 on a backend that computes expectation values and carries shot noise on a
 sampling backend.
 :class:`~divi.qprog.optimizers.QNGOptimizer`'s default pullback metric weights
-each variable by the objective's local slope. Shot-adaptive optimizers
-(:class:`~divi.qprog.optimizers.RosalinOptimizer`, and
-:class:`~divi.qprog.optimizers.QUIVEROptimizer` with adaptive shots) cannot
-drive PCE, whose loss has no shot-noise variance of its own.
+each variable by the objective's local slope. With an expectation-valued
+objective, PCE reports its loss's shot-noise variance, so
+:class:`~divi.qprog.optimizers.QUIVEROptimizer` adapts its shots.
+:class:`~divi.qprog.optimizers.RosalinOptimizer` cannot drive PCE, whose loss is
+not linear in the variables' expectation values, and neither can drive an
+objective that scores samples.
 
 .. dashboard-example: pce
 

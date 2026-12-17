@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+from qiskit.circuit import Parameter
 from qiskit.dagcircuit import DAGCircuit
 from qiskit.quantum_info import SparsePauliOp
 
@@ -124,6 +125,60 @@ class QEMProtocol(ABC):
         itself a ``list[float]`` of per-observable expectation values from
         :class:`~divi.pipeline.stages.MeasurementStage`.
         """
+
+    def compute_jacobian(
+        self, quantum_results: Sequence[Any], context: QEMContext
+    ) -> np.ndarray:
+        """The derivative of each value :meth:`reduce` returns in each number of
+        ``quantum_results``, shaped ``(n_values, *results.shape)``, with
+        ``context`` held fixed. A protocol that does not override it is
+        differentiated numerically; one that overrides :meth:`reduce` overrides
+        this too."""
+        raise NotImplementedError
+
+    def compute_parameter_jacobian(
+        self,
+        quantum_results: Sequence[Any],
+        context: QEMContext,
+        parameter_values: Mapping[Parameter, float],
+    ) -> np.ndarray | None:
+        """The derivative of each value :meth:`reduce` returns in each of the
+        circuit's parameters through ``context``, at ``parameter_values`` with
+        ``quantum_results`` held fixed, shaped ``(n_values, n_parameters)`` with
+        columns in the order of ``parameter_values``; ``None`` when ``context``
+        does not depend on the parameters, as by default. ``context`` is the one
+        :meth:`expand` returned, before :meth:`bind_parameters`. A protocol that
+        overrides :meth:`bind_parameters` overrides this and
+        :meth:`compute_jacobian` too."""
+        return None
+
+    def bind_parameters(
+        self, context: QEMContext, parameter_values: Mapping[Parameter, float]
+    ) -> QEMContext:
+        """``context`` with whatever depends on the circuit's parameters
+        evaluated at ``parameter_values``, as :meth:`reduce` takes it; unchanged
+        by default. Must not modify ``context``."""
+        return context
+
+    def reject_curvature(self) -> None:
+        """Refuse second derivatives; never by default.
+
+        Raises:
+            ValueError: If the protocol has no Hessian.
+        """
+
+    def reject_derivative(self) -> None:
+        """Refuse to be differentiated: by default when :attr:`requires_bound_params`,
+        since the circuits then change with the parameters.
+
+        Raises:
+            ValueError: If the protocol cannot be differentiated.
+        """
+        if self.requires_bound_params:
+            raise ValueError(
+                f"{type(self).__name__} needs bound parameters, so its circuits "
+                "change with the parameters and it cannot be differentiated."
+            )
 
     def applies_to(self, result_format: ResultFormat) -> bool:
         """Whether this protocol is applicable to ``result_format`` (``True`` for

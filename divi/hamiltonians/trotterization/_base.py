@@ -6,6 +6,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -55,6 +56,11 @@ class TrotterSpec:
             "hamiltonian",
             SparsePauliOp(self.hamiltonian.paulis, self.hamiltonian.coeffs.real),
         )
+
+    @cached_property
+    def simplified_hamiltonian(self) -> SparsePauliOp:
+        """:attr:`hamiltonian` with equal terms merged and zero terms dropped."""
+        return self.hamiltonian.simplify(atol=0)
 
 
 @dataclass(frozen=True)

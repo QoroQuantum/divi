@@ -81,6 +81,26 @@ def build_route(mocker, make_maestro_simulator, name: str) -> DerivativeRoute:
     return spy_route(mocker, make_maestro_simulator(maestro_config=config), name)
 
 
+NO_COUNTS_VARIANCE_WARNING = (
+    "Shot-noise variance is unavailable: the backend returned expectation values, "
+    "not shot counts."
+)
+
+NUMERICAL_QEM_VARIANCE_WARNING = (
+    "Shot-noise variance is unavailable: QEMStage has no exact derivative."
+)
+
+
+def build_two_qubit_rotation_circuit() -> QuantumCircuit:
+    """A 2-qubit circuit with several non-commuting rotations."""
+    qc = QuantumCircuit(2)
+    qc.ry(0.9, 0)
+    qc.rz(0.37, 1)
+    qc.cx(0, 1)
+    qc.rx(0.21, 0)
+    return qc
+
+
 def compute_central_difference_gradient(fn, x, step: float = 1e-4) -> np.ndarray:
     """The central-difference gradient at ``x`` of ``fn``, which maps an array of
     points to their values in one call; for vector values, their Jacobian."""

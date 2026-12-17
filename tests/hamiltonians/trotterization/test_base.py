@@ -58,6 +58,14 @@ def test_a_spec_rejects_a_non_hermitian_hamiltonian():
         TrotterSpec(SparsePauliOp.from_list([("ZI", 1.0), ("IX", 1.0j)]))
 
 
+def test_a_spec_simplifies_its_hamiltonian_without_changing_it():
+    hamiltonian = SparsePauliOp(["ZI", "ZI", "IZ"], coeffs=[1.0, 2.0, 0.0])
+    spec = TrotterSpec(hamiltonian)
+
+    assert spec.simplified_hamiltonian == SparsePauliOp(["ZI"], coeffs=[3.0])
+    assert spec.hamiltonian == hamiltonian
+
+
 @pytest.mark.parametrize(
     "strategy",
     [ExactTrotterization(), QDrift(sampling_budget=2, seed=0)],

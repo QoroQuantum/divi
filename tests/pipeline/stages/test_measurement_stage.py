@@ -2343,12 +2343,10 @@ class TestMeasurementStageIdentityOnlyObservable:
 
         # The spy measures 0 on 80 of 100 shots, so <Z> = 0.6.
         assert result[()] == [[2.0], [pytest.approx(0.6)]]
-        assert env.artifacts["cost_variance"] == {
-            (("circuit", "constant"),): 0.0,
-            (("circuit", "measured"),): pytest.approx((1 - 0.6**2) / 100),
-        }
+        (variance,) = env.artifacts["cost_variance"].values()
+        np.testing.assert_allclose(variance, np.diag([0.0, (1 - 0.6**2) / 100]))
 
-    def test_cost_variance_of_constants_is_zero_as_a_scalar_or_a_matrix(self):
+    def test_cost_variance_of_constants_is_zero(self):
         env = PipelineEnv(backend=ShotsBackendSpy(shots=100), collect_variance=True)
         single = meta_with_observable(SparsePauliOp("I", 2.0))
         pair = replace(
@@ -2359,12 +2357,8 @@ class TestMeasurementStageIdentityOnlyObservable:
         result = pipeline.run({"single": single, "pair": pair}, env)
 
         assert result[()] == [[2.0], [1.0, 4.0]]
-        variance = env.artifacts["cost_variance"]
-        assert variance[(("circuit", "single"),)] == 0.0
-        np.testing.assert_array_equal(
-            variance[(("circuit", "pair"),)], np.zeros((2, 2))
-        )
-        assert len(variance) == 2
+        (variance,) = env.artifacts["cost_variance"].values()
+        np.testing.assert_array_equal(variance, np.zeros((3, 3)))
 
     def test_cost_variance_is_keyed_per_parameter_set(self):
         env = PipelineEnv(
@@ -2385,12 +2379,9 @@ class TestMeasurementStageIdentityOnlyObservable:
         pipeline.run({"single": single, "pair": pair}, env)
 
         variance = env.artifacts["cost_variance"]
-        assert len(variance) == 4
-        for index in (0, 1):
-            assert variance[(("circuit", "single"), ("param_set", index))] == 0.0
-            np.testing.assert_array_equal(
-                variance[(("circuit", "pair"), ("param_set", index))], np.zeros((2, 2))
-            )
+        assert set(variance) == {(("param_set", 0),), (("param_set", 1),)}
+        for matrix in variance.values():
+            np.testing.assert_array_equal(matrix, np.zeros((3, 3)))
 
     def test_identity_coefficients_sum_without_cancellation_error(self):
         observable = SparsePauliOp(["I", "I", "I", "Z"], [1e16, 1.0, -1e16, 0.0])

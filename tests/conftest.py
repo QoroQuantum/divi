@@ -11,18 +11,19 @@ import signal
 import warnings
 from pathlib import Path
 
-# Pin BLAS to one thread per process. Must be set before numpy loads, since BLAS
+# Pin BLAS and numba to one thread per process. Must be set before numpy loads, since BLAS
 # reads its thread count at library load. Under ``-n auto`` each xdist worker
 # would otherwise spawn one BLAS thread per core, oversubscribing the machine by
 # the square of the core count and making the parallel suite slower than serial.
-for _blas_threads_var in (
+for _threads_var in (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
+    "NUMBA_NUM_THREADS",
 ):
-    os.environ.setdefault(_blas_threads_var, "1")
+    os.environ.setdefault(_threads_var, "1")
 
 # PySCF reads its configuration once, on first import.
 os.environ["PYSCF_CONFIG_FILE"] = str(Path(__file__).with_name("pyscf_conf.py"))
@@ -68,6 +69,8 @@ def pytest_configure(config):
 
 
 def pytest_ignore_collect(collection_path: Path, config):
+    """Ignore an optional suite whose package is not installed; otherwise leave
+    the decision, ``--ignore`` included, to pytest."""
     optional_suites = (
         ("ai", "bm25s"),
         ("qprog/ensembles/lassqd", "pyscf"),
@@ -75,8 +78,8 @@ def pytest_ignore_collect(collection_path: Path, config):
     for suite, package in optional_suites:
         path = Path(__file__).parent / suite
         if collection_path == path or path in collection_path.parents:
-            return importlib.util.find_spec(package) is None
-    return False
+            return True if importlib.util.find_spec(package) is None else None
+    return None
 
 
 @pytest.fixture(autouse=True)
@@ -298,9 +301,9 @@ def default_optimizer():
 def qp():
     """PennyLane, skipped when the ``pennylane`` extra is not installed.
 
-    For front-door tests sitting in a module whose other tests are
-    PennyLane-free; a wholly PennyLane module takes one ``importorskip``
-    at the top instead.
+    Tests take it rather than importing PennyLane at module level, so
+    collecting a module does not load PennyLane; a wholly PennyLane module
+    applies it with ``pytest.mark.usefixtures("qp")``.
     """
     return pytest.importorskip("pennylane")
 

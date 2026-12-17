@@ -11,6 +11,7 @@ from operator import attrgetter
 import numpy as np
 import pytest
 import scipy.sparse
+import scipy.sparse.linalg
 from pyscf import ao2mo, fci, scf
 from pyscf.fci import cistring, direct_spin1, selected_ci
 
@@ -41,13 +42,17 @@ from divi.qprog.ensembles.lassqd._sqd import (
     project_onto_determinants,
     spatial_to_spin_integrals,
     spatial_to_spin_occupations,
+    subspace_determinants,
+    subtract_from_diagonal,
     to_sci_vector,
 )
 from tests._helpers import build_degenerate_orbital_integrals, exact_match
 from tests.qprog.ensembles.lassqd._helpers import (  # noqa: F401
     UNBOUNDED_ADVICE,
     assert_roots_match,
+    assert_states_agree,
     dense_fci_energy,
+    enumerate_sector_strings,
     fci_roots_by_multiplicity,
     h2_molecule,
     h4_chain,
@@ -353,6 +358,14 @@ def _random_integrals(n_orb, seed):
     return one_body, 0.5 * (two_body + two_body.transpose(2, 3, 0, 1))
 
 
+def _random_spin_integrals(n_orb, polarised):
+    """Spin-orbital integrals from ``_random_integrals``, with a distinct beta
+    one-body potential when ``polarised``."""
+    one_body, two_body = _random_integrals(n_orb, seed=5)
+    beta_body = one_body + np.diag(np.linspace(0.1, 0.5, n_orb)) if polarised else None
+    return spatial_to_spin_integrals(one_body, two_body, n_orb, beta_body)
+
+
 def _full_space_problem(n_orb, n_alpha, n_beta, seed):
     """``(space, dets_spin, h_spin, g_spin)`` for random symmetric integrals over
     every determinant of the sector."""
@@ -455,20 +468,174 @@ def test_projected_matrices_match_pyscf_on_a_shuffled_partial_space(monkeypatch,
     np.testing.assert_allclose(s2_proj.toarray(), expected_s2, rtol=1e-10, atol=1e-11)
 
 
+@pytest.mark.parametrize(
+    "n_orb, n_alpha, n_beta, polarised",
+    [
+        (6, 3, 3, False),
+        (6, 4, 2, True),
+        # An empty sector, and a full one, leave one string per sector.
+        (5, 0, 2, False),
+        (5, 2, 5, True),
+    ],
+)
+def test_matrix_free_operators_match_the_sparse_matrices(
+    monkeypatch, n_orb, n_alpha, n_beta, polarised
+):
+    """On a partial product subspace the matrix-free ``H`` and ``S^2`` agree
+    element-wise with :func:`project_onto_determinants`, as do the diagonals
+    the root solver preconditions and bounds with."""
+    h_spin, g_spin = _random_spin_integrals(n_orb, polarised)
+    strings_alpha = enumerate_sector_strings(n_orb, n_alpha, seed=1)
+    strings_beta = enumerate_sector_strings(n_orb, n_beta, seed=2)
+    h_sparse, s2_sparse = project_onto_determinants(
+        *subspace_determinants(strings_alpha, strings_beta, n_orb),
+        h_spin,
+        g_spin,
+        n_orb,
+    )
+
+    monkeypatch.setattr(sqd_module, "_MATRIX_FREE_MIN", 1)
+    h_free, s2_free = sqd_module.project_onto_subspace(
+        strings_alpha, strings_beta, h_spin, g_spin, n_orb
+    )
+
+    identity = np.eye(h_sparse.shape[0])
+    np.testing.assert_allclose(h_free @ identity, h_sparse.toarray(), atol=1e-11)
+    np.testing.assert_allclose(s2_free @ identity, s2_sparse.toarray(), atol=1e-12)
+    np.testing.assert_allclose(h_free.diagonal(), h_sparse.diagonal(), atol=1e-11)
+    np.testing.assert_allclose(
+        sqd_module._sum_row_squares(subtract_from_diagonal(s2_free, 0.75)),
+        sqd_module._sum_row_squares(subtract_from_diagonal(s2_sparse, 0.75)),
+        atol=1e-12,
+    )
+
+
+def test_string_links_cover_wide_fragments():
+    """Strings past 64 orbitals are looked up by their packed bits, so every
+    ``E_pq`` move between them is found with its fermionic sign."""
+    n_orb = 70
+    # Two electrons over orbitals either side of bit 64, beside a fixed one.
+    strings = sorted(
+        (
+            "".join("1" if p in {30, *pair} else "0" for p in range(n_orb))
+            for pair in itertools.combinations((0, 64, 66, 69), 2)
+        ),
+        key=ci_string_to_int,
+    )
+    index = {ci_string_to_int(string): i for i, string in enumerate(strings)}
+    expected = set()
+    for source, string in enumerate(strings):
+        bits = ci_string_to_int(string)
+        for q in (q for q in range(n_orb) if bits >> q & 1):
+            for p in (p for p in range(n_orb) if not bits >> p & 1):
+                moved = bits ^ (1 << q) ^ (1 << p)
+                if moved in index:
+                    sign = float(cistring.cre_des_sign(p, q, bits))
+                    expected.add((index[moved], source, p * n_orb + q, sign))
+
+    links = sqd_module._enumerate_string_links(_bit_matrix(strings, n_orb))
+
+    assert set(zip(*(column.tolist() for column in links))) == expected
+
+
+@pytest.mark.parametrize(
+    "n_orb, n_alpha, n_beta, states, polarised",
+    [
+        (4, 2, 2, None, False),
+        (4, 2, 2, {1: 2, 3: 1}, False),
+        (6, 3, 2, None, True),
+        (6, 3, 2, {2: 2, 4: 1}, False),
+        (6, 4, 2, None, True),
+    ],
+)
+def test_the_matrix_free_path_reproduces_the_sparse_solve(
+    monkeypatch, n_orb, n_alpha, n_beta, states, polarised
+):
+    """Above ``_MATRIX_FREE_MIN`` the solver applies ``H`` and ``S^2`` without
+    determinant-pair matrices, and lands on the same states and occupancy."""
+    h_spin, g_spin = _random_spin_integrals(n_orb, polarised)
+    sectors = (
+        enumerate_sector_strings(n_orb, n_alpha),
+        enumerate_sector_strings(n_orb, n_beta),
+    )
+    solver = _solver(n_orb, n_alpha, n_beta, states=states)
+    sparse, sparse_occupancy = solver._diagonalize(sectors, h_spin, g_spin, 0.0)
+
+    monkeypatch.setattr(sqd_module, "_MATRIX_FREE_MIN", 1)
+    monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
+    matrix_free, occupancy = solver._diagonalize(sectors, h_spin, g_spin, 0.0)
+
+    assert_states_agree(
+        matrix_free.states, sparse.states, attrgetter("penalised_energy")
+    )
+    np.testing.assert_allclose(
+        [
+            abs(np.vdot(free.amplitudes, stored.amplitudes))
+            for free, stored in zip(matrix_free.states, sparse.states)
+        ],
+        1.0,
+        atol=1e-7,
+    )
+    np.testing.assert_allclose(occupancy, sparse_occupancy, atol=1e-7)
+
+
+@pytest.mark.parametrize("threshold, matrix_free", [(36, True), (37, False)])
+def test_projection_turns_matrix_free_from_the_threshold(
+    monkeypatch, threshold, matrix_free
+):
+    """A subspace of ``_MATRIX_FREE_MIN`` determinants or more gets operators;
+    a smaller one keeps the sparse matrices the dense fallback needs."""
+    h_spin, g_spin = _random_spin_integrals(4, polarised=False)
+    strings = enumerate_sector_strings(4, 2)
+    monkeypatch.setattr(sqd_module, "_MATRIX_FREE_MIN", threshold)
+
+    h_proj, s2_proj = sqd_module.project_onto_subspace(
+        strings, strings, h_spin, g_spin, 4
+    )
+
+    assert scipy.sparse.issparse(h_proj) != matrix_free
+    assert scipy.sparse.issparse(s2_proj) != matrix_free
+
+
+@pytest.mark.parametrize("matrix_free", [False, True])
+def test_subtract_from_diagonal_shifts_only_the_diagonal(monkeypatch, matrix_free):
+    """``subtract_from_diagonal`` gives ``A - c I`` in ``A``'s own form, with the
+    diagonal and row sums of squares the root solver preconditions with."""
+    if matrix_free:
+        monkeypatch.setattr(sqd_module, "_MATRIX_FREE_MIN", 1)
+    # Two alpha and two beta electrons target S = 0, so this is S^2 itself.
+    _, s2_proj = _penalized_subspace()
+    identity = np.eye(s2_proj.shape[0])
+
+    shifted = subtract_from_diagonal(s2_proj, 0.75)
+
+    dense = shifted @ identity
+    assert scipy.sparse.issparse(shifted) != matrix_free
+    np.testing.assert_allclose(dense, s2_proj @ identity - 0.75 * identity)
+    np.testing.assert_allclose(shifted.diagonal(), s2_proj.diagonal() - 0.75)
+    np.testing.assert_allclose(
+        sqd_module._sum_row_squares(shifted), np.einsum("ij,ji->i", dense, dense)
+    )
+
+
 def _penalized_subspace(n_orb=4, n_alpha=2, n_beta=2, seed=17):
-    """A projected Hamiltonian and its ``S^2`` deviation over a full space.
+    """A projected Hamiltonian and its ``S^2`` deviation over a full space, from
+    :func:`project_onto_subspace`, so matrix-free once ``_MATRIX_FREE_MIN`` is
+    lowered below its size.
 
     The integrals are symmetrised so the projected Hamiltonian is symmetric.
     """
-    space, dets_spin, h_spin, g_spin = _full_space_problem(
-        n_orb, n_alpha, n_beta, seed=seed
+    one_body, two_body = _random_integrals(n_orb, seed)
+    h_spin, g_spin = spatial_to_spin_integrals(one_body, two_body, n_orb)
+    h_proj, s2_proj = sqd_module.project_onto_subspace(
+        enumerate_sector_strings(n_orb, n_alpha),
+        enumerate_sector_strings(n_orb, n_beta),
+        h_spin,
+        g_spin,
+        n_orb,
     )
-    h_proj, s2_proj = project_onto_determinants(space, dets_spin, h_spin, g_spin, n_orb)
     target_s = 0.5 * abs(n_alpha - n_beta)
-    deviation = s2_proj - target_s * (target_s + 1.0) * scipy.sparse.eye_array(
-        len(space), format="csr"
-    )
-    return h_proj, deviation
+    return h_proj, subtract_from_diagonal(s2_proj, target_s * (target_s + 1.0))
 
 
 def _penalized_dense(h_proj, deviation, lambda_penalty):
@@ -526,7 +693,7 @@ def test_lowest_roots_iterative_branch_lets_the_penalty_choose_the_root(
     )
 
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
-    davidson = mocker.spy(sqd_module, "_davidson_root")
+    davidson = mocker.spy(sqd_module, "_davidson_roots")
 
     (triplet,), _ = sqd_module.solve_lowest_roots(h_proj, deviation, 0.0)
     (singlet,), vectors = sqd_module.solve_lowest_roots(h_proj, deviation, 20.0)
@@ -549,13 +716,13 @@ def test_lowest_roots_iterative_branch_skips_a_root_of_another_spin(
     spin_squares = np.r_[2.0, np.tile([0.0, 2.0], 29), 0.0]
     h_proj, deviation = _rotated_spectrum(np.arange(-1.0, 59.0), spin_squares)
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
-    block = mocker.spy(sqd_module, "_block_roots")
+    davidson = mocker.spy(sqd_module, "_davidson_roots")
 
     (singlet,), vectors = sqd_module.solve_lowest_roots(
         h_proj, deviation, 0.0, spin=0.0
     )
 
-    assert singlet in block.spy_return[0]
+    assert singlet in davidson.spy_return[0]
     assert singlet == pytest.approx(0.0, abs=1e-8)
     vector = vectors[:, 0]
     assert float(vector @ (deviation @ vector)) == pytest.approx(0.0, abs=1e-8)
@@ -606,9 +773,35 @@ def test_lowest_roots_falls_back_when_the_iterative_root_is_not_the_lowest(
     assert energy == pytest.approx(expected, abs=1e-12)
 
 
+@pytest.mark.parametrize("block", [False, True])
+def test_lowest_roots_accepts_a_root_rounded_onto_the_diagonal_bound(
+    mocker, monkeypatch, block
+):
+    """An isolated determinant is itself the lowest eigenvector, so either
+    iterative solve meets the smallest diagonal entry up to rounding; a root
+    rounding-level above it is the ground state, not an interior root."""
+    h_proj, deviation = _penalized_subspace()
+    lambda_penalty = 0.2
+    diagonal = np.diag(_penalized_dense(h_proj, deviation, lambda_penalty))
+    rounded = float(diagonal.min()) + 1e-13
+    vector = np.eye(len(diagonal))[diagonal.argmin()]
+    monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
+    mocker.patch.object(
+        sqd_module,
+        "_davidson_roots",
+        return_value=(np.array([rounded]), vector[:, np.newaxis]),
+    )
+    dense = mocker.spy(sqd_module, "_densify")
+
+    sqd_module.solve_lowest_roots(h_proj, deviation, lambda_penalty, block=block)
+
+    dense.assert_not_called()
+
+
 def test_lowest_roots_falls_back_when_the_iterative_solve_fails(mocker, monkeypatch):
     """Davidson can exhaust its budget on a subspace whose lowest roots are nearly
-    degenerate, which must cost accuracy rather than the solve."""
+    degenerate, from the reference and from a random block alike; LOBPCG then
+    takes over, before any dense fallback."""
     h_proj, deviation = _penalized_subspace()
     lambda_penalty = 0.2
     expected = np.linalg.eigvalsh(_penalized_dense(h_proj, deviation, lambda_penalty))[
@@ -619,24 +812,66 @@ def test_lowest_roots_falls_back_when_the_iterative_solve_fails(mocker, monkeypa
     failing = mocker.patch.object(
         sqd_module.lib, "davidson1", return_value=_UNCONVERGED_DAVIDSON
     )
+    block = mocker.spy(sqd_module, "_block_roots")
 
     (energy,), vectors = sqd_module.solve_lowest_roots(
         h_proj, deviation, lambda_penalty
     )
 
-    failing.assert_called_once()
-    assert energy == pytest.approx(expected, abs=1e-12)
+    assert failing.call_count == 2
+    assert block.spy_return is not None
+    assert energy == pytest.approx(expected, abs=1e-9)
     assert vectors.shape == (h_proj.shape[0], 1)
 
 
-def test_lowest_roots_refuses_a_dense_fallback_past_the_memory_cap(mocker, monkeypatch):
+def _weakly_coupled_reference(dimension, coupling):
+    """A symmetric operator whose lowest diagonal entry, ``-149``, sits apart
+    from a spread of others, each row weakly coupled to three random ones."""
+    rng = np.random.default_rng(0)
+    diagonal = np.sort(rng.uniform(-147.0, -100.0, dimension))
+    diagonal[0] = -149.0
+    rows, cols = rng.integers(0, dimension, (2, 3 * dimension))
+    off_diagonal = scipy.sparse.coo_array(
+        (coupling * rng.standard_normal(3 * dimension), (rows, cols)),
+        shape=(dimension, dimension),
+    ).tocsr()
+    return scipy.sparse.csr_array(
+        (off_diagonal + off_diagonal.T) / 2 + scipy.sparse.diags_array(diagonal)
+    )
+
+
+def test_davidson_start_noise_stays_below_a_wide_reference(mocker):
+    """A reference determinant weakly coupled to a spread of others, as noisy
+    hardware samples give, must converge iteratively to the lowest root however
+    many determinants share the start vector's noise."""
+    dimension = 250_000
+    h_proj = _weakly_coupled_reference(dimension, coupling=0.1)
+    expected = scipy.sparse.linalg.eigsh(h_proj, k=1, which="SA", tol=1e-12)[0][0]
+    davidson = mocker.spy(sqd_module, "_davidson_roots")
+
+    (energy,), _ = sqd_module.solve_lowest_roots(
+        h_proj, scipy.sparse.csr_array((dimension, dimension)), 0.0
+    )
+
+    assert davidson.spy_return is not None
+    assert energy == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("matrix_free", [False, True])
+def test_lowest_roots_refuses_a_dense_fallback_past_the_memory_cap(
+    mocker, monkeypatch, matrix_free
+):
     """A failed iterative solve on a large subspace would silently allocate
-    gigabytes in the dense fallback; it must stop and name the cap instead."""
+    gigabytes in the dense fallback; it must stop and name the cap instead,
+    whichever form the subspace takes."""
+    if matrix_free:
+        monkeypatch.setattr(sqd_module, "_MATRIX_FREE_MIN", 1)
     h_proj, deviation = _penalized_subspace()
     dimension = h_proj.shape[0]
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
     monkeypatch.setattr(sqd_module, "_DENSE_MAX_DIM", dimension - 1)
     mocker.patch.object(sqd_module.lib, "davidson1", return_value=_UNCONVERGED_DAVIDSON)
+    mocker.patch.object(sqd_module, "_block_roots", return_value=None)
 
     message = (
         f"The iterative eigensolver failed on a {dimension}-determinant subspace, "
@@ -699,14 +934,17 @@ def test_an_unconverged_block_solve_falls_back_to_the_dense_one(mocker, monkeypa
     expected = np.linalg.eigvalsh(_penalized_dense(h_proj, deviation, 0.2))[:2]
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
     dimension = h_proj.shape[0]
+    mocker.patch.object(sqd_module, "_davidson_roots", return_value=None)
     mocker.patch.object(
         sqd_module.scipy.sparse.linalg,
         "lobpcg",
         return_value=(np.arange(6.0), np.eye(dimension, 6)),
     )
+    dense = mocker.spy(sqd_module, "_densify")
 
     values, vectors = sqd_module.solve_lowest_roots(h_proj, deviation, 0.2, 2)
 
+    dense.assert_called_once()
     np.testing.assert_allclose(values, expected, atol=1e-12)
     assert vectors.shape == (dimension, 2)
 
@@ -729,7 +967,7 @@ def test_lowest_roots_iterative_branch_repeats_bitwise(mocker, monkeypatch):
     """A repeated iterative solve returns the same eigenpair to the last bit."""
     h_proj, deviation = _penalized_subspace()
     monkeypatch.setattr(sqd_module, "_ITERATIVE_SUBSPACE_MIN", 1)
-    dense = mocker.spy(sqd_module.scipy.linalg, "eigh")
+    dense = mocker.spy(sqd_module, "_densify")
 
     first_values, first_vectors = sqd_module.solve_lowest_roots(
         h_proj, deviation, 0.2, 2
@@ -2409,10 +2647,7 @@ def _random_sector_state(n_orb, n_alpha, n_beta, seed):
     rng = np.random.default_rng(seed)
 
     def sector(n_electrons):
-        strings = [
-            "".join("1" if p in occ else "0" for p in range(n_orb))
-            for occ in itertools.combinations(range(n_orb), n_electrons)
-        ]
+        strings = list(enumerate_sector_strings(n_orb, n_electrons))
         if len(strings) > 2:
             strings = list(rng.choice(strings, len(strings) - 1, replace=False))
         return tuple(sorted(strings, key=ci_string_to_int))

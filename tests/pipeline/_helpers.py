@@ -471,6 +471,17 @@ def build_zne_pipeline(
     )
 
 
+#: Weights Richardson extrapolation to zero gives results at scales 1, 3 and 5.
+RICHARDSON_WEIGHTS = np.array([15 / 8, -5 / 4, 3 / 8])
+
+
+class MaxExtrapolator:
+    """An extrapolator that is not linear in its results."""
+
+    def extrapolate(self, scale_factors, results):
+        return max(results)
+
+
 def fill_measurement_groups(
     trace: PipelineTrace, value_of: Callable[[tuple], float], n_param_sets: int = 1
 ) -> ChildResults:

@@ -103,6 +103,30 @@ subspace only if that mixer conserves it, e.g. an
 Each parameter set holds ``2 * n_layers`` values, a ``(gamma, beta)`` pair per
 layer.
 
+**Cost angle units:** the cost layer applies ``gamma / cost_scale`` to the cost
+Hamiltonian; :attr:`~divi.qprog.algorithms.QAOA.cost_scale` is ``1`` by default.
+QAOA warns when it expects the optimal ``gamma`` outside the random starting
+angles. Pass :func:`~divi.hamiltonians.compute_cost_scale` as ``cost_scale_fn``
+to make ``gamma`` independent of the units of the coefficients; each program,
+and each partition of an ensemble, gets its own scale:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.hamiltonians import compute_cost_scale
+
+   qaoa = QAOA(problem, n_layers=2, cost_scale_fn=compute_cost_scale, ...)
+
+Losses stay in the problem's units. Multiply an angle on the Hamiltonian
+itself, such as a characterisation report's, by ``cost_scale`` before use.
+``beta`` is not scaled.
+
+The layers are ``exp(-i · gamma / cost_scale · H)`` and ``exp(-i · beta · H_M)``,
+and QAOA minimises ``H``. For an objective ``C`` to maximise, such as a cut,
+``H`` is ``-C`` up to a constant, so angles published for ``exp(-i · gamma · C)``
+transfer as ``(-gamma * cost_scale, beta)``.
+
 Trotterization Strategies
 -------------------------
 

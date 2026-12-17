@@ -389,27 +389,33 @@ class PauliTwirlStage(BundleStage):
         ``qasm_bodies``, bypassing ``dag_to_qasm_body`` for the
         K param_set variants of each upstream body.
 
-        Only fires when ParameterBindingStage is upstream (so variants
-        share a gate sequence) and no downstream stage consumes DAGs.
+        Only fires when ParameterBindingStage is upstream and no downstream
+        stage consumes DAGs. Variants share a template only when they share a
+        gate sequence: a stage between binding and twirling (e.g. QuEPP on
+        bound circuits) can give each parameter set its own.
         """
         precision = meta.precision
 
-        # Group bodies by topology — tag with the param_set axis stripped.
+        # Group bodies by tag without the param_set axis, and by gate sequence.
         topology_groups: defaultdict[tuple, list[tuple[tuple, DAGCircuit]]] = (
             defaultdict(list)
         )
         for tag, dag in meta.circuit_bodies:
+            exposed = _expose_twirl_sites(dag)
+            index_of = {qubit: index for index, qubit in enumerate(exposed.qubits)}
+            sequence = tuple(
+                (node.op.name, *(index_of[q] for q in node.qargs))
+                for node in exposed.topological_op_nodes()
+            )
             key = tuple(label for label in tag if label[0] != PARAM_SET_AXIS)
-            topology_groups[key].append((tag, dag))
+            topology_groups[key, sequence].append((tag, exposed))
 
         bound_bodies: list[tuple[tuple, str]] = []
 
         for variants in topology_groups.values():
             _, ref_dag = variants[0]
 
-            parametric_dag, param_names = _parametrise_rotations(
-                _expose_twirl_sites(ref_dag)
-            )
+            parametric_dag, param_names = _parametrise_rotations(ref_dag)
             twirl_positions, twirl_gate_names = _discover_twirl_plan(parametric_dag)
             n_twirl_gates = len(twirl_positions)
 
@@ -428,14 +434,10 @@ class PauliTwirlStage(BundleStage):
 
             # Render each variant × each twirl from the cached templates.
             for variant_tag, variant_dag in variants:
-                values = _extract_rotation_values(_expose_twirl_sites(variant_dag))
-                if len(values) != len(param_names):
-                    raise RuntimeError(
-                        f"PauliTwirlStage topology cache: reference and variant "
-                        f"disagree on rotation count ({len(param_names)} vs "
-                        f"{len(values)}). Tag: {variant_tag!r}."
-                    )
-                formatted = tuple(_format_bound_param(v, precision) for v in values)
+                formatted = tuple(
+                    _format_bound_param(v, precision)
+                    for v in _extract_rotation_values(variant_dag)
+                )
                 for twirl_idx, unique_idx in enumerate(twirl_to_unique):
                     template = templates_per_unique[unique_idx]
                     bound_bodies.append(

@@ -1036,7 +1036,6 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         *,
         shots: int | None = None,
         estimator_samples: int | Sequence[int] | None = None,
-        collect_variance: bool = False,
         **kwargs,
     ) -> dict[int, float]:
         """Evaluate the cost pipeline for the provided parameter sets.
@@ -1045,32 +1044,39 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         mutating the immutable backend (see :attr:`PipelineEnv.effective_shots`).
         ``estimator_samples`` assigns a weighted-random-sampling budget to each
         parameter set and is mutually exclusive with ``shots``.
-        ``collect_variance`` asks the pipeline to also estimate the shot-noise
-        variance of each cost value, stashed on ``_last_cost_variance`` and read
-        back via :meth:`_map_cost_shot_variances`.
 
         Subclasses should prefer overriding the initial-spec hook over
         replacing the full evaluator. One that replaces it must also override
         :meth:`_score_losses` and :meth:`_compute_loss_curvature` with its loss's
         value, slopes and curvature.
         """
-        if collect_variance:
-            result, _ = self.evaluate(
-                np.atleast_2d(param_sets),
-                self.cost_preprocessor(),
-                shots=shots,
-                estimator_samples=estimator_samples,
-                return_variance=True,
-            )
-        else:
-            result = self.evaluate(
-                np.atleast_2d(param_sets),
-                self.cost_preprocessor(),
-                shots=shots,
-                estimator_samples=estimator_samples,
-            )
-
+        result = self.evaluate(
+            np.atleast_2d(param_sets),
+            self.cost_preprocessor(),
+            shots=shots,
+            estimator_samples=estimator_samples,
+        )
         return self._score_losses(result)[0]
+
+    def _evaluate_cost_variances(
+        self,
+        param_sets: npt.NDArray[np.float64],
+        *,
+        shots: int | None = None,
+        estimator_samples: int | Sequence[int] | None = None,
+    ) -> tuple[dict[int, float], dict[int, float]]:
+        """Each parameter set's loss, as :meth:`_evaluate_cost_param_sets` gives
+        it, and the loss's shot-noise variance (see
+        :meth:`_compute_loss_variances`)."""
+        values, covariances = self.evaluate(
+            np.atleast_2d(param_sets),
+            self.cost_preprocessor(),
+            shots=shots,
+            estimator_samples=estimator_samples,
+            return_variance=True,
+        )
+        losses, slopes = self._score_losses(values)
+        return losses, self._compute_loss_variances(values, covariances, slopes)
 
     def _score_losses(
         self, values: Mapping[int, Any]
@@ -1097,6 +1103,28 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         Zero for a loss linear in the cost values, as by default.
         """
         return np.zeros((jacobian.shape[1], jacobian.shape[1]))
+
+    def _compute_loss_variances(
+        self,
+        values: Mapping[int, Any],
+        covariances: Mapping[int, Any],
+        slopes: npt.NDArray[np.float64],
+    ) -> dict[int, float]:
+        """Each parameter set's loss variance from its cost values' covariance
+        ``Σ``: ``sᵀ Σ s`` for the loss's slopes ``s``, less ``½ tr((H Σ)²)`` for
+        its curvature ``H`` (see :meth:`_compute_loss_curvature`), at least zero;
+        ``nan`` where ``Σ`` is."""
+        variances = {}
+        for (idx, covariance), slope in zip(covariances.items(), slopes, strict=True):
+            covariance = np.atleast_2d(np.asarray(covariance, dtype=np.float64))
+            variance = float(slope @ covariance @ slope)
+            if not self._has_constant_slopes and np.isfinite(covariance).all():
+                eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+                root = eigenvectors * np.sqrt(np.maximum(eigenvalues, 0.0))
+                curved = self._compute_loss_curvature(values[idx], root)
+                variance = max(0.0, variance - 0.5 * float(np.sum(curved * curved.T)))
+            variances[idx] = variance
+        return variances
 
     @property
     def _has_constant_slopes(self) -> bool:
@@ -1450,18 +1478,23 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             count_evaluation()
             nfev += len(np.atleast_2d(params))
 
-            values_map = self._evaluate_cost_param_sets(
-                np.atleast_2d(params),
-                shots=shots,
-                estimator_samples=estimator_samples,
-                collect_variance=return_variance,
+            param_sets = np.atleast_2d(params)
+            if not return_variance:
+                losses = np.asarray(
+                    list(
+                        self._evaluate_cost_param_sets(
+                            param_sets, shots=shots, estimator_samples=estimator_samples
+                        ).values()
+                    ),
+                    dtype=np.float64,
+                )
+                return losses if params.ndim > 1 else losses.item()
+
+            values_map, var_map = self._evaluate_cost_variances(
+                param_sets, shots=shots, estimator_samples=estimator_samples
             )
             losses = np.asarray(list(values_map.values()), dtype=np.float64)
             losses = losses if params.ndim > 1 else losses.item()
-            if not return_variance:
-                return losses
-
-            var_map = self._map_cost_shot_variances(values_map)
             variances = np.asarray(list(var_map.values()), dtype=np.float64)
             variances = variances if params.ndim > 1 else variances.item()
             return losses, variances

@@ -90,9 +90,10 @@ Shortcuts read individual values:
      - Variables fixed at values that one optimum takes for all of them at
        once, as ``{index: value}``;
        substituting them leaves a smaller problem with the same minimum.
-   * - ``qaoa_initial_params(layers)``
+   * - ``qaoa_initial_params(layers, cost_scale=...)``
      - The angles at a layer count (default: the recommended one), as one
-       parameter set for :class:`~divi.qprog.algorithms.QAOA`'s ``run``.
+       parameter set for :class:`~divi.qprog.algorithms.QAOA`'s ``run``,
+       converted by the program's ``cost_scale``.
 
 Each recommendation is a dict with ``level`` (``"warning"``, ``"action"`` or
 ``"info"``, in that order), ``topic`` and plain ``text``:

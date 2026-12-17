@@ -115,7 +115,9 @@ QUBO Partitioning (QAOA or PCE)
 :class:`~divi.qprog.problems.BinaryOptimizationProblem` configured with D-Wave's hybrid decomposer/composer.
 ``program_factory`` is required and selects the per-partition program class.
 The ensemble passes its remaining keyword arguments to every partition's
-program, so give the arguments that class takes.
+program, so give the arguments that class takes; for QAOA,
+``cost_scale_fn=compute_cost_scale`` scales each partition's cost angle
+separately.
 
 The examples share one BQM and setup; only program-specific problem and
 ensemble arguments change:

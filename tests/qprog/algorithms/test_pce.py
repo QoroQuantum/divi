@@ -36,7 +36,11 @@ from divi.qprog.optimizers import (
     ScipyOptimizer,
 )
 from divi.qprog.problems import BinaryOptimizationProblem, LinearConstraint
-from tests._helpers import build_dephasing_config, exact_match
+from tests._helpers import (
+    build_dephasing_config,
+    compute_central_difference_gradient,
+    exact_match,
+)
 from tests.qprog._helpers import (
     central_difference_hessian_of_loss,
     central_difference_of_loss,
@@ -1873,19 +1877,60 @@ def test_pce_sample_objective_has_no_gradient(make_pce):
         pce._evaluate_gradients(np.zeros(pce.n_params))
 
 
-def test_pce_rejects_shot_variance_requests(make_pce):
-    pce = make_pce()
+def test_pce_with_a_sample_objective_rejects_shot_variance_requests(make_pce):
+    pce = make_pce(objective=CVaRObjective())
     with pytest.raises(
         ValueError,
         match=exact_match(
-            "PCE does not provide shot-noise variances of its loss, so "
-            "shot-adaptive optimizers (RosalinOptimizer, QUIVEROptimizer with "
-            "adaptive shots) cannot drive it."
+            "PCE with CVaRObjective does not provide shot-noise variances of its "
+            "loss, so shot-adaptive optimizers (RosalinOptimizer, QUIVEROptimizer "
+            "with adaptive shots) cannot drive it."
         ),
     ):
-        pce._evaluate_cost_param_sets(
-            np.zeros((1, pce.n_params)), collect_variance=True
-        )
+        pce._evaluate_cost_variances(np.zeros((1, pce.n_params)))
+
+
+def test_pce_loss_variance_carries_the_variables_covariance_through_the_objective(
+    make_pce, sampling_test_simulator, mocker
+):
+    pce = make_pce(backend=sampling_test_simulator)
+    n_vars = len(pce.problem.canonical_problem.variable_order)
+    z = np.linspace(-0.6, 0.5, n_vars)
+    spread = np.random.default_rng(3).normal(size=(n_vars, n_vars)) * 0.05
+    covariance = spread @ spread.T
+    mocker.patch.object(pce, "evaluate", return_value=({0: z}, {0: covariance}))
+
+    _, variances = pce._evaluate_cost_variances(np.zeros((1, pce.n_params)))
+
+    objective = pce._differentiable_objective()
+    slope = compute_central_difference_gradient(
+        lambda points: [objective.score(p, pce.problem) for p in points], z, 1e-5
+    )
+    curvature = compute_central_difference_gradient(
+        lambda points: [objective.gradient(p, pce.problem) for p in points], z, 1e-5
+    )
+    expected = slope @ covariance @ slope - 0.5 * np.trace(
+        curvature @ covariance @ curvature @ covariance
+    )
+    assert expected > 0
+    assert variances[0] == pytest.approx(expected, rel=1e-6)
+
+
+def test_pce_curvature_stays_accurate_for_a_sharp_relaxation(make_pce):
+    alpha = 1e4
+    pce = make_pce(objective=SoftObjective(alpha=alpha))
+    n_vars = len(pce.problem.canonical_problem.variable_order)
+    z = np.linspace(-0.3, 0.3, n_vars) / alpha
+    objective = pce._differentiable_objective()
+
+    curvature = pce._compute_loss_curvature(z, np.eye(n_vars))
+
+    expected = compute_central_difference_gradient(
+        lambda points: [objective.gradient(p, pce.problem) for p in points],
+        z,
+        1e-7 / alpha,
+    )
+    np.testing.assert_allclose(curvature, expected, rtol=1e-6, atol=1e-6 * alpha**2)
 
 
 @pytest.mark.parametrize(

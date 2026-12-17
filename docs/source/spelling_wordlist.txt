@@ -45,6 +45,7 @@ booleans
 bools
 Borrallo
 Braket
+Braydwood
 Broyden
 cacheable
 callables
@@ -173,6 +174,7 @@ Hermiticity
 Hessians
 hubo
 hyperedges
+hypergraph
 hyperparameter
 hyperparameters
 iCANS
@@ -214,6 +216,7 @@ lucj
 Lipschitz
 LLM
 Lookahead
+Lotshaw
 Louvain
 macOS
 Majumder
@@ -396,6 +399,7 @@ subsampling
 subspaces
 subtree
 superset
+Sureshbabu
 symmetrised
 symplectic
 Sz

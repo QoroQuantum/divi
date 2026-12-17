@@ -12,13 +12,14 @@ from qiskit.quantum_info import SparsePauliOp
 
 from divi.pipeline._compilation import _map_rows_to_nodes, batch_lineage
 from divi.pipeline._postprocessing import (
-    _batched_expectation,
+    _build_basis,
     _counts_to_cost_variance,
     _counts_to_expvals,
     _counts_to_observable_covariance,
     _counts_to_probs,
     _counts_to_wrs_cost_variance,
     _expval_dicts_to_indexed,
+    _read_wrs_values,
 )
 from divi.pipeline.abc import (
     OBS_GROUP_AXIS,
@@ -496,6 +497,21 @@ class TestCountsToObservableCovariance:
         assert variances[pair_key].shape == (2, 2)
 
 
+def _build_draw_key(body, group):
+    """The branch key of one body's group under one shared draw."""
+    return (("spec", 0), ("twirl", body), (OBS_GROUP_AXIS, group))
+
+
+#: Two bodies under one draw. Body 0 reads 2 three times and -2 once in group 0
+#: and 4 twice in group 1; body 1 reads ±1 twice each and -2 twice.
+_SHARED_DRAW_READS = {
+    _build_draw_key(0, 0): (np.array([2.0, -2.0]), np.array([3.0, 1.0])),
+    _build_draw_key(0, 1): (np.array([4.0]), np.array([2.0])),
+    _build_draw_key(1, 0): (np.array([1.0, -1.0]), np.array([2.0, 2.0])),
+    _build_draw_key(1, 1): (np.array([-2.0]), np.array([2.0])),
+}
+
+
 class TestCountsToWRSCostVariance:
     @pytest.fixture
     def wrs_trace(self, dummy_sampling_pipeline_env):
@@ -528,7 +544,9 @@ class TestCountsToWRSCostVariance:
         weights, empty_draws = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            raw, trace.final_batch, _map_rows(trace, 2), weights, empty_draws
+            _read_wrs_values(raw, trace.final_batch, _map_rows(trace, 2), weights),
+            empty_draws,
+            {bk: dict(bk)[PARAM_SET_AXIS] for bk in raw},
         )
 
         assert len(result) == 2
@@ -565,11 +583,14 @@ class TestCountsToWRSCostVariance:
         _, empty_draws = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            raw,
-            trace.final_batch,
-            _map_rows(trace),
-            {branch_key: np.array(term_weights)},
+            _read_wrs_values(
+                raw,
+                trace.final_batch,
+                _map_rows(trace),
+                {branch_key: np.array(term_weights)},
+            ),
             empty_draws,
+            dict.fromkeys(raw, "draw"),
         )
 
         assert next(iter(result.values())) == pytest.approx(expected)
@@ -582,11 +603,9 @@ class TestCountsToWRSCostVariance:
         weights, _ = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            raw,
-            trace.final_batch,
-            _map_rows(trace),
-            weights,
+            _read_wrs_values(raw, trace.final_batch, _map_rows(trace), weights),
             dict.fromkeys(raw, 2),
+            dict.fromkeys(raw, "draw"),
         )
 
         expected = np.var([2.0, -2.0, 0.0, 0.0], ddof=1) / 4
@@ -601,11 +620,81 @@ class TestCountsToWRSCostVariance:
         weights, empty_draws = _read_plan_rows(plan, raw)
 
         result = _counts_to_wrs_cost_variance(
-            raw, trace.final_batch, _map_rows(trace), weights, empty_draws
+            _read_wrs_values(raw, trace.final_batch, _map_rows(trace), weights),
+            empty_draws,
+            dict.fromkeys(raw, "draw"),
         )
 
         assert len(result) == 1
         assert np.isnan(next(iter(result.values())))
+
+    @pytest.mark.parametrize(
+        ("empty_draws", "covariance"),
+        [
+            # Group means 1, 4 and 0, -2 over 4 and 2 of N = 6 samples.
+            (0, (4 * (1 - 2) * (0 + 2 / 3) + 2 * (4 - 2) * (-2 + 2 / 3)) / 30),
+            # Two empty draws add a group of value zero, so N = 8.
+            (
+                2,
+                (
+                    4 * (1 - 1.5) * (0 + 0.5)
+                    + 2 * (4 - 1.5) * (-2 + 0.5)
+                    + 2 * (0 - 1.5) * (0 + 0.5)
+                )
+                / 56,
+            ),
+        ],
+        ids=["no-empty-draws", "empty-draws"],
+    )
+    def test_bodies_of_one_draw_covary_by_their_group_means(
+        self, empty_draws, covariance
+    ):
+        samples = [
+            np.repeat([2.0, -2.0, 4.0, 0.0], [3, 1, 2, empty_draws]),
+            np.repeat([1.0, -1.0, -2.0, 0.0], [2, 2, 2, empty_draws]),
+        ]
+        variances = [np.var(body, ddof=1) / len(body) for body in samples]
+
+        (block,) = _counts_to_wrs_cost_variance(
+            _SHARED_DRAW_READS,
+            dict.fromkeys(_SHARED_DRAW_READS, empty_draws),
+            dict.fromkeys(_SHARED_DRAW_READS, "draw"),
+        ).values()
+
+        np.testing.assert_allclose(
+            block, [[variances[0], covariance], [covariance, variances[1]]]
+        )
+
+    def test_a_cost_value_without_shots_leaves_its_row_and_column_undefined(self):
+        reads = {**_SHARED_DRAW_READS, _build_draw_key(0, 1): None}
+
+        (block,) = _counts_to_wrs_cost_variance(
+            reads, dict.fromkeys(reads, 0), dict.fromkeys(reads, "draw")
+        ).values()
+
+        assert np.isnan(block[0]).all() and np.isnan(block[:, 0]).all()
+        assert np.isfinite(block[1, 1])
+
+    def test_a_single_sample_draw_is_undefined(self):
+        reads = {
+            _build_draw_key(body, 0): (np.array([1.0]), np.array([1.0]))
+            for body in (0, 1)
+        }
+
+        (block,) = _counts_to_wrs_cost_variance(
+            reads, dict.fromkeys(reads, 0), dict.fromkeys(reads, "draw")
+        ).values()
+
+        assert np.isnan(block).all()
+
+    def test_bodies_of_separate_draws_are_independent(self):
+        draws = {key: dict(key)["twirl"] for key in _SHARED_DRAW_READS}
+
+        blocks = _counts_to_wrs_cost_variance(
+            _SHARED_DRAW_READS, dict.fromkeys(_SHARED_DRAW_READS, 0), draws
+        )
+
+        assert sorted(map(len, blocks)) == [1, 1]
 
 
 @pytest.mark.parametrize(
@@ -626,8 +715,8 @@ class TestCountsToWRSCostVariance:
         lambda raw, trace, *_: _counts_to_cost_variance(
             raw, trace.final_batch, _map_rows(trace)
         ),
-        lambda raw, trace, weights, empty_draws: _counts_to_wrs_cost_variance(
-            raw, trace.final_batch, _map_rows(trace), weights, empty_draws
+        lambda raw, trace, weights, empty_draws: _read_wrs_values(
+            raw, trace.final_batch, _map_rows(trace), weights
         ),
     ],
     ids=["expvals", "cost-variance", "wrs-cost-variance"],
@@ -649,8 +738,15 @@ def test_counts_consumers_reject_non_histogram_results(
         consume(raw, trace, weights, empty_draws)
 
 
-class TestBatchedExpectation:
-    """Tests for _batched_expectation, whose labels and keys share one bit order."""
+def _compute_expectations(histograms, labels, n_qubits):
+    """Each label's expectation in each histogram, ``(n_labels, n_histograms)``."""
+    members = [((), (), histogram) for histogram in histograms]
+    return _build_basis(tuple(labels), n_qubits, 1, members).compute_expectations().T
+
+
+class TestComputeExpectations:
+    """Tests for the basis expectation values, whose labels and keys share one bit
+    order."""
 
     @pytest.mark.parametrize(
         ("histogram", "label", "expected"),
@@ -665,7 +761,7 @@ class TestBatchedExpectation:
     def test_single_label_expectation(self, histogram, label, expected):
         """Label position ``i`` reads key position ``i``; ``ZIZ`` acts on
         positions 0 and 2 so a reversal that swaps them is distinguishable."""
-        result = _batched_expectation([histogram], [label], n_qubits=len(label))
+        result = _compute_expectations([histogram], [label], n_qubits=len(label))
         assert result[0, 0] == pytest.approx(expected)
 
     def test_narrowed_bitstrings_raise(self):
@@ -673,7 +769,7 @@ class TestBatchedExpectation:
         clbits) would misalign positional decoding — must fail loudly."""
         histogram = {"01": 100}  # 2-bit keys for a 3-qubit circuit
         with pytest.raises(ValueError, match="full-width keys"):
-            _batched_expectation([histogram], ["ZII"], n_qubits=3)
+            _compute_expectations([histogram], ["ZII"], n_qubits=3)
 
     @pytest.mark.parametrize("n_qubits", [3, 70])
     def test_ragged_bitstrings_raise(self, n_qubits):
@@ -685,7 +781,7 @@ class TestBatchedExpectation:
         good = "1" + "0" * (n_qubits - 1)
         histogram = {good: 50, good[:-1]: 30, good + "0": 20}
         with pytest.raises(ValueError, match="full-width keys"):
-            _batched_expectation([histogram], ["Z" * n_qubits], n_qubits=n_qubits)
+            _compute_expectations([histogram], ["Z" * n_qubits], n_qubits=n_qubits)
 
     @pytest.mark.parametrize(
         ("malformed", "n_qubits"),
@@ -694,7 +790,7 @@ class TestBatchedExpectation:
     def test_non_binary_bitstring_raises(self, malformed, n_qubits):
         """Both integer and packed paths accept only literal zero and one."""
         with pytest.raises(ValueError, match="non-binary"):
-            _batched_expectation(
+            _compute_expectations(
                 [{malformed: 1}],
                 ["Z" + "I" * (n_qubits - 1)],
                 n_qubits=n_qubits,
@@ -703,13 +799,13 @@ class TestBatchedExpectation:
     def test_non_pauli_label_character_raises(self):
         """Only IXYZ have the ±1 spectrum the parity form assumes."""
         with pytest.raises(ValueError, match="outside IXYZ"):
-            _batched_expectation([{"010": 5, "111": 5}], ["ZAZ"], n_qubits=3)
+            _compute_expectations([{"010": 5, "111": 5}], ["ZAZ"], n_qubits=3)
 
     @pytest.mark.parametrize("label", ["Z", "IIZ"])
     def test_pauli_label_width_must_match_register(self, label):
         """Every observable label must address exactly the declared register."""
         with pytest.raises(ValueError, match="2-character"):
-            _batched_expectation([{"00": 1}], [label], n_qubits=2)
+            _compute_expectations([{"00": 1}], [label], n_qubits=2)
 
     def test_multiple_histograms(self):
         hist_1 = {"000": 100}
@@ -717,7 +813,7 @@ class TestBatchedExpectation:
         hist_3 = {"001": 25, "100": 75}  # qubit 2 = 1 (25%); qubit 0 = 1 (75%)
         labels = ["ZII", "IIZ", "ZIZ"]  # <Z0>, <Z2>, <Z0 Z2>
 
-        result = _batched_expectation([hist_1, hist_2, hist_3], labels, n_qubits=3)
+        result = _compute_expectations([hist_1, hist_2, hist_3], labels, n_qubits=3)
 
         assert result.shape == (3, 3)
         # hist_1 "000": all eigenvalues +1
@@ -747,7 +843,7 @@ class TestBatchedExpectation:
 
         # Z on first qubit (big-endian position 0)
         label = "Z" + "I" * (n_qubits - 1)
-        result = _batched_expectation([histogram], [label], n_qubits=n_qubits)
+        result = _compute_expectations([histogram], [label], n_qubits=n_qubits)
 
         assert result.shape == (1, 1)
         assert not np.isnan(result).any()
@@ -759,7 +855,7 @@ class TestBatchedExpectation:
         for nq in (64, 65):
             histogram = {"0" * nq: 100, "1" * nq: 100}
             label = "Z" + "I" * (nq - 1)
-            result = _batched_expectation([histogram], [label], n_qubits=nq)
+            result = _compute_expectations([histogram], [label], n_qubits=nq)
             # Half +1, half -1 → 0
             assert result[0, 0] == pytest.approx(0.0)
 
@@ -776,25 +872,27 @@ class TestBatchedExpectation:
             label_chars[i * (n_qubits // n_active)] = "Z"
         label = "".join(label_chars)
 
-        result = _batched_expectation([histogram], [label], n_qubits=n_qubits)
+        result = _compute_expectations([histogram], [label], n_qubits=n_qubits)
         # All-zero bitstring → all Z eigenvalues +1 → product = +1
         assert result[0, 0] == pytest.approx(1.0)
 
     def test_identity_label_does_not_stop_later_labels(self):
-        result = _batched_expectation([{"10": 100}], ["II", "ZI"], n_qubits=2)
+        result = _compute_expectations([{"10": 100}], ["II", "ZI"], n_qubits=2)
 
         np.testing.assert_allclose(result[:, 0], [1.0, -1.0])
 
     def test_identity_expectation_is_exact(self):
         """Integer counts are contracted before division, so identity stays exact."""
-        result = _batched_expectation([{"00": 1, "01": 2, "10": 3}], ["II"], n_qubits=2)
+        result = _compute_expectations(
+            [{"00": 1, "01": 2, "10": 3}], ["II"], n_qubits=2
+        )
 
         assert result[0, 0] == 1.0
 
     def test_empty_histogram_stays_zero(self):
         """An empty histogram is a finite zero row rather than ``nan``."""
         histograms = [{format(i, "065b"): 1} for i in range(1001)] + [{}]
-        result = _batched_expectation(histograms, ["I" * 65], n_qubits=65)
+        result = _compute_expectations(histograms, ["I" * 65], n_qubits=65)
 
         assert result.shape == (1, 1002)
         assert np.all(result[0, :-1] == 1.0)
@@ -813,7 +911,7 @@ class TestBatchedExpectation:
         odd_parity = "1" + "0" * (n_qubits - 1)
         even_parity = "11" + "0" * (n_qubits - 2)
 
-        result = _batched_expectation(
+        result = _compute_expectations(
             [{odd_parity: 40, even_parity: 60}], [label], n_qubits=n_qubits
         )
         assert result[0, 0] == pytest.approx((60 - 40) / 100)
