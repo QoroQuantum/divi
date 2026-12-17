@@ -52,6 +52,11 @@ holds. Samples that repair to the same portfolio are merged, summing their
 probabilities. ``feasibility="filter"`` keeps only samples that were feasible
 as measured, and may return an empty list.
 
+To run PCE when :math:`K` is well below half the assets, use
+:class:`~divi.qprog.algorithms.ProgressivePCE`. Samples of
+:class:`~divi.qprog.algorithms.PCE` with its default encoding select about half
+of the assets (see :doc:`pce`).
+
 With ``use_constrained_mixer=True``,
 :class:`~divi.qprog.problems.PortfolioSelectionProblem` gives QAOA a ring XY
 mixer on the asset qubits, which conserves their Hamming weight, and a
