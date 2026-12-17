@@ -143,17 +143,24 @@ def test_saved_keys_are_sorted_and_end_with_a_newline(defaults_file):
     assert list(saved["maestro_config"]) == ["max_bond_dimension", "seed"]
 
 
-def test_enum_options_are_saved_as_codes_and_read_by_code_or_name(defaults_file):
+def test_enum_options_are_saved_as_names_and_read_by_name_or_code(defaults_file):
     maestro_config = MaestroConfig(simulation_type="MatrixProductState")
     save_defaults(defaults_file, maestro_config=maestro_config)
     saved = json.loads(defaults_file.read_text())["maestro_config"]["simulation_type"]
+    by_name = load_defaults(defaults_file)
 
     defaults_file.write_text(
-        json.dumps({"maestro_config": {"simulation_type": "MatrixProductState"}})
+        json.dumps(
+            {
+                "maestro_config": {
+                    "simulation_type": maestro_config.simulation_type.value
+                }
+            }
+        )
     )
 
-    assert isinstance(saved, int)
-    assert load_defaults(defaults_file) == (None, maestro_config, None)
+    assert saved == "MatrixProductState"
+    assert by_name == load_defaults(defaults_file) == (None, maestro_config, None)
 
 
 def test_a_missing_file_loads_nothing(defaults_file):

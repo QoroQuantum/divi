@@ -257,7 +257,8 @@ class MaxRetriesReachedError(Exception):
 _DEFAULT_SIMULATOR_CLUSTER = SimulatorCluster(name="qoro_maestro")
 _DEFAULT_JOB_CONFIG = JobConfig(simulator_cluster=_DEFAULT_SIMULATOR_CLUSTER)
 _SAVED_DEFAULTS_HINT = (
-    "Run divi-config-helper to fix it, or pass use_saved_defaults=False."
+    "Fix or remove it (divi-config-helper writes a new one), or pass "
+    "use_saved_defaults=False."
 )
 
 
@@ -320,7 +321,8 @@ class QoroService(AsyncJobBackend):
             use_saved_defaults (bool, optional):
                 Whether to start from the defaults ``divi-config-helper`` saved
                 in ``qoro.json`` in divi's user config folder. Defaults to True.
-                The saved sections in use are logged at INFO.
+                The file is not read when all three configs are passed. The
+                saved sections in use are logged at INFO.
 
         Raises:
             ValueError: If no API key is found, or the saved defaults are
@@ -345,9 +347,12 @@ class QoroService(AsyncJobBackend):
         self.fetch_qpu_systems()
         self.fetch_simulator_clusters()
 
+        passed = (job_config, maestro_config, device_config)
         try:
             saved_job, saved_maestro, saved_device = (
-                load_defaults() if use_saved_defaults else (None, None, None)
+                load_defaults()
+                if use_saved_defaults and None in passed
+                else (None, None, None)
             )
         except ValueError as exc:
             raise ValueError(f"{exc}\n{_SAVED_DEFAULTS_HINT}") from exc
@@ -370,12 +375,10 @@ class QoroService(AsyncJobBackend):
         )
         if used := [
             name
-            for name, saved, passed in zip(
-                SECTIONS,
-                (saved_job, saved_maestro, saved_device),
-                (job_config, maestro_config, device_config),
+            for name, saved, given in zip(
+                SECTIONS, (saved_job, saved_maestro, saved_device), passed
             )
-            if saved is not None and passed is None
+            if saved is not None and given is None
         ]:
             logger.info(
                 "Using saved defaults from %s: %s", defaults_path(), ", ".join(used)

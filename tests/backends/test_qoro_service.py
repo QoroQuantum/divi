@@ -89,7 +89,8 @@ from tests.backends._helpers import (
 )
 
 SAVED_DEFAULTS_HINT = (
-    "Run divi-config-helper to fix it, or pass use_saved_defaults=False."
+    "Fix or remove it (divi-config-helper writes a new one), or pass "
+    "use_saved_defaults=False."
 )
 _QASM_3Q_HEADER = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[3];\n'
 _SIMULATOR_TARGET = {"simulator_cluster": SimulatorCluster(name="qoro_maestro")}
@@ -3574,6 +3575,21 @@ def test_a_bad_saved_file_stops_construction(defaults_file, make_service_with_ta
     assert message.startswith(str(defaults_file))
     assert message.count(str(defaults_file)) == 1
     assert message.endswith(f"\n{SAVED_DEFAULTS_HINT}")
+
+
+def test_the_file_is_not_read_when_every_config_is_passed(
+    defaults_file, make_service_with_targets
+):
+    defaults_file.parent.mkdir(parents=True)
+    defaults_file.write_text("{not json")
+
+    service = make_service_with_targets(
+        job_config=JobConfig(simulator_cluster="eon_cpu"),
+        maestro_config=MaestroConfig(),
+        device_config=DeviceConfig(),
+    )
+
+    assert service.job_config.simulator_cluster.name == "eon_cpu"
 
 
 def test_saved_defaults_can_be_turned_off(defaults_file, make_service_with_targets):

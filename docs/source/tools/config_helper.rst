@@ -28,7 +28,7 @@ A dot marks your current default.
    Make the target your default and edit its options.
 
 :kbd:`e`
-   Edit the target's options; keep the default.
+   Edit the options of the target's kind; keep the default.
 
 :kbd:`Escape` or :kbd:`q`
    Quit without saving.
@@ -36,12 +36,16 @@ A dot marks your current default.
 Setting Options
 ---------------
 
-* **QPU system**: its vendors' device options, from
-  :meth:`~divi.backends.QoroService.fetch_vendor_blueprints`. Where vendors'
-  rules differ, the Allowed column shows each. Device-selection keys are left
-  out.
-* **Simulator cluster**: Maestro's options, as
-  :class:`~divi.backends.MaestroConfig` takes them.
+Options are one set per target kind, as ``QoroService`` takes them:
+
+* **QPU systems**: one ``device_config`` for every QPU system on your account,
+  with the device options of all their vendors, from
+  :meth:`~divi.backends.QoroService.fetch_vendor_blueprints`. Each QPU reads
+  only its vendor's keys; the Vendors column shows which vendors take each
+  option, and the Allowed column shows each vendor's rules where they differ.
+  Advanced options are grouped by category. Device-selection keys are left out.
+* **Simulator clusters**: one ``maestro_config`` for every simulator cluster,
+  with Maestro's options as :class:`~divi.backends.MaestroConfig` takes them.
 
 Green values are saved, ``*`` marks a change, ``!`` in red marks a saved value
 the service no longer accepts (fix or clear it to save), and dimmed options are
@@ -97,7 +101,8 @@ Linux), one section per ``QoroService`` configuration, never the API key:
      },
      "maestro_config": {
        "max_bond_dimension": 64,
-       "seed": 7
+       "seed": 7,
+       "simulation_type": "MatrixProductState"
      }
    }
 
@@ -109,7 +114,7 @@ How QoroService Uses It
 
 * Each saved section is the default for the argument of the same name; a
   config you pass replaces it.
-* ``use_saved_defaults=False`` ignores the file.
+* ``use_saved_defaults=False``, or passing all three configs, skips the file.
 * With no saved ``job_config``, the target is ``qoro_maestro``.
 * The sections in use are logged at INFO (see
   :func:`divi.reporting.enable_logging`).

@@ -131,9 +131,16 @@ class TestMaestroValidates:
         with pytest.raises(ValidationError, match="precision must be one of"):
             MaestroConfig(precision="quad")
 
-    def test_a_wrongly_typed_value_is_rejected(self):
-        with pytest.raises(ValidationError, match="rejected the options"):
-            MaestroConfig(max_bond_dimension="large")
+    @pytest.mark.parametrize("value", ["large", -5])
+    def test_a_value_of_the_wrong_type_or_range_is_rejected_in_one_line(self, value):
+        with pytest.raises(ValidationError) as exc_info:
+            MaestroConfig(max_bond_dimension=value)
+
+        (error,) = exc_info.value.errors()
+        assert error["msg"] == (
+            "Value error, maestro does not accept the type or range of "
+            f"{{'max_bond_dimension': {value!r}}}."
+        )
 
     def test_an_unknown_enum_code_is_rejected(self):
         with pytest.raises(ValidationError, match="99 is not a valid SimulationType"):

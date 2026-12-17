@@ -205,7 +205,7 @@ def helper(defaults_file):
 
 
 def test_a_mixed_system_merges_a_shared_key_and_names_each_vendors_default():
-    spec = _device_options(_system("ibm", "iqm"), _BLUEPRINTS)["AGGRESSIVE_COMPILING"]
+    spec = _device_options([_system("ibm", "iqm")], _BLUEPRINTS)["AGGRESSIVE_COMPILING"]
 
     assert spec["kind"] == "toggle"
     assert spec["defaults"] == "IBM on · IQM off"
@@ -218,7 +218,7 @@ def test_each_vendors_rules_are_shown_when_they_differ():
     }
 
     assert (
-        _device_options(_system("ibm", "iqm"), blueprints)["LEVEL"]["allowed"]
+        _device_options([_system("ibm", "iqm")], blueprints)["LEVEL"]["allowed"]
         == "IBM 0–3 · IQM 1–5"
     )
 
@@ -255,24 +255,87 @@ def test_a_vendor_refuses_what_its_rules_rule_out(rules, value, refused):
 
 
 def test_device_options_are_those_of_the_systems_vendors_minus_selection_keys():
-    assert list(_device_options(_system("iqm"), _BLUEPRINTS)) == [
+    assert list(_device_options([_system("iqm")], _BLUEPRINTS)) == [
         "AGGRESSIVE_COMPILING"
     ]
-    assert _device_options(_system("braket"), _BLUEPRINTS) == {}
+    assert _device_options([_system("braket")], _BLUEPRINTS) == {}
     assert (
-        _device_options(_system("ibm", "iqm"), _BLUEPRINTS)
+        _device_options([_system("ibm", "iqm")], _BLUEPRINTS)
         .keys()
         .isdisjoint({"IBM_DEVICE", "IQM_DEVICE_URL"})
     )
 
 
+def test_device_options_cover_the_vendors_of_every_qpu_system():
+    options = _device_options([_system("ibm"), _system("iqm")], _BLUEPRINTS)
+
+    assert options["AGGRESSIVE_COMPILING"]["vendors"].keys() == {"ibm", "iqm"}
+    assert options[_LEVEL]["vendors"].keys() == {"ibm"}
+
+
+def test_the_options_screen_names_the_targets_its_options_apply_to(helper):
+    def brand(screen):
+        return str(screen.query_one(".brand", Static).content)
+
+    assert "used by every QPU system" in _press(helper(), *_pick("hw"), read=brand)
+    assert "used by every simulator cluster" in _press(
+        helper(), *_pick("eon_cpu"), read=brand
+    )
+
+
+def test_a_vendors_column_appears_when_several_vendors_are_listed(helper):
+    def vendors(screen):
+        table = screen.query_one(DataTable)
+        return [str(table.get_row(key)[-1]) for key in ("AGGRESSIVE_COMPILING", _LEVEL)]
+
+    assert _press(helper("ibm", "iqm"), *_pick("hw"), read=vendors) == [
+        "IBM, IQM",
+        "IBM",
+    ]
+    assert (
+        _press(
+            helper(), *_pick("hw"), read=lambda s: len(s.query_one(DataTable).columns)
+        )
+        == 3
+    )
+
+
+def test_advanced_device_options_are_grouped_by_the_services_category(helper):
+    blueprints = {
+        "ibm": {
+            "device": {
+                "LEVEL": {"kind": "number", "ui_editable": True},
+                "DD_ON": {**_TOGGLE, "category": "dynamical_decoupling"},
+                "TWIRL": {**_TOGGLE, "category": "twirling"},
+                "DD_SEQUENCE": {"kind": "text", "category": "dynamical_decoupling"},
+            }
+        }
+    }
+
+    rows = _press(
+        helper(advanced=True, blueprints=blueprints),
+        *_pick("hw"),
+        read=lambda screen: list(screen.query_one(DataTable).rows),
+    )
+
+    assert rows == [
+        "LEVEL",
+        "advanced",
+        "dynamical_decoupling",
+        "DD_ON",
+        "DD_SEQUENCE",
+        "twirling",
+        "TWIRL",
+    ]
+
+
 def test_a_system_without_vendor_types_is_refused():
     with pytest.raises(ValueError, match="too old"):
-        _device_options(_system(None), _BLUEPRINTS)
+        _device_options([_system(None)], _BLUEPRINTS)
 
 
 def test_the_first_pass_is_the_ui_editable_keys():
-    options = _device_options(_system("ibm"), _BLUEPRINTS)
+    options = _device_options([_system("ibm")], _BLUEPRINTS)
 
     assert [key for key, spec in options.items() if spec["common"]] == [
         _LEVEL,
@@ -310,7 +373,7 @@ def test_unparseable_text_raises(text, spec):
         ({"kind": "number", "min": 1, "max": 9}, "1–9"),
         ({"kind": "number", "min": 1, "choices": ["auto"]}, "auto or ≥ 1"),
         ({"kind": "choice", "choices": ["a", "b"]}, "a | b"),
-        ({"kind": "choice", "choices": list("abcde")}, "5 choices"),
+        ({"kind": "choice", "choices": list("abcde")}, "a | b | c | d | e"),
         ({"kind": "list", "item_kind": "number"}, "list of number, comma-separated"),
         (
             {"kind": "list", "item_kind": "number", "max_length": 4},
@@ -347,7 +410,7 @@ def test_mapping_valued_maestro_options_are_not_offered():
 def test_an_unset_maestro_option_reads_as_maestros_default():
     assert _maestro_specs()["truncation_mode"]["defaults"] == "maestro's default"
     assert (
-        _device_options(_system("ibm"), _BLUEPRINTS)["TWIRLING_STRATEGY"]["defaults"]
+        _device_options([_system("ibm")], _BLUEPRINTS)["TWIRLING_STRATEGY"]["defaults"]
         == "not set by default"
     )
 
@@ -378,7 +441,7 @@ def test_a_blueprint_description_is_kept_and_the_first_vendors_wins():
         "iqm": {"device": {"X": {"kind": "text", "description": "Other."}}},
     }
 
-    spec = _device_options(_system("ibm", "iqm"), blueprints)["X"]
+    spec = _device_options([_system("ibm", "iqm")], blueprints)["X"]
 
     assert spec["description"] == "Explains X."
 
@@ -425,6 +488,8 @@ def test_the_review_lists_each_kind_of_change_the_refusals_and_the_python_form()
         )
     )
 
+    assert "QPU device options · used by every QPU system" in out
+    assert "+ added · ~ changed · − cleared" in out
     assert "1 → 9" in out
     assert "aggressive_compiling" in out and "cleared" in out
     assert "3  kept" in out
@@ -442,7 +507,7 @@ def test_editing_options_only_leaves_the_default_target_out_of_the_review():
         _review(_system("ibm"), "eon", False, {}, {"SEED": 1}, [], [], "x", None)
     )
 
-    assert "eon  (unchanged)" in out and "editing hw" in out
+    assert out.startswith("Default target  eon  (unchanged)\n")
 
 
 def test_a_qpu_target_and_a_typed_option_are_saved(helper, defaults_file):
@@ -516,7 +581,7 @@ def test_text_that_is_not_a_number_is_reported_in_the_editor(helper):
     )
 
     assert isinstance(screen, _TextEditor)
-    assert error == "max_bond_dimension takes integer; 'abc' was not accepted."
+    assert error == "max_bond_dimension: 'abc' is not accepted; allowed: integer."
 
 
 def test_a_value_maestro_refuses_is_reported_in_the_editor(helper):
@@ -693,7 +758,7 @@ def test_a_device_value_no_vendor_accepts_is_refused_in_the_editor(helper):
     )
 
     assert isinstance(screen, _TextEditor)
-    assert error == "transpile_optimization_level takes 0–3; '9' was not accepted."
+    assert error == "transpile_optimization_level: '9' is not accepted; allowed: 0–3."
 
 
 def test_a_value_one_vendor_refuses_is_named_in_the_review(helper):
@@ -889,7 +954,7 @@ def test_quitting_after_a_failed_save_exits_with_an_error(served, capsys):
         main([])
 
     assert exit_info.value.code == 1
-    assert "Nothing saved: qoro.json: Permission denied" in capsys.readouterr().out
+    assert "Nothing saved: qoro.json: Permission denied" in capsys.readouterr().err
 
 
 def test_a_failed_save_is_kept_for_the_exit_status(helper, defaults_file):
@@ -923,7 +988,7 @@ def test_a_target_with_no_options_says_so(helper):
 
     assert screen.notes == [
         "BRAKET QPUs take no device options; they keep their own settings.",
-        "No options to set for this target.",
+        "No options to set.",
     ]
 
 
@@ -1023,7 +1088,7 @@ def test_main_without_a_terminal_fails_at_once(served, mocker, capsys, stream):
         main([])
 
     assert exit_info.value.code == 1
-    assert "needs an interactive terminal" in capsys.readouterr().out
+    assert "needs an interactive terminal" in capsys.readouterr().err
     served.service.assert_not_called()
 
 
@@ -1056,8 +1121,8 @@ def test_a_refused_api_key_is_reported_with_its_source(
     with pytest.raises(SystemExit):
         main([])
 
-    out = capsys.readouterr().out.replace("\n", "")
-    assert f"The Qoro Service refused the API key from {source} ({status})." in out
+    err = capsys.readouterr().err.replace("\n", "")
+    assert f"The Qoro Service refused the API key from {source} ({status})." in err
 
 
 def test_main_fetches_the_targets_without_the_saved_defaults(served):
@@ -1091,6 +1156,29 @@ def test_a_broken_existing_file_is_handed_to_the_app_to_report(served, defaults_
     assert load_error.startswith(str(defaults_file))
     assert "Expecting property name" in load_error
     assert served.app.call_args.args[3] == _NOTHING
+
+
+def test_a_saved_target_the_key_cannot_use_is_flagged_and_not_saved_back(
+    helper, mocker, defaults_file
+):
+    saved = (JobConfig(simulator_cluster="gone"), None, None)
+    warnings = _press(
+        helper(saved=saved),
+        read=lambda s: [str(each.content) for each in s.query(".warning")],
+    )
+    app = helper(saved=saved)
+    notify = mocker.spy(app, "notify")
+
+    _press(
+        app, *_pick("eon_cpu", edit_only=True), *_edit("max_bond_dimension", "8"), "s"
+    )
+
+    assert warnings == [
+        "Your saved default target 'gone' is not available to this API key; "
+        "press Enter on a target to choose a new one."
+    ]
+    assert notify.call_args.args[0].startswith("Choose a new default target first")
+    assert not defaults_file.exists()
 
 
 def test_the_first_screen_says_an_unreadable_file_will_be_replaced(helper):
@@ -1140,7 +1228,7 @@ def test_a_directory_in_place_of_the_file_stops_the_helper_at_once(
         main([])
 
     assert exit_info.value.code == 1
-    assert "is a directory" in capsys.readouterr().out
+    assert "is a directory" in capsys.readouterr().err
     served.service.assert_not_called()
 
 
@@ -1162,7 +1250,7 @@ def test_a_failure_to_load_the_targets_is_one_line_not_a_traceback(
         main([])
 
     assert exit_info.value.code == 1
-    assert message in capsys.readouterr().out
+    assert message in capsys.readouterr().err
 
 
 def test_a_key_with_no_targets_is_told_so(served, mocker, capsys):
@@ -1175,7 +1263,7 @@ def test_a_key_with_no_targets_is_told_so(served, mocker, capsys):
         main([])
 
     assert exit_info.value.code == 1
-    assert "no QPU systems or simulator clusters" in capsys.readouterr().out
+    assert "no QPU systems or simulator clusters" in capsys.readouterr().err
 
 
 def test_the_console_script_is_registered():

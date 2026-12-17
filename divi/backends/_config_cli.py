@@ -106,12 +106,7 @@ def _allowed_text(rules: Spec) -> str:
     if kind == "toggle":
         return "on/off"
     if kind == "choice" and choices:
-        listed = " | ".join(choices)
-        return (
-            listed
-            if len(choices) <= 4 and len(listed) <= 28
-            else f"{len(choices)} choices"
-        )
+        return " | ".join(choices)
     length = _bounds_text(rules.get("min_length"), rules.get("max_length"))
     if kind == "list":
         text = f"list of {rules.get('item_kind') or 'text'}, comma-separated"
@@ -206,23 +201,24 @@ def _merge(by_vendor: Mapping[str, Mapping[str, Any]]) -> Spec:
 
 
 def _device_options(
-    system: QPUSystem, blueprints: Mapping[str, Mapping]
+    systems: Sequence[QPUSystem], blueprints: Mapping[str, Mapping]
 ) -> dict[str, Spec]:
-    """Each device key the system's vendors accept, with its spec merged across them.
+    """Each device key the vendors of ``systems`` accept, with its spec merged across them.
 
     Raises:
-        ValueError: If the service does not report the system's vendors.
+        ValueError: If the service does not report a system's vendors.
     """
     by_key: dict[str, dict[str, Mapping[str, Any]]] = {}
-    for vendor in dict.fromkeys(qpu.vendor_type for qpu in system.qpus):
-        if vendor is None:
-            raise ValueError(
-                f"The Qoro Service does not report which vendor the QPUs of "
-                f"'{system.name}' use, so it is too old for divi-config-helper."
-            )
-        for key, spec in blueprints.get(vendor, {}).get("device", {}).items():
-            if key not in _DEVICE_SELECTION_KEYS:
-                by_key.setdefault(key, {})[vendor] = spec
+    for system in systems:
+        for vendor in dict.fromkeys(qpu.vendor_type for qpu in system.qpus):
+            if vendor is None:
+                raise ValueError(
+                    f"The Qoro Service does not report which vendor the QPUs of "
+                    f"'{system.name}' use, so it is too old for divi-config-helper."
+                )
+            for key, spec in blueprints.get(vendor, {}).get("device", {}).items():
+                if key not in _DEVICE_SELECTION_KEYS:
+                    by_key.setdefault(key, {})[vendor] = spec
     return {key: _merge(specs) for key, specs in by_key.items()}
 
 
@@ -343,6 +339,13 @@ def _change_rows(before: Mapping[str, Any], after: Mapping[str, Any]) -> Table:
     return rows
 
 
+def _scope(target: Target) -> str:
+    """Which configuration the options of ``target``'s kind are, and what uses them."""
+    if isinstance(target, QPUSystem):
+        return "QPU device options · used by every QPU system"
+    return "Maestro options · used by every simulator cluster"
+
+
 def _review(
     target: Target,
     previous: str | None,
@@ -354,33 +357,30 @@ def _review(
     python: str,
     load_error: str | None,
 ) -> Group:
-    """What saving writes: the target, each option's change and the equivalent Python.
+    """What saving writes: the default target, each option's change and the
+    equivalent Python.
 
-    ``refusals`` are the values some of the target's vendors refuse, and
-    ``load_error`` is why the existing file could not be read, which saving replaces.
+    ``refusals`` are the values some vendors refuse, and ``load_error`` is why
+    the existing file could not be read, which saving replaces.
     """
-    kind = "QPU system" if isinstance(target, QPUSystem) else "simulator cluster"
     if make_default:
+        kind = "QPU system" if isinstance(target, QPUSystem) else "simulator cluster"
         was = f"  (was {previous})" if previous and previous != target.name else ""
         heading = Text.assemble(
             ("Default target  ", "bold"), target.name, (f"  {kind}{was}", _MUTED)
         )
     else:
-        unchanged = f"{previous or 'none'}  (unchanged)"
         heading = Text.assemble(
-            ("Default target  ", "bold"),
-            unchanged,
-            (f"  ·  editing {target.name}", _MUTED),
+            ("Default target  ", "bold"), f"{previous or 'none'}  (unchanged)"
         )
-    parts: list[Any] = [
-        heading,
-        Text(),
-        (
-            _change_rows(before, after)
-            if before or after
-            else Text("No options set; the target's own settings apply.", style=_MUTED)
-        ),
-    ]
+    parts: list[Any] = [heading, Text(), Text(_scope(target), style="bold")]
+    if before or after:
+        parts += [
+            Text("+ added · ~ changed · − cleared", style=_MUTED),
+            _change_rows(before, after),
+        ]
+    else:
+        parts.append(Text("No options set; the defaults apply.", style=_MUTED))
     if refusals:
         parts += [
             Text(),
@@ -461,23 +461,19 @@ class _TargetScreen(Screen[tuple[Target, bool] | None]):
     ]
 
     def __init__(
-        self, targets: list[Target], current: str | None, load_error: str | None
+        self, targets: list[Target], current: str | None, warning: str | None
     ) -> None:
         super().__init__()
         self.targets = targets
         self.current = current
-        self.load_error = load_error
+        self.warning = warning
 
     def compose(self) -> ComposeResult:
         yield _brand("Default target")
-        if self.load_error:
-            yield Label(
-                f"{self.load_error}\nSaving replaces it with what you choose here.",
-                classes="warning",
-                markup=False,
-            )
+        if self.warning:
+            yield Label(self.warning, classes="warning", markup=False)
         yield Label(
-            "Enter makes the highlighted target your default · e edits its options and leaves the default as it is.",
+            "Enter makes the highlighted target your default · e edits the options for every target of its kind.",
             classes="note",
         )
         yield _Table()
@@ -630,16 +626,20 @@ class _OptionsScreen(Screen[None]):
         new_default: bool,
     ) -> None:
         super().__init__()
-        self.target, self.options, self.before = target, options, dict(before)
+        self.target, self.options = target, options
+        self.before, self.values = dict(before), dict(before)
         self.normalise, self.notes, self.save = normalise, notes, save
         self.new_default = new_default
-        self.values = dict(before)
         self.common = [key for key, spec in options.items() if spec["common"]]
-        self.advanced = [key for key in options if key not in self.common]
+        self.advanced: dict[str | None, list[str]] = {}
+        for key, spec in options.items():
+            if key not in self.common:
+                self.advanced.setdefault(spec.get("category"), []).append(key)
         self.show_advanced = show_advanced or not self.common
+        self.show_vendors = len({v for s in options.values() for v in s["vendors"]}) > 1
 
     def compose(self) -> ComposeResult:
-        yield _brand(self.target.name)
+        yield _brand(_scope(self.target))
         yield Label(
             f"Enter edits · Delete clears · [{_GREEN}]green[/] saved · "
             f"[bold {_AMBER}]*[/] changed · [bold {_RED}]![/] refused by the service · "
@@ -654,7 +654,10 @@ class _OptionsScreen(Screen[None]):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Option", "Value", "Allowed")
+        table.add_columns("Option", "Value")
+        table.add_column("Allowed", width=36)
+        if self.show_vendors:
+            table.add_column("Vendors")
         self._fill()
         table.focus()
 
@@ -687,30 +690,43 @@ class _OptionsScreen(Screen[None]):
             return Text(text, style=_GREEN)
         return Text(f"* {text}", style=f"bold {_AMBER}")
 
-    def _add_option(self, table: DataTable, key: str) -> None:
-        allowed = Text(self.options[key]["allowed"], style=_MUTED)
-        table.add_row(
-            Text(key.lower(), style="bold"),
-            self._value_cell(key),
-            allowed,
-            key=key,
-        )
-
     def _fill(self) -> None:
         table = self.query_one(DataTable)
         row = table.cursor_row
         table.clear()
+
+        def heading(key: str, text: str) -> None:
+            blanks = [""] * (len(table.columns) - 1)
+            table.add_row(Text(text, style=f"bold {_PINK}"), *blanks, key=key)
+
+        def option(key: str) -> None:
+            spec = self.options[key]
+            cells = [
+                Text(key.lower(), style="bold"),
+                self._value_cell(key),
+                Text(spec["allowed"], style=_MUTED),
+            ]
+            if self.show_vendors:
+                vendors = ", ".join(vendor.upper() for vendor in spec["vendors"])
+                cells.append(Text(vendors, style=_MUTED))
+            table.add_row(*cells, key=key, height=None)
+
         for key in self.common:
-            self._add_option(table, key)
+            option(key)
         if self.advanced and self.common:
+            count = sum(map(len, self.advanced.values()))
             arrow = "▾" if self.show_advanced else "▸"
-            heading = Text(
-                f"{arrow} {len(self.advanced)} advanced options", style=f"bold {_PINK}"
-            )
-            table.add_row(heading, "", "", key=_ADVANCED_ROW)
-        for key in self.advanced:
-            if self.show_advanced or key in self.values or key in self.before:
-                self._add_option(table, key)
+            heading(_ADVANCED_ROW, f"{arrow} {count} advanced options")
+        for category, keys in self.advanced.items():
+            listed = [
+                key
+                for key in keys
+                if self.show_advanced or key in self.values or key in self.before
+            ]
+            if listed and category:
+                heading(category, category.replace("_", " ").capitalize())
+            for key in listed:
+                option(key)
         table.move_cursor(row=min(row, table.row_count - 1))
         self._describe(self._highlighted())
 
@@ -737,7 +753,7 @@ class _OptionsScreen(Screen[None]):
 
         def convert(typed: str) -> Any:
             rejected = (
-                f"{key.lower()} takes {spec['allowed']}; {typed!r} was not accepted."
+                f"{key.lower()}: {typed!r} is not accepted; allowed: {spec['allowed']}."
             )
             try:
                 value = _parse_value(typed, spec)
@@ -762,7 +778,7 @@ class _OptionsScreen(Screen[None]):
         key = event.row_key.value
         if key == _ADVANCED_ROW:
             self.action_toggle_advanced()
-        elif key is not None:
+        elif key in self.options:
             self._edit_row(key)
 
     def action_clear(self) -> None:
@@ -849,16 +865,28 @@ class ConfigHelper(App[Path | None]):
             else self.job_config.qpu_system or self.job_config.simulator_cluster
         )
         self.previous = target if isinstance(target, str) else None
+        self.unavailable = self.previous not in {None, *(t.name for t in targets)}
         self.show_advanced = show_advanced
         self.load_error = load_error
         self.save_error: str | None = None
+        if load_error:
+            self.warning = (
+                f"{load_error}\nSaving replaces it with what you choose here."
+            )
+        elif self.unavailable:
+            self.warning = (
+                f"Your saved default target '{self.previous}' is not available to "
+                "this API key; press Enter on a target to choose a new one."
+            )
+        else:
+            self.warning = None
 
     def on_mount(self) -> None:
         self._choose()
 
     def _choose(self, _: None = None) -> None:
         self.push_screen(
-            _TargetScreen(self.targets, self.previous, self.load_error), self._open
+            _TargetScreen(self.targets, self.previous, self.warning), self._open
         )
 
     def _plan(
@@ -888,6 +916,14 @@ class ConfigHelper(App[Path | None]):
     ) -> None:
         if values == before and (not make_default or target.name == self.previous):
             self.notify("No changes to save.")
+            return
+        if self.unavailable and not make_default:
+            self.notify(
+                f"Choose a new default target first: '{self.previous}' is not "
+                "available to this API key.",
+                severity="error",
+                markup=False,
+            )
             return
         refused = {
             key: [
@@ -964,14 +1000,16 @@ class ConfigHelper(App[Path | None]):
         ]
         notes: list[str] = []
         if isinstance(target, QPUSystem):
+            systems = [each for each in self.targets if isinstance(each, QPUSystem)]
             try:
-                options = _device_options(target, self.blueprints)
+                options = _device_options(systems, self.blueprints)
             except ValueError as exc:
                 self.notify(str(exc), severity="error", markup=False)
                 self._choose()
                 return
-            for vendor in dict.fromkeys(qpu.vendor_type for qpu in target.qpus):
-                if vendor and not self.blueprints.get(vendor, {}).get("device"):
+            vendors = {qpu.vendor_type for system in systems for qpu in system.qpus}
+            for vendor in sorted(filter(None, vendors)):
+                if not self.blueprints.get(vendor, {}).get("device"):
                     notes.append(
                         f"{vendor.upper()} QPUs take no device options; they keep their own settings."
                     )
@@ -988,7 +1026,7 @@ class ConfigHelper(App[Path | None]):
             if self.device_config is not None:
                 kept.append("device options for QPU targets")
         if not options:
-            notes.append("No options to set for this target.")
+            notes.append("No options to set.")
 
         save = partial(self._confirm, target, make_default, options, before, kept)
         screen = _OptionsScreen(
@@ -1005,7 +1043,7 @@ class ConfigHelper(App[Path | None]):
 
 
 def _fail(message: str) -> NoReturn:
-    _console.print(message, style="red", markup=False, highlight=False)
+    Console(stderr=True).print(message, style="red", markup=False, highlight=False)
     raise SystemExit(1)
 
 

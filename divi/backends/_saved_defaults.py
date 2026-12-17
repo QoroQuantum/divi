@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import tempfile
+from enum import Enum
 from pathlib import Path
 
 import platformdirs
@@ -112,7 +113,11 @@ def save_defaults(
             if value is not None
         }
     if maestro_config is not None:
-        data["maestro_config"] = maestro_config_to_payload(maestro_config)
+        data["maestro_config"] = maestro_config_to_payload(maestro_config) | {
+            name: value.name
+            for name, value in maestro_config._simulator_options().items()
+            if isinstance(value, Enum)
+        }
     if device_config is not None:
         data["device_config"] = device_config.to_payload()
     try:

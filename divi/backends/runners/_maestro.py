@@ -492,7 +492,7 @@ class MaestroConfig(BaseModel):
             return maestro.SimulatorConfig(**options)
         except TypeError as exc:
             raise ValueError(
-                f"maestro.SimulatorConfig rejected the options {options}: {exc}"
+                f"maestro does not accept the type or range of {options}."
             ) from exc
 
     def _set_fields(self) -> dict[str, Any]:
