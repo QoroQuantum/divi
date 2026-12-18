@@ -44,8 +44,9 @@ class FragmentSpec:
 
     Args:
         orbitals: Indices into the mean field's molecular orbitals (RHF or
-            ROHF, or those supplied with it). Occupied orbitals come first, as
-            the reference determinant fills them in order.
+            ROHF, or those supplied with it), listed doubly occupied, then
+            singly occupied, then virtual, as the reference determinant fills
+            them in order.
         n_alpha: Alpha electrons assigned to the fragment. May differ from
             ``n_beta`` for a spin-polarised fragment.
         n_beta: Beta electrons assigned to the fragment.
@@ -455,8 +456,9 @@ def validate_fragment_specs(
     up to those of the active orbitals below ``n_occupied`` (two per doubly
     occupied orbital, one per singly occupied one), as a mismatch yields an
     energy for the wrong number of electrons. Each fragment must list its
-    occupied orbitals before its virtual ones, as the reference determinant and
-    initial density fill its orbitals in the order given.
+    doubly occupied orbitals, then its singly occupied ones, then its virtual
+    ones, as the reference determinant and initial density fill its orbitals in
+    the order given.
 
     Args:
         specs: The fragment specifications to validate.
@@ -470,8 +472,9 @@ def validate_fragment_specs(
         ValueError: If any orbital index is out of range or shared between
             fragments, if ``specs`` is empty, if a fragment leaves every spin
             channel empty or full (no excitation available, so no correlation to
-            capture), if a fragment lists a virtual orbital before an occupied
-            one, if a singly occupied orbital is left out of every fragment, if
+            capture), if a fragment's orbitals are not ordered doubly occupied,
+            singly occupied, virtual, if a singly occupied orbital is left out
+            of every fragment, if
             the fragments' total electron count does not match the orbitals
             they cover, or if the fragments do not sum to the molecule's
             ``Sz``. Per-fragment spin-count bounds are enforced by
@@ -480,6 +483,7 @@ def validate_fragment_specs(
     if not specs:
         raise ValueError("At least one fragment is required.")
 
+    n_doubly = n_occupied - abs(spin)
     seen: dict[int, int] = {}
     for index, spec in enumerate(specs):
         if not any(
@@ -503,20 +507,30 @@ def validate_fragment_specs(
                     f"{orbital}. Fragments must be disjoint."
                 )
             seen[orbital] = index
-        virtual = next((o for o in spec.orbitals if o >= n_occupied), None)
-        if virtual is not None:
-            position = spec.orbitals.index(virtual)
-            occupied = next(
-                (o for o in spec.orbitals[position:] if o < n_occupied), None
+        # 0 doubly occupied, 1 singly occupied, 2 virtual.
+        ranks = [
+            0 if o < n_doubly else 1 if o < n_occupied else 2 for o in spec.orbitals
+        ]
+        out_of_order = next(
+            (
+                (i, j)
+                for j in range(len(ranks))
+                for i in range(j)
+                if ranks[i] > ranks[j]
+            ),
+            None,
+        )
+        if out_of_order is not None:
+            kinds = ("doubly occupied", "singly occupied", "virtual")
+            i, j = out_of_order
+            raise ValueError(
+                f"Fragment {index} lists {kinds[ranks[i]]} orbital "
+                f"{spec.orbitals[i]} before {kinds[ranks[j]]} orbital "
+                f"{spec.orbitals[j]}. List each fragment's doubly occupied, then "
+                "singly occupied, then virtual orbitals: its reference "
+                "determinant fills them in order."
             )
-            if occupied is not None:
-                raise ValueError(
-                    f"Fragment {index} lists virtual orbital {virtual} before "
-                    f"occupied orbital {occupied}. List each fragment's occupied "
-                    "orbitals first: its reference determinant fills them in order."
-                )
 
-    n_doubly = n_occupied - abs(spin)
     missing = [
         orbital for orbital in range(n_doubly, n_occupied) if orbital not in seen
     ]

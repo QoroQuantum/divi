@@ -84,9 +84,9 @@ def test_fragment_state_rejects_inconsistent_fields(kwargs, message):
             [FragmentSpec(orbitals=(2, 0), n_alpha=1, n_beta=1)],
             4,
             2,
-            "Fragment 0 lists virtual orbital 2 before occupied orbital 0. List "
-            "each fragment's occupied orbitals first: its reference determinant "
-            "fills them in order.",
+            "Fragment 0 lists virtual orbital 2 before doubly occupied orbital 0. "
+            "List each fragment's doubly occupied, then singly occupied, then "
+            "virtual orbitals: its reference determinant fills them in order.",
         ),
         (
             [
@@ -137,8 +137,15 @@ def test_validate_fragment_specs_rejects_invalid_layouts(
             "but the molecule's is 0.5. Individual fragments may be polarised; "
             "their total must match.",
         ),
+        (
+            [FragmentSpec(orbitals=(1, 0, 2), n_alpha=2, n_beta=1)],
+            "Fragment 0 lists singly occupied orbital 1 before doubly occupied "
+            "orbital 0. List each fragment's doubly occupied, then singly "
+            "occupied, then virtual orbitals: its reference determinant fills "
+            "them in order.",
+        ),
     ],
-    ids=["singly-occupied-left-out", "wrong-net-spin"],
+    ids=["singly-occupied-left-out", "wrong-net-spin", "singly-first"],
 )
 def test_an_open_shell_layout_must_hold_every_unpaired_electron(specs, message):
     """Two occupied orbitals with spin 1: orbital 0 doubly, orbital 1 singly
@@ -208,7 +215,7 @@ def test_validate_fragment_specs_accepts(specs):
         pytest.param([((0, 1), 1, 0)], "declare", id="inconsistent_electron_totals"),
         pytest.param(
             [((2, 0), 1, 1), ((1, 3), 1, 1)],
-            "lists virtual orbital 2 before occupied orbital 0",
+            "lists virtual orbital 2 before doubly occupied orbital 0",
             id="virtual_listed_before_occupied",
         ),
     ],
