@@ -909,7 +909,8 @@ def compute_hessian(
             values.
             :attr:`GradientMethod.FINITE_DIFFERENCE` applies centred finite
             differences to the loss twice: off-diagonal entries shift each
-            parameter by ``+-eps`` and diagonal entries by ``+-2 * eps``.
+            parameter by ``+-eps`` and diagonal entries by ``+-2 * eps``,
+            ``4 * n**2`` loss evaluations in one batch for ``n`` parameters.
         eps: Finite-difference step.  Only used when *gradient_method* is
             :attr:`GradientMethod.FINITE_DIFFERENCE`.  Defaults to ``1e-3``.
 

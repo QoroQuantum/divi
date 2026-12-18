@@ -35,12 +35,9 @@ Zero Noise Extrapolation (ZNE)
 
 Divi's ZNE runs the target circuit at several amplified noise levels and
 extrapolates the per-scale expectation values back to the zero-noise limit.
-Folding and extrapolation are both built-in — :class:`~divi.circuits.zne.ZNE`
-ships with global-unitary folding (:func:`~divi.circuits.zne.fold_global`)
-by default and uses :class:`~divi.circuits.zne.RichardsonExtrapolator`
-unless a custom extrapolator is provided.  Both integer and fractional
-scale factors are supported. :func:`~divi.circuits.zne.fold_local` folds
-per gate.
+:class:`~divi.circuits.zne.ZNE` folds with
+:func:`~divi.circuits.zne.fold_global` and extrapolates with
+:class:`~divi.circuits.zne.RichardsonExtrapolator` unless you pass others.
 
 **Basic Usage:**
 
@@ -56,10 +53,7 @@ per gate.
    import maestro
    from pyscf import gto
 
-   # Create a ZNE protocol with three noise scale factors.  The default
-   # folding function is global unitary folding, which supports both
-   # integer (e.g. [1, 3, 5]) and fractional (e.g. [1.0, 1.5, 2.0])
-   # scale factors.
+   # Create a ZNE protocol with three noise scale factors.
    scale_factors = [1, 3, 5]
    zne_protocol = ZNE(
        scale_factors=scale_factors,
@@ -95,8 +89,7 @@ per gate.
    vqe.run()
    print(f"Mitigated energy: {vqe.best_loss:.6f}")
 
-The default :func:`~divi.circuits.zne.fold_global` is deterministic.
-:func:`~divi.circuits.zne.fold_local` folds per gate:
+:func:`~divi.circuits.zne.fold_local` folds per gate instead:
 
 .. skip: next
 
@@ -110,16 +103,8 @@ The default :func:`~divi.circuits.zne.fold_global` is deterministic.
        folding_fn=fold_local,
    )
 
-Pass ``selection="from_left"`` or ``"from_right"`` through
-``functools.partial`` for deterministic local folding; ``exclude=`` can isolate
-specific gate classes.
-
-.. note::
-   With ``d`` foldable gates, effective scales are quantised in increments of
-   ``2/d``. ZNE forwards the effective scale and warns when requested scales
-   collapse to one value. Results at a shared scale are averaged into one
-   point. If fewer than two distinct scales remain, there is nothing to
-   extrapolate, and ZNE raises ``ValueError`` before running any circuit.
+On small circuits, requested scale factors snap to the nearest achievable
+value; see :class:`~divi.circuits.zne.ZNE` for how this is handled.
 
 Quantum Enhanced Pauli Propagation (QuEPP)
 ------------------------------------------
@@ -127,36 +112,11 @@ Quantum Enhanced Pauli Propagation (QuEPP)
 QuEPP implements the Clifford Perturbation Theory protocol of
 `Majumder et al. (2026) <https://arxiv.org/abs/2603.14485>`_. It computes
 low-order Clifford paths classically and uses noisy hardware to estimate the
-residual. Select it with ``qem_protocol=QuEPP(truncation_order=2)``.
-
-**Parameters:**
-
-- ``truncation_order`` *(int, default 2)* — Maximum CPT expansion order *K*.
-  Higher *K* includes more Pauli paths (cost grows combinatorially with the
-  number of non-Clifford gates).  It applies whenever paths are enumerated and
-  does not enter when concrete circuits are sampled (see ``sampling``).
-- ``coefficient_threshold`` *(float, optional)* — Prune paths whose absolute
-  weight falls below this threshold during enumeration (disabled on symbolic
-  circuits, whose angle magnitudes are unknown).
-  The weight is the path's trigonometric product, independent of the
-  observable's coefficients, so the threshold means the same thing whatever
-  scale the Hamiltonian is written in.
-- ``sampling`` — how paths are chosen. ``"auto"`` *(default)* picks per
-  circuit: a *symbolic* circuit (unbound parameters, as in variational programs,
-  since mitigation runs before parameter binding) has its paths enumerated up to
-  ``truncation_order`` once and reused for every parameter set; a circuit with
-  concrete angles (for example :class:`~divi.qprog.algorithms.TimeEvolution` at a
-  fixed ``time``) has ``n_samples`` random paths drawn. ``"montecarlo"`` always
-  samples and warns when a symbolic circuit forces enumeration;
-  ``"exhaustive"`` always enumerates, binding parameters before mitigation.
-- ``n_samples`` *(int, default 200)* — Monte Carlo path budget, used only when
-  paths are sampled. If no sampled path ends on a diagonal Pauli, QuEPP warns
-  and uses the all-cos path (every rotation on its cosine branch) instead of a
-  zero estimate, which biases a small budget towards the all-cos value.
-- ``seed`` *(int, optional)* — fixes the Monte Carlo paths, so every expansion
-  samples the same ones. Without it, paths are drawn from the program's own
-  generator and follow the program's ``seed``.
-- ``n_twirls`` *(int, default 10)* — Pauli twirl count; ``0`` disables twirling.
+residual. Select it with ``qem_protocol=QuEPP(truncation_order=2)``. Variational
+programs expand their paths once and reuse them for every parameter set, while
+a circuit with concrete angles has random paths drawn. See
+:class:`~divi.circuits.quepp.QuEPP` for the path-selection, truncation and
+twirling arguments.
 
 ZNE vs QuEPP
 ~~~~~~~~~~~~~
@@ -175,11 +135,9 @@ ZNE vs QuEPP
      - None
      - Clifford simulation of ensemble
    * - Circuit overhead
-     - ``len(scale_factors)`` — one circuit per scale factor, with no separate
-       unmitigated extra (include ``1.0`` in the list if you want one)
-     - ``(1 + surviving Pauli paths) × n_twirls``. The default
-       ``n_twirls=10`` multiplies the entire path fan-out by 10; use a dry run
-       for the actual count
+     - One circuit per scale factor
+     - ``(1 + surviving Pauli paths) × n_twirls``; use a dry run for the
+       actual count
    * - Observable required?
      - No
      - Yes (used for classical simulation)
@@ -193,12 +151,8 @@ Estimating Circuit Cost with Dry Run
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``format_dry_run(program.dry_run())`` shows QEM paths, Clifford simulations,
-and twirl fan-out. QuEPP's fan-out is ``n_paths + 1`` because it also submits
-the unmitigated circuit. For concrete-angle programs that sample paths, the
-path count is a sampled estimate. ``shot_distribution`` caps shots per
-mitigation variant, not per evaluation; use
-:attr:`~divi.pipeline.DryRunReport.total_shots` for the full cost. See
-:ref:`dry-run` for the report contract and its limits.
+and twirl fan-out; use :attr:`~divi.pipeline.DryRunReport.total_shots` for the
+full shot cost. See :ref:`dry-run` for the report contract and its limits.
 
 Signal Destruction and Automatic Fallback
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -215,21 +169,9 @@ evaluation:
    and mitigation fell back to the raw noisy value. Consider increasing shots
    or reducing noise.
 
-The η diagnostics carry no per-run counts, so each fires at most once for a
-whole optimisation rather than once per iteration.
-
-Three further conditions get their own warning:
-
-- **No classical signal.** Every Pauli path of an observable has a negligible
-  classical expectation value, so η has no denominator to form and the raw
-  noisy value is returned.
-- **Negative η.** The noisy Clifford ensemble came back with the opposite sign
-  to the exact one. No rescaling repairs that.
-- **Amplifying η.** η cleared ``min_eta`` but is still small enough that
-  ``1/η`` magnifies the noisy residual several-fold.
-
-QuEPP does not warn on a wide spread in the per-circuit factors. The
-diagnostics it does emit are an undefined, negative, or small η.
+QuEPP also warns when there is no classical signal to rescale by, when η is
+negative, and when η is still small enough to magnify the noisy residual
+several-fold.
 
 Shallow Circuit Warning
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -294,10 +236,6 @@ Performance Considerations
 
 - **QuEPP**: Cost grows with path count (Monte Carlo budget or exhaustive
   enumeration), twirls, and circuit size.
-- **QuEPP on a many-term Hamiltonian**: QuEPP treats each Pauli term of the
-  observable separately, with its own paths and weight, and adds the results.
-  This adds no target-circuit variants and does not change the shot split.
-  QuEPP warns once ``1/η`` alone exceeds 5.
 - **Budget**: Mitigation increases total shots or circuit evaluations.
 
 .. _qem-multi-observable:
@@ -311,47 +249,19 @@ Programs that accept several observables in one run (for example
 amortise mitigation cost across the group:
 
 - **ZNE** folds the target circuit once per scale factor for the *whole*
-  observable set, not once per observable.  The submitted count is
-  ``#scales × #measurement groups``, so observables that commute share a group
-  and cost nothing extra, while a non-commuting one adds a group and its own
-  ``#scales`` circuits — the fan-out follows the grouping, not the raw
-  observable count.
-- **QuEPP** shares the target circuit across all observables and dedupes
-  path DAGs across observables that produce coincident branches, so the
-  classical Clifford simulation is reused.
-
-Both protocols return one mitigated value per input observable, in input
-order.
+  observable set. Observables that commute share a measurement group and cost
+  nothing extra, so the fan-out follows the grouping, not the raw observable
+  count.
+- **QuEPP** shares the target circuit across all observables and reuses the
+  classical Clifford simulation of coincident paths.
 
 
 Custom Error Mitigation Protocols
 ---------------------------------
 
-Protocol authors subclass :class:`~divi.circuits.qem.QEMProtocol` and provide:
-
-- ``name`` — the unique pipeline-axis identifier;
-- ``expand(dag, observable)`` — circuit variants plus a
-  ``QEMContext`` dictionary;
-- ``reduce(quantum_results, context)`` — one mitigated value per requested
-  observable, emitting any diagnostics (for example warnings) itself.
-
-Optionally, for derivatives and shot-noise variance:
-
-- ``compute_jacobian(quantum_results, context)`` — the derivative of
-  ``reduce`` in its results. Without it, Divi differentiates ``reduce``
-  numerically;
-- ``bind_parameters(context, parameter_values)`` and
-  ``compute_parameter_jacobian(quantum_results, context, parameter_values)`` —
-  for a context that depends on the circuit's parameters, as QuEPP's symbolic
-  path weights do. Such a protocol gives ``compute_jacobian`` too;
-- ``reject_derivative()`` and ``reject_curvature()`` — raise ``ValueError``
-  when the protocol has no first or second derivatives.
-
-A subclass that overrides ``reduce`` overrides ``compute_jacobian`` too.
-
-``expand`` may consume its input DAG, so copy it explicitly when returning
-independent variants. A protocol that overrides measurements owns the remapping
-back to the caller’s requested observable order. See
+Protocol authors subclass :class:`~divi.circuits.qem.QEMProtocol`, implementing
+``expand`` (circuit variants plus a context) and ``reduce`` (one mitigated value
+per observable); derivative hooks are optional. See
 :class:`~divi.circuits.qem.QEMProtocol` and the ZNE and QuEPP implementations
 for the complete extension contract. Pipeline integration is automatic through
 :class:`~divi.pipeline.stages.QEMStage`.

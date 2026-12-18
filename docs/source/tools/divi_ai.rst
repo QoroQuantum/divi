@@ -31,12 +31,8 @@ Choosing a Model
 ----------------
 
 On first launch, an interactive selector lists the available models with their
-download size and estimated RAM use. It detects your architecture and RAM and
-marks the models that fit with a check mark; the mark is a fit indicator, not a
-performance ranking. The ``4b`` model is pre-selected whenever it fits your
-system; otherwise the largest fitting model is pre-selected. Larger models
-need more RAM and a larger download; the selector lists both. Run ``divi-ai --reselect-model``
-to see the current list.
+download size and estimated RAM use, and marks the ones that fit your system.
+Run ``divi-ai --reselect-model`` to see the current list again.
 
 First Launch
 ------------
@@ -55,11 +51,9 @@ On the first run:
 3. The model and search index are loaded into memory.
 4. The TUI opens and you can start asking questions.
 
-Subsequent launches reuse the cached models. The cache location is
-platform-dependent and determined by ``platformdirs``. If an upgrade removes
-the selected model from the catalogue, divi-ai asks you to choose again. It
-does not delete the old model files automatically; obsolete model folders can
-be removed from the cache to recover disk space.
+Subsequent launches reuse the cached models. If an upgrade removes the selected
+model from the catalogue, divi-ai asks you to choose again; obsolete model
+folders can be removed from the cache to recover disk space.
 
 Using the Chat Interface
 ------------------------
@@ -106,11 +100,10 @@ CLI Options
    Forget the saved model preference and re-prompt for selection.
 
 ``--top-k N``
-   Number of documentation chunks retrieved per query (default: 3).
-   Higher values use more of the context window.
+   Number of documentation chunks retrieved per query.
 
 ``--max-tokens N``
-   Maximum tokens the model can generate per response (default: 1024).
+   Maximum tokens the model can generate per response.
 
 ``--debug``
    Show index loading info and library messages.
@@ -137,10 +130,8 @@ Troubleshooting
              --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
              --only-binary=llama-cpp-python
 
-      Divi's dependency constraint selects a compatible version.
       ``--only-binary=llama-cpp-python`` makes pip report an error if the wheel
-      index has no compatible build instead of silently compiling that package
-      from source.
+      index has no compatible build instead of compiling from source.
 
    2. **If you must build from source**, install a C++ toolchain:
 
@@ -199,12 +190,10 @@ Typical development workflow:
 ``build`` options:
 
 ``--batch-size N``
-   Embedding batch size (default: 4). Lower it if ``build`` runs out of
-   memory; raising it embeds more chunks per batch at higher peak RAM.
+   Embedding batch size. Lower it if ``build`` runs out of memory.
 
 ``--threads N``
-   Number of threads used to index the documents (default: CPU count minus 2,
-   minimum 1).
+   Number of threads used to index the documents.
 
 ``--no-cache``
    Embed every chunk from scratch, ignoring and not writing the embedding

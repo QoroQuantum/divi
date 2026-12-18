@@ -21,12 +21,10 @@ Basic Usage
 -----------
 
 ``program_factory`` receives the backend and returns the sampling programs
-keyed by name. Each is either a program that samples its solution after
-``run()``, such as :class:`~divi.qprog.algorithms.VQE`, or a
-:class:`~divi.qprog.algorithms.TimeEvolution` with no observable. Bitstrings
-follow Divi's qubit order, where qubit ``2p`` is the alpha spin-orbital of
-spatial orbital ``p`` and ``2p + 1`` its beta partner, so ``config_filter``
-can keep only the determinants with the right electron counts:
+keyed by name, such as a :class:`~divi.qprog.algorithms.VQE`. Bitstrings follow
+Divi's qubit order, where qubit ``2p`` is the alpha spin-orbital of spatial
+orbital ``p`` and ``2p + 1`` its beta partner, so ``config_filter`` can keep
+only the determinants with the right electron counts:
 
 .. code-block:: python
 
@@ -77,47 +75,34 @@ can keep only the determinants with the right electron counts:
    for step, record in enumerate(state.records):
        print(step, record.subspace_size, f"{record.pt2_correction:.6f}")
 
-``aggregate_results()`` returns a :class:`~divi.qprog.ensembles.qsci.QSCIState`:
-``energy`` is the expectation value of the final eigenvector, a variational
-upper bound, and ``records`` holds one
-:class:`~divi.qprog.ensembles.qsci.ExpansionRecord` per expansion step, starting
-with the sampled seed. ``pt2_energy`` adds the final second-order correction and
-is not variational.
+``aggregate_results()`` returns a :class:`~divi.qprog.ensembles.qsci.QSCIState`
+whose ``records`` hold one :class:`~divi.qprog.ensembles.qsci.ExpansionRecord`
+per growth step, starting with the sampled seed.
 
 Options
 -------
 
-- **Seed.** ``max_seed_configs`` caps how many of the most frequently sampled
-  bitstrings enter the seed. ``config_filter`` drops sampled bitstrings that
-  break a symmetry, such as the wrong electron counts. It applies to the seed;
-  expansion stays in the same symmetry sector.
-- **Several programs.** Every program the factory returns contributes its
-  samples to one seed, for example time evolution at several times.
-- **Expansion.** ``n_expansions`` sets how many growth steps follow the seed
-  (``0`` is plain QSCI), ``expansion_width`` how many determinants each step
-  adds, and ``max_subspace_size`` the size at which growth stops. Growth also
-  stops once a step lowers the energy by no more than ``delta_conv``.
-- **Spin.** ``penalty`` adds a weighted square of an operator such as
-  ``S^2 - S(S+1)`` to the projected Hamiltonian, keeping the state near a target
-  spin; ``lambda_penalty`` sets its weight. Reported energies stay the
-  expectation value of the Hamiltonian alone.
+- **Seed.** ``config_filter`` drops sampled bitstrings that break a symmetry,
+  such as the wrong electron counts; ``max_seed_configs`` caps the seed.
+  Every program the factory returns contributes samples to the same seed.
+- **Expansion.** ``n_expansions``, ``expansion_width``, ``max_subspace_size``
+  and ``delta_conv`` control how far the subspace grows past the seed.
+- **Spin.** ``penalty`` and ``lambda_penalty`` keep the state near a target
+  spin, for example with ``S^2 - S(S+1)``.
 - **PT2 extrapolation.**
-  :func:`~divi.qprog.ensembles.qsci.extrapolate_pt2_to_zero` fits energy against
-  the second-order correction over ``state.records`` and returns the energy at
-  zero correction, with the fit's slope and r-squared. Restrict the fit to the
-  later records with ``n_points`` or ``max_correction``, and check the
-  r-squared before trusting the estimate.
+  :func:`~divi.qprog.ensembles.qsci.extrapolate_pt2_to_zero` fits the energy
+  against the second-order correction over ``state.records`` to estimate the
+  energy at zero correction.
+
+See :class:`~divi.qprog.ensembles.qsci.QSCI` for every option.
 
 PySCF Active-Space Solver
 -------------------------
 
 :class:`~divi.qprog.ensembles.qsci.QSCISolver` runs QSCI as the ``fcisolver`` of
 a PySCF ``mcscf.CASCI`` or ``mcscf.CASSCF``. Each call trains a
-:class:`~divi.qprog.algorithms.VQE` on the active space, seeds the subspace from
-its samples with the right electron counts, and keeps the state near the lowest
-spin those counts allow. The solver therefore sets ``config_filter`` and
-``penalty`` itself; pass other :class:`~divi.qprog.ensembles.qsci.QSCI` options
-through ``qsci_options``:
+:class:`~divi.qprog.algorithms.VQE` on the active space and runs QSCI on its
+samples:
 
 .. code-block:: python
 
@@ -140,8 +125,7 @@ through ``qsci_options``:
    casci.kernel()
    print(f"CASCI energy: {casci.e_tot:.6f} Ha")
 
-``casci.ci`` is the final :class:`~divi.qprog.ensembles.qsci.QSCIState`. The
-solver finds one state and needs restricted integrals.
+The solver finds one state and needs restricted integrals.
 
 Next Steps
 ----------

@@ -363,9 +363,8 @@ class MoleculeTransformer:
             e.g.: `[(0, 1), (1, 2), (2, 3), ...]`.
         bonds_to_transform: A subset of `atom_connectivity` that specifies the bonds to modify.
             If None, all bonds will be transformed.
-        alignment_atoms: Indices of atoms onto which to align the orientation of the resulting
-            variants of the molecule. Only useful for visualisation and debugging.
-            If None, no alignment is carried out.
+        alignment_atoms: Atoms whose fit aligns each variant to the base
+            molecule's pose. If None, every atom.
     """
 
     base_molecule: Any
@@ -489,12 +488,15 @@ class MoleculeTransformer:
                     mode,
                 )
 
-                transformed_coords = _zmatrix_to_cartesian(transformed_z_matrix)
-
-                if self.alignment_atoms is not None:
-                    transformed_coords = _kabsch_align(
-                        transformed_coords, original_coords, self.alignment_atoms
-                    )
+                transformed_coords = _kabsch_align(
+                    _zmatrix_to_cartesian(transformed_z_matrix),
+                    original_coords,
+                    (
+                        slice(None)
+                        if self.alignment_atoms is None
+                        else self.alignment_atoms
+                    ),
+                )
 
             variants[value] = _with_geometry(self.base_molecule, transformed_coords)
 

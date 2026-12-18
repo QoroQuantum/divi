@@ -635,7 +635,8 @@ class MaxWeightCycleProblem(GraphProblemBase):
     Selects node-disjoint directed cycles that maximise the product of their
     edge weights, i.e. the sum of the log-weights; the empty selection counts.
     The cost is the log-weight loss plus flow penalties weighted so that the
-    ground state is a valid cycle selection.
+    ground state is a valid cycle selection. Decoded solutions are edge indices
+    into ``metadata``.
 
     Args:
         graph: NetworkX DiGraph or RustworkX PyDiGraph with weighted edges. A

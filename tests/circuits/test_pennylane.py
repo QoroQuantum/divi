@@ -279,9 +279,8 @@ class TestQnodeToSymbolicQscript:
             TypeError,
             match=exact_match(
                 "Failed to convert QNode — the function appears to use array "
-                "parameters or numpy operations on its arguments. QNodes with "
-                "multiple array parameters are not supported. Pass a "
-                "QuantumScript with explicit sympy symbols instead."
+                "parameters or numpy operations on its arguments. "
+                + adapter._SHAPE_HINT
             ),
         ) as excinfo:
             adapter._qnode_to_symbolic_qscript(_qnode(qp, 1, circuit))

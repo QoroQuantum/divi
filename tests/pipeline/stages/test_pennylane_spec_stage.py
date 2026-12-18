@@ -235,9 +235,15 @@ class TestPennyLaneSpecStageQNodeArray:
             TypeError,
             match=exact_match(
                 "Failed to convert QNode — the function appears to use array "
-                "parameters or numpy operations on its arguments. QNodes with "
-                "multiple array parameters are not supported. Pass a "
-                "QuantumScript with explicit sympy symbols instead."
+                "parameters or numpy operations on its arguments. Automatic "
+                "conversion couldn't infer the array shape(s). This happens with "
+                "templates that need a structured multi-dimensional shape (e.g. "
+                "StronglyEntanglingLayers) or with multiple array arguments. "
+                "Declare the shapes explicitly — pass arg_shapes={'<arg>': "
+                "<shape>, ...} (to qnode_to_meta, or via CustomVQA's "
+                "arg_shapes/data) — or pass a QuantumScript with sympy symbols. "
+                "A control-flow argument, such as n_qubits in range(n_qubits), "
+                "needs a default or a closure."
             ),
         ):
             stage.expand(circuit, dummy_pipeline_env)

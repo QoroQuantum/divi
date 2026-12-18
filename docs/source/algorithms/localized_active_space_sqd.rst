@@ -20,14 +20,7 @@ The cycle repeats until the total energy converges.
 LASSQD requires the ``chem`` extra: ``pip install qoro-divi[chem]``. Build its
 input with :meth:`~divi.qprog.problems.MolecularProblem.from_molecule`, passed
 a PySCF ``gto.Mole`` or restricted mean-field object. Unlike
-:class:`~divi.qprog.algorithms.VQE`, whose problems from ``from_molecule`` must
-be closed-shell, LASSQD also takes an open-shell molecule: it runs (or reuses)
-RHF, or ROHF when ``spin`` is set on the ``gto.Mole``.
-Each macro-cycle re-optimises the orbitals in the atomic-orbital basis, so a
-:class:`~divi.qprog.problems.MolecularProblem` built from a PennyLane
-``qchem.Molecule`` or from bare integrals is rejected: neither carries one. A
-restricted DFT object (``dft.RKS``, ``dft.ROKS``) supplies starting orbitals
-only; its functional enters no energy.
+:class:`~divi.qprog.algorithms.VQE`, LASSQD also takes open-shell molecules.
 
 :class:`~divi.qprog.ensembles.lassqd.LASSQD` subclasses
 :class:`~divi.qprog.ensembles.ProgramEnsemble`; multi-round execution, progress
@@ -69,38 +62,21 @@ in CASCI.
    ensemble.run(max_rounds=2)
    print(f"Energy: {ensemble.energy:.6f} Ha")
 
-The examples on this page set fewer batches, smaller batches and fewer
-recovery iterations than :class:`~divi.qprog.ensembles.lassqd.SQDConfig`'s
-defaults (``n_batches=15``, ``batch_size=170``, ``n_recovery_iterations=6``),
-so each round diagonalises fewer and smaller subspaces.
+The examples on this page use smaller
+:class:`~divi.qprog.ensembles.lassqd.SQDConfig` budgets than its defaults, so
+each round diagonalises fewer and smaller subspaces.
 
 LUCJ, CCSD and VQE Preparation
 --------------------------------
 
-The two LUCJ preparations, ``CCSDPreparation`` and ``LinearMethodPreparation``,
-seed a one-repetition spin-unbalanced LUCJ operator from each fragment's CCSD
-amplitudes, fitted to the local interaction graph of arXiv:2512.14936, and send
-only the final computational-basis sample to ``backend``. Fragment preparations
-stay separate ensemble programs and can run in parallel. Non-finite CCSD
-amplitudes or linear-method parameters raise ``RuntimeError`` naming the
-fragment before a circuit is submitted. The LUCJ preparations fix the paper's
-topology, including its final orbital rotation and local interaction pairs.
+:class:`~divi.qprog.ensembles.lassqd.CCSDPreparation`, the default, seeds a
+LUCJ operator from each fragment's CCSD amplitudes and samples it as it is.
+:class:`~divi.qprog.ensembles.lassqd.LinearMethodPreparation` first refines it
+with ffsim's linear method, which needs the fragment's exact statevector and so
+suits only small fragments.
 
-:class:`~divi.qprog.ensembles.lassqd.CCSDPreparation`, the default, samples the
-seeded operator without optimisation or a fragment statevector: preparing a
-fragment takes one CCSD solve and no optimisation loop, then one sampling job
-per fragment per round.
-
-:class:`~divi.qprog.ensembles.lassqd.LinearMethodPreparation` follows
-arXiv:2512.14936: ffsim optimises the seeded operator with the linear method
-before the sample. It works on the fragment's exact statevector, so it is
-limited to fragments that can be simulated classically.
-
-:class:`~divi.qprog.ensembles.lassqd.VQEPreparation` runs a Divi ansatz in a
-quantum optimisation loop: pass it an optimizer, and optionally another ansatz
-(default :class:`~divi.qprog.algorithms.UCCSDAnsatz`;
-:class:`~divi.qprog.algorithms.LUCJAnsatz` or another compatible one) and
-``max_iterations`` (default 10). ``backend`` runs the expectation-value loop and
+:class:`~divi.qprog.ensembles.lassqd.VQEPreparation` instead runs a Divi ansatz
+in a quantum optimisation loop. ``backend`` runs the loop and
 ``sampling_backend`` can run the separate final SQD sample:
 
 .. skip: next
@@ -122,24 +98,14 @@ quantum optimisation loop: pass it an optimizer, and optionally another ansatz
    )
    ensemble.run(max_rounds=2)
 
-Without ``sampling_backend``, VQE optimisation and final sampling both use
-``backend``; with the LUCJ preparations it overrides ``backend`` for the one
-final sample. The configured strategy is ``ensemble.preparation``. The
-``n_layers`` keyword configures only ``VQEPreparation``; ``LASSQD`` rejects it
-with the other preparations. Set the VQE iteration count with
-``VQEPreparation(max_iterations=...)`` and the ansatz options on the ansatz
-itself, e.g. ``VQEPreparation(ansatz=LUCJAnsatz(trailing_rotation=True), ...)``.
+Without ``sampling_backend``, both use ``backend``.
 
 Explicit Fragment Specification
 --------------------------------
 
-:class:`~divi.qprog.ensembles.lassqd.FragmentSpec` names one fragment: which spatial
-orbitals belong to it and how many alpha and beta electrons are assigned to
-it. Indices refer to the mean field's canonical molecular orbitals (RHF, or ROHF
-for an open-shell molecule), not spatial positions. Fragments must be disjoint,
-carry valid electron counts, and list occupied orbitals before virtual ones,
-since the reference determinant fills orbitals in the order given. Pass known
-splits through ``active_spaces``. For the four-orbital H4 tutorial:
+A :class:`~divi.qprog.ensembles.lassqd.FragmentSpec` names one fragment: its
+molecular orbitals, occupied first, and its alpha and beta electron counts. Pass
+known splits through ``active_spaces``. For the four-orbital H4 tutorial:
 
 .. code-block:: python
 
@@ -155,28 +121,13 @@ splits through ``active_spaces``. For the four-orbital H4 tutorial:
 Automatic Fragmentation
 ------------------------
 
-:class:`~divi.qprog.ensembles.lassqd.FragmentationConfig` controls orbital
-selection, partitioning and spin.
-
-**Which orbitals.** Pass exactly one (each also exclusive with
-``active_spaces``):
-
-- ``n_active_orbitals`` — selects around the HOMO-LUMO gap.
-- ``active_orbitals`` — explicit MO columns.
-
-**Partitioning.** The default localises orbitals and merges them by coupling,
-capped by ``max_orbitals_per_fragment`` (default 4); ``coupling_threshold``
-(default ``1e-3``) prunes weak edges. ``fragment_atoms`` instead assigns each
-localised orbital to an atom-defined fragment, and rejects both knobs.
-
-**Spin.** ``local_spins`` gives signed ``2S`` values per atom-defined fragment,
-summing to the molecule's ``spin`` (zero when closed-shell). It requires
-``fragment_atoms``, since the order of automatic graph fragments is not fixed, so
-a list by position cannot name one. It cannot
-move an electron between fragments, as each fragment's electron count comes from
-the localised orbitals it receives; for a broken-symmetry open-shell singlet, or
-to choose which fragment carries a charge, use explicit
-:class:`~divi.qprog.ensembles.lassqd.FragmentSpec` entries.
+:class:`~divi.qprog.ensembles.lassqd.FragmentationConfig` can instead choose
+the active orbitals (``n_active_orbitals`` around the HOMO-LUMO gap, or explicit
+``active_orbitals``), localise them and split them into fragments by orbital
+coupling or by atom (``fragment_atoms``). ``local_spins`` sets each atom-defined
+fragment's spin but cannot move an electron between fragments; for a
+broken-symmetry open-shell singlet, or to choose which fragment carries a
+charge, use explicit :class:`~divi.qprog.ensembles.lassqd.FragmentSpec` entries.
 
 .. code-block:: python
 
@@ -190,24 +141,16 @@ to choose which fragment carries a charge, use explicit
 Open-Shell Molecules
 --------------------
 
-Radicals, ions and high-spin ground states take a closed-shell core: the ``2S``
-singly occupied orbitals, the highest occupied ones in ROHF order, must all be
-active, and the fragments' ``n_alpha - n_beta`` must sum to ``spin``. Build the
-molecule with a non-negative ``spin``; unrestricted mean fields (UHF, UKS) are
-rejected.
+Radicals, ions and high-spin ground states take a closed-shell core: every
+singly occupied orbital must be in the active space. Build the molecule with
+``spin`` set; unrestricted mean fields are not supported. For a mostly singly
+occupied active space, name it with ``active_orbitals``, since
+``n_active_orbitals`` takes as many occupied orbitals as virtual ones.
 
-Automatic fragmentation localises the singly occupied orbitals apart from the
-doubly occupied ones and gives each fragment one unpaired electron per singly
-occupied orbital it holds, unless ``local_spins`` sets otherwise.
-``n_active_orbitals`` takes as many occupied orbitals as virtual ones, so name a
-mostly singly occupied active space with ``active_orbitals``.
-
-A run samples the molecule's own ``S_z``. After a single-fragment run with
-``SQDConfig.states`` set,
-:meth:`~divi.qprog.ensembles.lassqd.LASSQD.spin_flip_states` reaches the states one alpha
-electron lower: it moves one electron from alpha to beta in the final
-subspace's significant strings and diagonalises once. The singlets of triplet
-O2 then come from the same subspace as its ``M_S = 0`` triplet component:
+A run samples the molecule's own ``S_z``.
+:meth:`~divi.qprog.ensembles.lassqd.LASSQD.spin_flip_states` reaches the states
+one alpha electron lower, so the singlets of triplet O2 come from the same
+subspace as its ``M_S = 0`` triplet component:
 
 .. skip: next
 
@@ -216,10 +159,8 @@ O2 then come from the same subspace as its ``M_S = 0`` triplet component:
    states = ensemble.spin_flip_states({1: 2, 3: 1})
    gap = states[(1, 0)].energy - states[(3, 0)].energy
 
-``SQDConfig(spin_closure=True)`` adds, after recovery, every determinant that
-shares a significant determinant's spatial occupation and ``S_z``, so
-open-shell spin states are complete in the subspace. The added determinants
-enlarge the subspace; ``max_dim`` bounds it.
+``SQDConfig(spin_closure=True)`` completes open-shell spin states in the
+subspace.
 
 .. code-block:: python
 
@@ -251,33 +192,15 @@ Rounds Are Macro-Cycles
 
 One round prepares and samples every fragment, runs SQD recovery, reassembles
 the RDM and optimises the orbitals. ``run(max_rounds=N)`` caps macro-cycles;
-``None`` runs until consecutive energies differ by less than
-``energy_tol`` (default ``1e-6`` Ha) and that round's orbital solve converged,
-meaning its orbital-gradient norm is at most ``sqrt(energy_tol)``
-(:attr:`~divi.qprog.ensembles.lassqd.LASSQDRoundReport.orbital_converged`).
-Before stopping, the lowest-state orbital updates check the orbital Hessian and,
-at a saddle point, step off it and continue. Key results:
+``None`` runs until the energy and the orbital solve converge, at the
+``energy_tol`` set on :class:`~divi.qprog.ensembles.lassqd.LASSQD`.
 
-- ``ensemble.energy`` — the converged (or latest) total energy.
-- ``ensemble.best_energy`` — the lowest energy over all rounds, since a later
-  round can be higher.
-- ``ensemble.workflow_state`` — orbitals, fragment states, and current/previous
-  energies.
-- ``ensemble.energy_history`` — the total energy after each round.
-- ``ensemble.round_history`` — program count, circuit and backend-runtime
-  deltas, and elapsed wall time.
-- ``ensemble.round_reports`` — energy change, SQD subspace sizes, orbital-solve
-  diagnostics, and timings. ``report.summary()`` renders one line.
-- ``ensemble.stop_reason`` — a
-  :class:`~divi.qprog.ensembles.WorkflowStatus`: ``COMPLETE``, ``MAX_ROUNDS``,
-  ``FAILED``, or ``CANCELLED``. ``COMPLETE`` means the energy stopped *changing*, not that it
-  is accurate.
-
-When a fragment's recovered subspace holds a single determinant, the workflow
-warns that the round captured no correlation energy for that fragment.
-
-Reports are recorded after reduction, so an interrupted reduction can appear in
-``round_history`` without a report. Lifecycle and cancellation are in
+Read results from ``ensemble.energy`` (the latest total energy),
+``ensemble.best_energy`` (the lowest over all rounds, since a later round can be
+higher), ``ensemble.energy_history`` and ``ensemble.round_reports``, whose
+``report.summary()`` renders one line per round. A ``stop_reason`` of
+``COMPLETE`` means the energy stopped *changing*, not that it is accurate.
+Lifecycle and cancellation are in
 :doc:`../execution_workflows/program_ensembles`.
 
 .. _lassqd-orbital-update:
@@ -286,27 +209,20 @@ Orbital Update
 ----------------
 
 Each macro-cycle ends by re-optimising the orbitals against the reassembled
-active-space RDM. ``orbital_update`` selects the solver:
+active-space RDM. ``orbital_update`` selects how:
 
-- :class:`~divi.qprog.ensembles.lassqd.SecondOrderOrbitalUpdate` (default) takes PySCF
-  CIAH augmented-Hessian steps, with Hessian-vector products from finite
-  differences of the analytic orbital gradient. ``max_iterations`` (default 50)
-  caps the steps per macro-cycle.
-- :class:`~divi.qprog.ensembles.lassqd.LBFGSOrbitalUpdate` minimises with SciPy's
-  L-BFGS-B. ``max_iterations`` defaults to ``None``, which leaves SciPy's own
-  cap.
-- :class:`~divi.qprog.ensembles.lassqd.FixedOrbitals` keeps the orbitals as they are,
-  so each round's energy is that of the recovered state on fixed orbitals, as in
-  CASCI.
-- :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate` optimises the
-  orbitals and the states together for a weighted average of the states
-  ``SQDConfig.states`` requests, as state-averaged CASSCF does
-  (:ref:`lassqd-excited-states`).
+- :class:`~divi.qprog.ensembles.lassqd.SecondOrderOrbitalUpdate` (default) uses
+  PySCF's second-order CIAH solver.
+- :class:`~divi.qprog.ensembles.lassqd.LBFGSOrbitalUpdate` uses SciPy's
+  L-BFGS-B.
+- :class:`~divi.qprog.ensembles.lassqd.FixedOrbitals` keeps the orbitals as they
+  are, as in CASCI.
+- :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate` relaxes the
+  orbitals for a weighted average of the states ``SQDConfig.states`` requests,
+  as state-averaged CASSCF does (:ref:`lassqd-excited-states`).
 
-A capped solve returns its best orbitals and reports the round as not
-converged, which blocks completion. Iteration count, gradient norm and
-convergence flag per round are in ``ensemble.round_reports``; the solver is
-``ensemble.orbital_update``.
+A solve that hits its iteration cap reports the round as not converged, which
+blocks completion.
 
 .. _lassqd-excited-states:
 
@@ -351,30 +267,13 @@ orbitals. A singlet–triplet gap:
 
 - **Labels.** ``electronic_states`` maps ``(multiplicity, index)`` to an
   :class:`~divi.qprog.ensembles.lassqd.ElectronicState`, ordered by energy:
-  S0 is ``(1, 0)``, S1 ``(1, 1)``, T1 ``(3, 0)``. Indices are fixed by energy
-  order after the first round's orbital update; later rounds keep each label
-  with the same state, matched by CI-vector overlap, even when states cross.
-  Across two fragments, labels follow energy order every round.
-- **Orbitals.**
-  :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate` relaxes the
-  orbitals for a weighted average of the states (default: each root equally, a
-  triplet counting once), as SA-CASSCF does.
-  :class:`~divi.qprog.ensembles.lassqd.FixedOrbitals` keeps the input orbitals.
-  The other updates relax for the lowest state only and warn.
-- **Symmetry.** With ``symmetry=True`` on the molecule (or symmetry-adapted
-  orbitals in the mean field), state-averaged orbitals keep the abelian point
-  group PySCF works in: the molecule's own group when abelian, D2h or C2v for a
-  linear molecule, otherwise the largest abelian subgroup (NH3 keeps Cs). A
-  solve that breaks the group warns.
-- **Energies.** ``energy`` is the lowest requested state's, of whichever spin.
-  Under state averaging the macro-cycle converges on the average, reported as
-  each round's ``averaged_energy``.
+  S0 is ``(1, 0)``, S1 ``(1, 1)``, T1 ``(3, 0)``.
+- **Orbitals.** Use
+  :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate`, as above, or
+  :class:`~divi.qprog.ensembles.lassqd.FixedOrbitals` to compare with CASCI. The
+  other updates relax for the lowest state only and warn.
 - **Coverage.** The circuit samples the ground state, so excited states rely on
   the default extension, ``"auto"`` (singles).
-- **Spin.** ``lambda_penalty`` targets each multiplicity. A root nearer another
-  spin is left out with a warning, so a short subspace returns fewer states than
-  requested. Each state reports its ``spin_square``, and a warning names any
-  that misses.
 - **Fragments.** One fragment supports everything above. Two fragments are
   covered in :ref:`lassqd-states-across-fragments`; more are rejected.
 
@@ -423,30 +322,18 @@ active-space Hamiltonian on the round's orbitals:
    for label, state in dimer.electronic_states.items():
        print(label, f"{state.energy:.6f}", f"CT {state.charge_transfer:.3f}")
 
-- **Accuracy.** The states are variational within the products kept, so they
-  are limited by how far electrons may move between fragments, how many
-  multiplets each fragment keeps, and how much of each fragment's space its
-  samples reach. The workflow warns about each when it can raise the states.
-- **Close contact.** ``SQDConfig.fragment_hops=2`` also moves two electrons.
-  With one hop, the workflow suggests two
-  when the lowest state has noticeable charge-transfer weight.
-- **Fragment multiplets.** ``SQDConfig.fragment_roots`` caps how many of each
-  fragment's lowest multiplets per electron count enter the products. The
-  default takes all, or fewer when there would be too many products to mix
-  densely. Leaving multiplets out can only raise the states, the lowest
-  included, and warns.
-- **Charge transfer.** A state's ``charge_transfer`` is its weight on products
-  with an electron moved between fragments, in either direction. Between bonded
-  fragments it also counts covalent sharing.
-- **Orbitals.** ``StateAveragedOrbitalUpdate`` is rejected. The other updates
-  relax for the lowest state, so excited states miss their orbital relaxation.
-- **Results.** ``electronic_states`` holds the energies, ``spin_square`` and
-  ``charge_transfer``. ``state_wavefunctions``, ``transition_properties`` and
-  ``nevpt2`` need a single fragment and raise otherwise.
-- **Cost.** The products are mixed densely and each fragment's multiplets are
-  held as full-space CI vectors. A fragment past
-  16384 determinants at one of its electron counts is rejected, and a round
-  estimated to need more than ``mol.max_memory`` raises ``MemoryError``.
+- **Accuracy.** The states are variational within the products kept, and the
+  workflow warns when a limit could raise them. ``SQDConfig.fragment_hops=2``
+  also moves two electrons, which close contact can need, and
+  ``SQDConfig.fragment_roots`` limits the multiplets kept per fragment.
+- **Charge transfer.** Each state's ``charge_transfer`` is its weight on
+  products with an electron moved between fragments.
+- **Orbitals.** ``StateAveragedOrbitalUpdate`` is not supported, so excited
+  states miss their orbital relaxation.
+- **Results.** ``state_wavefunctions``, ``transition_properties`` and ``nevpt2``
+  need a single fragment.
+- **Cost.** The products are mixed densely, so fragments past 16384
+  determinants are rejected.
 
 Wave Functions and Transitions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -462,26 +349,19 @@ last completed round:
    transition = ensemble.transition_properties()[((1, 0), (1, 1))]
    print(f"S0 -> S1: f = {transition.oscillator_strength:.3f}")
 
-- **States.** :meth:`~divi.qprog.ensembles.lassqd.LASSQD.state_wavefunctions` returns
-  a :class:`~divi.qprog.ensembles.lassqd.StateWavefunction` per state, in
-  ``electronic_states`` order: CI amplitudes over the subspace's alpha and beta
-  strings and spin-traced 1- and 2-RDMs in PySCF's convention, all in the
-  wave function's ``active_orbitals``. ``core_orbitals`` holds the doubly
-  occupied orbitals outside the active space.
+- **States.** :meth:`~divi.qprog.ensembles.lassqd.LASSQD.state_wavefunctions`
+  returns a :class:`~divi.qprog.ensembles.lassqd.StateWavefunction` per state,
+  with its CI amplitudes and RDMs.
 - **Transitions.** :meth:`~divi.qprog.ensembles.lassqd.LASSQD.transition_properties`
-  returns a :class:`~divi.qprog.ensembles.lassqd.StateTransition` for every pair
-  of states of one multiplicity, keyed ``(initial, final)`` with the lower state
-  first, so a crossing reorders the key. Each holds the transition 1-RDM,
-  transition dipole, oscillator strength ``2/3 ΔE |μ|²`` and natural transition
-  orbitals. Pairs of different multiplicities have no spin-free transition and
-  are left out. The dipole's sign follows the states' arbitrary phases; its
-  length does not.
+  returns a :class:`~divi.qprog.ensembles.lassqd.StateTransition` for each pair
+  of states of one multiplicity, with the transition dipole, oscillator strength
+  and natural transition orbitals.
 
 Dynamic Correlation
 ~~~~~~~~~~~~~~~~~~~
 
-:meth:`~divi.qprog.ensembles.lassqd.LASSQD.nevpt2` adds dynamic correlation to second order, with
-PySCF's strongly contracted NEVPT2 on each state at the final orbitals:
+:meth:`~divi.qprog.ensembles.lassqd.LASSQD.nevpt2` adds dynamic correlation to
+second order, with PySCF's strongly contracted NEVPT2 on each state:
 
 .. code-block:: python
 
@@ -491,29 +371,19 @@ PySCF's strongly contracted NEVPT2 on each state at the final orbitals:
        for label, state in ensemble.electronic_states.items()
    }
 
-- **State-specific.** Each state is corrected on its own, as PySCF's
-  ``mrpt.NEVPT`` does, so states close in energy that mix under the correction
-  are not captured.
-- **Order.** The correction can reorder states, a bright state dropping below a
-  dark one, while the keys keep the uncorrected labels.
-- **Degenerate sets.** Each component of an exactly degenerate set is an
-  arbitrary mixture, and the state-specific correction depends on the mixture.
-- **Classical active-space sizes.** PySCF needs each state's CI vector over the
-  whole active space, which grows as the product of the alpha and beta string
-  counts. The method
-  raises ``MemoryError`` when one vector exceeds ``mol.max_memory``.
-- **Open shells** are corrected the same way, from the ROHF-based states.
+Each state is corrected on its own, so states close in energy that mix under
+the correction are not captured, and each component of an exactly degenerate
+set depends on an arbitrary mixture. PySCF needs each state's CI vector over the
+whole active space, so memory limits it as in classical CASCI.
 
-Wave functions, transitions and NEVPT2 each re-solve the final subspace at the
-final orbitals on every call. The subspace is saved with the checkpoint, so all
-three work after :meth:`~divi.qprog.ensembles.ProgramEnsemble.restore_state`.
+Wave functions, transitions and NEVPT2 also work after
+:meth:`~divi.qprog.ensembles.ProgramEnsemble.restore_state`.
 
 Solvent
 ~~~~~~~
 
-``solvent`` places the molecule in a PySCF continuum model (ddCOSMO, ddPCM, PCM
-in any variant, or SMD) built on the same molecule, with its dielectric constant
-set or, for SMD, its solvent named:
+``solvent`` places the molecule in a PySCF continuum model built on the same
+molecule:
 
 .. code-block:: python
 
@@ -553,44 +423,29 @@ set or, for SMD, its solvent named:
    }
 
 - **Equilibrium field.** Each round adds the reaction field of the previous
-  round's lowest requested state density to the one-electron Hamiltonian, so
-  field, orbitals and CI converge together, as self-consistent ddCOSMO- or
-  PCM-CASSCF does. The first round has no field, so the first ``energy_history``
-  entry is the gas-phase energy. Every energy includes the solvation energy and
-  is no variational bound; ``best_energy`` is then the last round's.
-- **Which density.** The lowest requested state's, also under
-  :class:`~divi.qprog.ensembles.lassqd.StateAveragedOrbitalUpdate`, where
-  PySCF's state-averaged CASSCF uses the averaged density. It sets the field
-  for all states.
+  round's lowest-state density, so field, orbitals and CI converge together, as
+  self-consistent solvated CASSCF does. The first round has no field, so the
+  first ``energy_history`` entry is the gas-phase energy.
 - **Vertical excitations.** Excited states sit in the lowest state's
-  equilibrium field. :meth:`~divi.qprog.ensembles.lassqd.LASSQD.nonequilibrium_corrections`
-  adds the solvent's fast, electronic part answering each state's density
-  change at the optical dielectric constant, ``optical_eps`` (default 1.78). The correction
-  is first order, without relaxation of the state in that response.
+  equilibrium field.
+  :meth:`~divi.qprog.ensembles.lassqd.LASSQD.nonequilibrium_corrections` adds
+  the solvent's fast, electronic response to each state's density change.
 - **What the model covers.** ddCOSMO and PCM are electrostatics only; SMD adds
-  its cavitation and dispersion term. :meth:`~divi.qprog.ensembles.lassqd.LASSQD.nevpt2`
-  corrects the states in the converged field without feeding its correlated
-  density back into it.
-- **Comparing with PySCF.** PySCF's ddCOSMO- or PCM-CASSCF builds the field
-  from intermediate densities rather than its converged one, so its energy can
-  differ.
-- **Checkpoints** keep the field, so a resumed run continues from it; one
-  written with other solvent settings is refused. LASSQD works on a copy of the
-  solvent model and leaves the one passed in untouched.
+  its cavitation and dispersion term.
+- **Comparing with PySCF.** PySCF's solvated CASSCF builds its field from
+  intermediate densities, so its energy can differ.
+- **Checkpoints** keep the field, so a resumed run continues from it.
 
 .. _lassqd-accuracy-characteristics:
 
 Accuracy Characteristics
 --------------------------
 
-**The energy is a variational upper bound.** Reassembling the per-fragment RDMs
-reproduces the RDMs of a product of fragment states, including the
-cross-fragment Coulomb and exchange blocks, so ``energy`` is a genuine
-expectation value and cannot fall below the exact CASSCF minimum for the same
-active space, or FCI in the full basis. It can fall below CASCI on the original
-fixed orbitals, because LASSQD re-optimises the orbitals; CASCI is therefore not
-a bound on it. In a ``solvent`` the energy adds a solvation energy and is no
-bound.
+**The energy is a variational upper bound.** ``energy`` is a genuine
+expectation value of a product of fragment states, so it cannot fall below the
+exact CASSCF minimum for the same active space, or FCI in the full basis. It can
+fall below CASCI on the original fixed orbitals, because LASSQD re-optimises the
+orbitals. In a ``solvent`` the energy adds a solvation energy and is no bound.
 
 **What fragmenting costs is inter-fragment correlation.** A product of fragment
 states cannot describe correlation *between* fragments.
@@ -602,10 +457,9 @@ Carrying Configurations Between Iterations and Rounds
 
 Without retention, each recovery iteration diagonalises only the configurations
 it just sampled, so a determinant found early is lost when sampling moves on.
-``carryover_cutoff`` keeps the determinants of the winning batch whose
-coefficient exceeds that fraction of the largest, and extends later iterations'
-subspaces with them (arXiv:2512.14936). It defaults to ``1e-5``; ``None`` gives
-conventional SQD and turns retention off within and across rounds:
+``carryover_cutoff`` keeps the significant determinants of the winning batch
+and extends later iterations' subspaces with them (arXiv:2512.14936); ``None``
+gives conventional SQD:
 
 .. code-block:: python
 
@@ -621,20 +475,13 @@ conventional SQD and turns retention off within and across rounds:
 
 Alpha and beta halves are retained separately and the subspace is rebuilt as
 their product, which reintroduces determinant *combinations* never sampled
-together. Strings are ranked by marginal weight over the whole subspace, not
-only over determinants that cleared the cutoff.
-
-``max_carryover`` caps retained strings per spin sector, and ``max_dim`` caps
-each sector outright; see :class:`~divi.qprog.ensembles.lassqd.SQDConfig` for
-the resulting subspace bounds:
+together. ``max_carryover`` and ``max_dim`` cap the retained strings per spin
+sector:
 
 .. code-block:: python
 
    # At most 12 alpha x 12 beta = 144 determinants per batch, whatever the budget.
    config = SQDConfig(carryover_cutoff=1e-2, max_dim=12)
-
-When a cap binds, strings are kept in priority order: reference, then carried by
-descending weight, then this batch's halves by descending sample count.
 
 .. warning::
 
@@ -642,19 +489,9 @@ descending weight, then this batch's halves by descending sample count.
    their alpha × beta product, grows with the square of their number. Past 16384
    determinants a failed eigenvalue solve has no dense fallback.
 
-Retention also crosses macro-cycles: the strings retained from a fragment's best
-result seed the first recovery iteration of its next round, then the cutoff
-decides again. Every round re-optimises the orbitals, so carried strings are
-first mapped into the new basis through the atomic-orbital overlap of the old
-and new orbitals. A determinant in one basis is a superposition in another, so
-the mapping keeps the nearest one: each new orbital takes the occupation of one
-old orbital. ``carryover_mapping`` chooses the pairing:
-
-- ``'assignment'`` (default) pairs old and new orbitals one-to-one by maximum
-  total overlap, so every carried string keeps its electron count.
-- ``'argmax'`` gives each new orbital the old orbital it overlaps most. Two new
-  orbitals can then share an old one; strings whose electron count that changes
-  are dropped.
+Retention also crosses macro-cycles: a fragment's best retained strings seed its
+next round, mapped into the new orbitals. ``carryover_mapping`` chooses the
+pairing of old and new orbitals:
 
 .. code-block:: python
 
@@ -665,32 +502,20 @@ old orbital. ``carryover_mapping`` chooses the pairing:
 Guaranteeing a Floor, and Stopping Early
 ------------------------------------------
 
-Each batch samples at most ``batch_size`` alpha and beta half-strings, so its
-subspace holds at most ``batch_size**2`` determinants. The ``n_batches``
-subspaces compete rather than pool.
+Each batch holds at most ``batch_size**2`` determinants, and the ``n_batches``
+subspaces compete rather than pool. Further
+:class:`~divi.qprog.ensembles.lassqd.SQDConfig` options extend the subspace, fix
+which determinants it keeps, and end recovery early:
 
-Further :class:`~divi.qprog.ensembles.lassqd.SQDConfig` options extend the
-subspace, fix which determinants it keeps, and end recovery early.
-
-``extension`` defaults to ``"auto"``, which runs ``"singles"`` (Ext-SQD,
-arXiv:2411.00468): once per round, every significant string gains those one
-electron move away. ``"doubles"`` also adds two-electron moves. Fragments over
-16384 determinants must set ``max_dim``, checked before any circuit runs.
-``extension=None`` gives plain SQD.
-
-``include_reference`` (on by default) keeps the fragment's aufbau reference
-determinant in every batch, so a fragment's SQD energy cannot land above
-its own reference. Turn it off to make the subspace exactly what was sampled.
-
-``symmetrize_spin`` pools the alpha and beta halves, so a sampled ``|1001>``
-also offers ``|0110>`` and both singlet and triplet combinations can form.
-Ignored on spin-polarised fragments, where exchanging the sectors is not a
-symmetry.
-
-``recovery_energy_tol`` and ``recovery_occupancies_tol`` end a fragment's
-recovery once both its energy and orbital occupancies stop moving. Both default
-to ``0.0``, so recovery spends every iteration unless you opt in. Neither is
-``LASSQD``'s own ``energy_tol``, which ends the macro-cycle.
+- ``extension`` adds determinants the circuit under-samples, by default the
+  one-electron moves of each significant string (Ext-SQD, arXiv:2411.00468);
+  ``None`` gives plain SQD.
+- ``include_reference`` keeps the fragment's reference determinant in every
+  batch, so its SQD energy cannot land above its own reference.
+- ``symmetrize_spin`` pools the alpha and beta halves, so a sampled ``|1001>``
+  also offers ``|0110>``.
+- ``recovery_energy_tol`` and ``recovery_occupancies_tol`` end a fragment's
+  recovery early once its energy and orbital occupancies stop moving.
 
 Next Steps
 ------------

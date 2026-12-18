@@ -209,8 +209,9 @@ class SolutionSamplingMixin(_SamplingMixinBase):
         near ``+1`` mark wires that agree across the distribution, near ``-1``
         wires that disagree, and near ``0`` wires the state leaves undecided.
 
-        Index ``i`` refers to qubit ``i`` of the measured bitstrings, so for a
-        graph problem it is the wire label at that position.
+        Index ``i`` refers to qubit ``i`` of the measured bitstrings, slack and
+        ancilla qubits included, so for a graph problem it is the wire label at
+        that position.
 
         Returns:
             npt.NDArray[np.float64]: Symmetric ``(n_wires, n_wires)`` matrix

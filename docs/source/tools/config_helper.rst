@@ -115,14 +115,9 @@ file is reported on the first screen and replaced on save.
 How QoroService Uses It
 -----------------------
 
-* Each saved section is the default for the argument of the same name; a
-  config you pass replaces it.
-* ``use_saved_defaults=False``, or passing all three configs, skips the file.
-* With no saved ``job_config``, the target is ``qoro_maestro``.
-* The sections in use are logged at INFO (see
-  :func:`divi.reporting.enable_logging`).
-* An unreadable file, or a target your key can no longer use, raises a
-  ``ValueError`` naming the file.
+Each saved section is the default for the ``QoroService`` argument of the same
+name; a config you pass replaces it, and ``use_saved_defaults=False`` skips the
+file. See :class:`~divi.backends.QoroService` for the details.
 
 To change one saved value:
 

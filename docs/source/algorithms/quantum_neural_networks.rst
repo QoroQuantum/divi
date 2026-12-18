@@ -19,11 +19,6 @@ you** from two composable pieces:
 - an :class:`~divi.qprog.algorithms.Ansatz` — the *trainable* layer. Any Divi
   ansatz works; its parameters are the weights the optimizer updates.
 
-Data parameters and weights remain disjoint. In unsupervised mode, the pipeline
-reduces per-sample expectations directly. With labels, ``loss_fn`` first turns
-each prediction-label pair into a loss, then ``loss_reduction`` aggregates it.
-The optimizer sees one scalar per weight candidate, never the data axis.
-
 Quick Start
 -----------
 
@@ -40,8 +35,7 @@ Train a tiny 2-qubit classifier on four labelled samples:
 
    n_qubits = 2
 
-   # Two loose clusters: (n_samples, n_features). n_features must equal
-   # feature_map.n_params(n_qubits).
+   # Two loose clusters: (n_samples, n_features).
    X_train = np.array([[0.1, 0.2], [0.3, 0.5], [2.0, 2.1], [2.3, 2.4]])
    y_train = np.array([-1.0, -1.0, 1.0, 1.0])
 
@@ -64,35 +58,23 @@ Train a tiny 2-qubit classifier on four labelled samples:
        seed=1997,
    )
 
-   # QNNs return their answer as the trained weights, so the solution-sampling
-   # "final computation" step that combinatorial VQAs use is unnecessary.
+   # The trained weights are the answer, so skip the solution-sampling step.
    program.run(perform_final_computation=False)
 
    print(f"Best loss: {program.best_loss:.4f}")
    best_weights = program.best_params
 
-The optimizer view (:attr:`~divi.qprog.VariationalQuantumAlgorithm.best_params`)
-contains only the **weights** —
-``ansatz.n_params_per_layer(n_qubits) * n_layers`` of them. The feature columns
-never appear in the parameter vector.
-
-The training history is in ``losses_history`` and ``min_losses_per_iteration``;
-see :ref:`reading results <reading-results>` in core concepts.
-
-Progress is rendered for each run in a terminal or Jupyter; see
-:ref:`logging in batch jobs <reporting-without-a-terminal>` otherwise.
+:attr:`~divi.qprog.VariationalQuantumAlgorithm.best_params` holds only the
+**weights**; the feature columns never appear in it. See
+:ref:`reading results <reading-results>` for the loss history.
 
 Inference
 ---------
 
 After ``run()``, score a fresh feature batch with
-:meth:`~divi.qprog.mixins.DataBindingMixin.predict`. It binds each row's
-features with the trained weights, estimates the cost observable per sample, and
-returns a class label: one of the two training labels for the default
-squared-error loss, otherwise the sign of the score. For continuous / regression
-output — or to apply a custom threshold — pass ``return_scores=True`` to get the
-raw ``⟨H⟩`` value per sample instead.  Either
-way ``predict`` returns a ``numpy.ndarray`` of shape ``(n_samples,)``:
+:meth:`~divi.qprog.mixins.DataBindingMixin.predict`. It returns a class label
+per row, or the raw ``⟨H⟩`` scores with ``return_scores=True`` (for regression
+or your own threshold):
 
 .. invisible-code-block: python
 
@@ -122,19 +104,8 @@ way ``predict`` returns a ``numpy.ndarray`` of shape ``(n_samples,)``:
    labels = program.predict(X_new, params=trained_weights)   # {-1, +1} per row
    scores = program.predict(X_new, params=trained_weights, return_scores=True)  # raw ⟨H⟩ per row
 
-When called after training, ``params`` defaults to ``best_params``. Pass
-``return_scores=True`` to :meth:`~divi.qprog.mixins.DataBindingMixin.predict` for the
-continuous scores if you want to apply your own decision threshold. The same method is
-available on :class:`~divi.qprog.algorithms.CustomVQA` when it has a data axis.
-
-**Regression use.** ``return_scores=True`` returns the raw ⟨H⟩ value per sample —
-a continuous output in the observable's readout range.  For the default all-qubit
-parity observable (``Z ⊗ Z ⊗ … ⊗ Z``) that range is ``[-1, 1]``.  A
-`Fitted Bias`_ shifts the readout.
-
-**Low-dimensional inputs.** A custom
-:class:`~divi.qprog.algorithms.FeatureMap` subclass can map fewer inputs to more
-qubits; see `Feature Maps`_.
+The same method is available on :class:`~divi.qprog.algorithms.CustomVQA` when
+it has a data axis.
 
 Feature Maps
 ------------
@@ -142,51 +113,33 @@ Feature Maps
 A feature map encodes a feature vector into a parametric circuit. Built-in maps:
 
 - :class:`~divi.qprog.algorithms.AngleEmbedding` — one single-qubit rotation per
-  feature, ``R(x_i)`` on qubit ``i``. Choose the axis with
-  ``rotation="X" | "Y" | "Z"`` (default ``"Y"``).
+  feature.
 - :class:`~divi.qprog.algorithms.ZZFeatureMap` — the ZZ entangling encoding of
-  Havlíček et al. (Hadamards, ``RZ(2·x_i)`` per qubit, then
-  ``RZZ(2·(π−x_i)(π−x_j))`` over an entangling layout). Select the pair pattern
-  with ``entangling_layout="linear" | "circular" | "all-to-all"``. Requires at
-  least two qubits.
+  Havlíček et al.; needs at least two qubits.
 
-Both built-in maps consume **one feature per qubit**, so ``feature_batch`` must
-have ``n_qubits`` columns. More generally, its column count must equal
-``feature_map.n_params(n_qubits)``; a mismatch raises ``ValueError`` at
-construction. Feature maps are *not* layered — a single application encodes the
-vector once, and the ansatz is applied after it. To write your own encoding,
-subclass :class:`~divi.qprog.algorithms.FeatureMap` and implement ``n_params``
-and ``build``. Data re-uploading (interleaving encoding with trainable layers)
-needs your own circuit: use ``CustomVQA`` with data binding
+To write your own encoding, subclass
+:class:`~divi.qprog.algorithms.FeatureMap`. Feature maps are not layered, so
+data re-uploading (interleaving encoding with trainable layers) needs your own
+circuit: use ``CustomVQA`` with data binding
 (:doc:`../execution_workflows/framework_integration`).
 
 The Observable and the Loss
 ---------------------------
 
-``observable`` produces one prediction per sample, as a
-:class:`~qiskit.quantum_info.SparsePauliOp` acting on ``n_qubits`` qubits. It
-defaults to the all-qubit parity ``Z ⊗ Z ⊗ … ⊗ Z``, which gives a single
-readout in ``[-1, 1]`` informed by every qubit. Pass your own to change the
-readout, e.g. ``SparsePauliOp.from_list([("ZI", 1.0)])`` to read a single qubit.
+``observable`` produces one prediction per sample. It defaults to the all-qubit
+parity ``Z ⊗ Z ⊗ … ⊗ Z``, a single readout in ``[-1, 1]``; pass a
+:class:`~qiskit.quantum_info.SparsePauliOp` such as
+``SparsePauliOp.from_list([("ZI", 1.0)])`` to read a single qubit instead.
 Unsupervised mode minimises this expectation directly; supervised mode compares
-it with each label through ``loss_fn``.
-
-``loss_reduction`` aggregates per-sample expectations in unsupervised mode and
-per-sample losses in supervised mode:
-
-- ``"mean"`` (default) — average over the batch.
-- ``"sum"`` — total over the batch.
-- a callable ``np.ndarray (n_samples,) -> float`` — any custom aggregation.
+it with each label through ``loss_fn``, and ``loss_reduction`` aggregates the
+per-sample values.
 
 Supervised Loss and Readout
 ---------------------------
 
-The quick start passes ``labels`` with shape ``(n_samples,)``, aligned with
-``feature_batch``'s rows. Each sample's prediction — the cost observable's
-expectation value, in ``[-1, 1]`` for the default parity observable — is
-compared to its label by ``loss_fn``, and those per-sample losses are then
-aggregated by ``loss_reduction``. The default ``loss_fn="squared_error"`` with
-the default ``"mean"`` reduction is mean-squared error:
+With ``labels``, each sample's prediction is compared to its label by
+``loss_fn``. The default squared error with the default ``"mean"`` reduction is
+mean-squared error:
 
 .. code-block:: python
 
@@ -219,10 +172,6 @@ the default ``"mean"`` reduction is mean-squared error:
    )
    clf.run(perform_final_computation=False)
 
-``observable`` must be a single :class:`~qiskit.quantum_info.SparsePauliOp`;
-a list raises ``TypeError``. A multi-term ``SparsePauliOp`` is evaluated
-together and its weighted sum is the one scalar prediction per sample.
-
 For multi-class problems, train one QNN per class on ``+1`` (this class) versus
 ``-1`` (all others) labels, score a batch with each via
 ``predict(X, return_scores=True)``, and take the class with the highest score.
@@ -234,21 +183,12 @@ For multi-class problems, train one QNN per class on ``+1`` (this class) versus
 Fitted Bias
 -----------
 
-Pass ``fit_bias=True`` to add a classical bias ``b`` to every prediction, so
-each sample predicts ``⟨H⟩ + b``, where ``⟨H⟩`` is the observable's expectation
-including any constant term. It lets the readout reach labels outside the
-observable's range, e.g. ``2`` / ``3`` labels with a ``[-1, 1]`` observable:
-the bias shifts the readout window, whose width stays that of the
-observable's range.
-
-``b`` is **not** an optimizer parameter. For squared error it has a closed
-form: every cost evaluation uses ``mean(labels - ⟨H⟩)`` over the batch, the
-optimal ``b`` for the current weights, and
-``best_params`` still holds only the weights. ``fit_bias`` therefore requires
-``labels`` for at least two samples, ``loss_fn="squared_error"``, and
-``loss_reduction="mean"`` or ``"sum"``; any other combination raises
-``ValueError``. With a single sample the bias would absorb the whole error and
-the loss would always be zero.
+Pass ``fit_bias=True`` to add a classical bias ``b`` to every prediction. It
+lets the readout reach labels outside the observable's range, e.g. ``2`` /
+``3`` labels with a ``[-1, 1]`` observable: the bias shifts the readout window
+but does not widen it. ``b`` is set in closed form rather than optimised, so
+``best_params`` still holds only the weights. See the
+:class:`~divi.qprog.algorithms.QNN` ``fit_bias`` argument for what it requires.
 
 .. code-block:: python
 
@@ -287,56 +227,28 @@ the loss would always be zero.
    classes = biased.predict(X_train)                     # 2 or 3 per row
 
 :attr:`~divi.qprog.mixins.DataBindingMixin.fitted_bias` holds ``b`` at
-``best_params``:
-
-- ``run()`` fits it when it finishes, with one scoring pass over the training
-  batch. Checkpoints store it; a program restored without it fits it on first
-  read from the ``feature_batch`` and ``labels`` it holds then.
-- ``predict`` adds the stored value to every row, whatever ``params`` you pass.
-  Assigning new ``feature_batch`` or ``labels`` afterwards, e.g. to score a
-  validation split, leaves it unchanged.
-- Reading ``fitted_bias`` before training raises ``RuntimeError``.
+``best_params``.
 
 Mini-Batches and Epochs
 -----------------------
 
 ``feature_batch`` and ``labels`` are plain attributes. To train on successive
-mini-batches, assign the next batch (same column count, ``labels`` aligned) and
-call ``run()`` again with a larger ``max_iterations``: ``max_iterations`` is
-cumulative across ``run()`` calls. The next run continues from the optimizer's
-state when its ``has_resume_state`` is ``True``; otherwise it draws fresh
-starting parameters, so pass ``initial_params=program.final_params``. Only
-optimizers that support checkpointing, such as
-:class:`~divi.qprog.optimizers.MonteCarloOptimizer`, carry resume state;
-``ScipyOptimizer`` does not.
-``best_loss`` and ``best_params`` hold the lowest loss over all
-iterations whichever batch produced it, so losses from different batches
-compete; take the weights from ``final_params`` instead.
+mini-batches, assign the next batch and call ``run()`` again with a larger
+``max_iterations`` (it is cumulative across runs). The next run continues from
+the optimizer's state when it carries one, as
+:class:`~divi.qprog.optimizers.MonteCarloOptimizer` does; otherwise pass
+``initial_params=program.final_params``. ``best_params`` is the lowest loss over
+all batches, so take the weights from ``final_params`` instead.
 
 Reloading a Trained QNN
 -----------------------
 
-Training with a ``checkpoint_config`` stores the weights, optimizer state, seed
-and iteration budget. :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state`
-rebuilds the program from them and takes the remaining constructor arguments
-again. Inference needs neither ``feature_batch`` nor ``labels``: pass only
-``n_qubits``, ``feature_map``, ``ansatz`` (and ``observable`` and ``n_layers`` if
-you set them) and call ``predict``. ``fit_bias`` must still be passed to
-``load_state`` and match the training run. With the default squared-error loss,
-the classes of a two-label problem come from the label values stored in the
-checkpoint; with any other loss, ``predict`` returns ±1 by the sign of the
-score. A program built without a ``feature_batch`` cannot ``run()`` or
-``dry_run()``.
-
-To resume training, pass ``feature_batch`` again, with the training ``labels``
-and loss arguments if the run was supervised. A checkpoint written mid-run does not store the fitted bias, so
-reading ``fitted_bias`` from one needs ``feature_batch`` and ``labels`` too.
-``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint; passing
-them raises ``TypeError``. Training with a checkpoint directory needs a
-:class:`~divi.qprog.optimizers.CheckpointableOptimizer` such as
-:class:`~divi.qprog.optimizers.MonteCarloOptimizer`; ``ScipyOptimizer`` raises
-``ValueError``. See :doc:`../execution_workflows/resuming_long_runs` for
-checkpoints in general.
+Training with a ``checkpoint_config`` lets
+:meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state` rebuild the program.
+Inference needs neither ``feature_batch`` nor ``labels``: pass the circuit
+arguments (and ``fit_bias`` if you used it) and call ``predict``. To resume
+training, pass ``feature_batch`` and ``labels`` again. See
+:doc:`../execution_workflows/resuming_long_runs` for checkpoints in general.
 
 .. skip: next
 

@@ -33,21 +33,16 @@ problems (:class:`~divi.qprog.problems.TSPProblem`,
 :class:`~divi.qprog.problems.MaxWeightMatchingProblem` — all described in the
 sections below.
 
-Custom problems must provide ``cost_hamiltonian``, the objective operator with
-any constant as an identity term, and ``decode_fn``, which maps a
-decision-variable assignment to a domain solution. Optional hooks customise
-the mixer, initial state, feasibility, repair, and partitioned aggregation.
-The cost Hamiltonian
-is a :class:`~qiskit.quantum_info.SparsePauliOp`; two helpers cover common
-inputs:
+Custom problems provide a ``cost_hamiltonian`` (a
+:class:`~qiskit.quantum_info.SparsePauliOp`) and a ``decode_fn``; optional hooks
+customise the mixer, initial state, feasibility and repair. See
+:class:`~divi.qprog.problems.QAOAProblem` for the full contract. Two helpers
+build the cost Hamiltonian from common inputs:
 
-* :func:`~divi.hamiltonians.to_spo` accepts a PennyLane operator, an existing
-  sparse Pauli operator, or ``{pauli_string: coefficient}``. The leftmost
-  character is qubit 0.
-* :func:`~divi.hamiltonians.qubo_to_spo` accepts a QUBO/HUBO mapping, matrix,
-  or :class:`~dimod.binary.BinaryQuadraticModel`. It folds the offset into an identity
-  term; use :func:`~divi.hamiltonians.qubo_to_ising` when you also need decoder
-  or encoding metadata.
+* :func:`~divi.hamiltonians.to_spo` — a PennyLane operator, sparse Pauli
+  operator, or ``{pauli_string: coefficient}``.
+* :func:`~divi.hamiltonians.qubo_to_spo` — a QUBO/HUBO mapping, matrix, or
+  :class:`~dimod.binary.BinaryQuadraticModel`.
 
 .. code-block:: python
 
@@ -61,54 +56,32 @@ Builders for ``mixer_hamiltonian`` include
 :func:`~divi.hamiltonians.bit_flip_mixer`, and
 :func:`~divi.hamiltonians.edge_driver`.
 
-Override ``is_feasible``, ``compute_energy``, or
-``repair_infeasible_bitstring`` as needed for feasibility-aware
-post-processing. These hooks and ``decode_fn`` take assignments: by default
-the measured bitstring itself, or what ``extract_assignments`` returns when the
-circuit has qubits that are not decision variables. To build the mixer layer
-from gates instead of a Hamiltonian, override ``apply_mixer``, and ``mixer_parameter_frequency`` if the gates
-overstate the mixer angle's frequencies. See the base-class API for the full
-contract.
-
 Single-Instance QAOA
 --------------------
 
 QAOA takes a :class:`~divi.qprog.problems.QAOAProblem`; its main circuit knobs
 are ``initial_state`` and ``n_layers``.
 
-Pass an :class:`~divi.qprog.initial_states.InitialState` subclass for ``initial_state``.
-Built-in options include :class:`~divi.qprog.initial_states.ZerosState`,
-:class:`~divi.qprog.initial_states.OnesState`, :class:`~divi.qprog.initial_states.SuperpositionState`,
-:class:`~divi.qprog.initial_states.CustomPerQubitState`\ ``("01+-")``,
-:class:`~divi.qprog.initial_states.WState`\ ``(block_size, n_blocks)`` (one-hot encodings), and
-:class:`~divi.qprog.initial_states.DickeState`\ ``(hamming_weight, n_qubits=None)``
-(a uniform superposition over bitstrings with exactly ``hamming_weight`` ones).
-When ``initial_state`` is omitted, QAOA uses the problem's
-``recommended_initial_state``: a problem-specific default for graph problems and
-for portfolio selection with ``use_constrained_mixer=True``,
-:class:`~divi.qprog.initial_states.SuperpositionState` for other QUBO/HUBO problems.
+Pass an :class:`~divi.qprog.initial_states.InitialState` subclass for ``initial_state``,
+such as :class:`~divi.qprog.initial_states.ZerosState`,
+:class:`~divi.qprog.initial_states.SuperpositionState`,
+:class:`~divi.qprog.initial_states.WState` (one-hot encodings) or
+:class:`~divi.qprog.initial_states.DickeState` (fixed Hamming weight). When
+omitted, QAOA uses the problem's ``recommended_initial_state``.
 
-QAOA always uses the problem's mixer, whatever the initial state. The
-constrained mixers of :class:`~divi.qprog.problems.MaxIndependentSetProblem`,
-:class:`~divi.qprog.problems.MinVertexCoverProblem` and
-:class:`~divi.qprog.problems.MaxCliqueProblem` are applied as one ``Rx`` per
-node, controlled on the nodes its constraint couples it to; assigning ``QAOA.mixer_hamiltonian`` replaces
-the problem's mixer. A :class:`~divi.qprog.initial_states.WState` or
+QAOA always uses the problem's mixer, whatever the initial state. A
+:class:`~divi.qprog.initial_states.WState` or
 :class:`~divi.qprog.initial_states.DickeState` keeps its one-hot or fixed-weight
 subspace only if that mixer conserves it, e.g. an
 :func:`~divi.hamiltonians.xy_mixer`.
 
 **Initial parameters:** ``run(initial_params=...)`` warm-starts QAOA; see
 :ref:`variational-run-controls` in :doc:`../execution_workflows/core_concepts`.
-Each parameter set holds ``2 * n_layers`` values, a ``(gamma, beta)`` pair per
-layer.
 
-**Cost angle units:** the cost layer applies ``gamma / cost_scale`` to the cost
-Hamiltonian; :attr:`~divi.qprog.algorithms.QAOA.cost_scale` is ``1`` by default.
-QAOA warns when it expects the optimal ``gamma`` outside the random starting
-angles. Pass :func:`~divi.hamiltonians.compute_cost_scale` as ``cost_scale_fn``
-to make ``gamma`` independent of the units of the coefficients; each program,
-and each partition of an ensemble, gets its own scale:
+**Cost angle units:** pass :func:`~divi.hamiltonians.compute_cost_scale` as
+``cost_scale_fn`` to make ``gamma`` independent of the units of the
+coefficients; each program, and each partition of an ensemble, gets its own
+scale:
 
 .. skip: next
 
@@ -117,10 +90,6 @@ and each partition of an ensemble, gets its own scale:
    from divi.hamiltonians import compute_cost_scale
 
    qaoa = QAOA(problem, n_layers=2, cost_scale_fn=compute_cost_scale, ...)
-
-Losses stay in the problem's units. Multiply an angle on the Hamiltonian
-itself, such as a characterisation report's, by ``cost_scale`` before use.
-``beta`` is not scaled.
 
 The layers are ``exp(-i · gamma / cost_scale · H)`` and ``exp(-i · beta · H_M)``,
 and QAOA minimises ``H``. For an objective ``C`` to maximise, such as a cut,
@@ -133,13 +102,7 @@ Trotterization Strategies
 The default :class:`~divi.hamiltonians.trotterization.ExactTrotterization` applies every cost
 term. :class:`~divi.hamiltonians.trotterization.QDrift` samples terms.
 
-QDrift controls:
-
-- **keep_fraction**: Deterministically keep the top fraction of terms by coefficient magnitude
-- **sampling_budget**: Number of terms to sample from the remaining Hamiltonian
-- **n_hamiltonians_per_iteration**: Multiple samples per cost evaluation; losses are averaged
-- **sampling_strategy**: ``"uniform"``, ``"weighted"`` (by coefficient magnitude), or a mapping from Pauli label to sampling probability covering exactly the terms left to sample
-
+See :class:`~divi.hamiltonians.trotterization.QDrift` for its arguments.
 Assuming ``QAOA`` is imported and ``problem`` is defined, pass it as
 ``trotterization_strategy``:
 
@@ -161,10 +124,8 @@ Assuming ``QAOA`` is imported and ``problem`` is defined, pass it as
 .. note::
 
    Final sampling draws fresh Hamiltonian terms, so ``best_probs`` and
-   ``get_top_solutions`` are stochastic. The ``QDrift`` seed fixes the sampled
-   terms; a repeatable run also needs the backend seed (see
-   :ref:`reproducibility`). ``run()`` and a later ``sample_solution()`` still use
-   different samples.
+   ``get_top_solutions`` are stochastic; a repeatable run needs the ``QDrift``
+   seed and the backend seed (see :ref:`reproducibility`).
 
 For a full comparison of Exact Trotterization vs QDrift (including circuit depth and
 count), see the `qaoa_qdrift.py
@@ -186,9 +147,7 @@ Built-in graph problems include:
      - Description
    * - :class:`~divi.qprog.problems.MaxCutProblem`\ ``(graph)``
      - Objective: a split of the nodes into two subsets that maximises the total weight of
-       the edges between them. An edge without a weight counts ``1``, a negative weight penalises cutting
-       that edge, and self-loops are ignored. ``best_loss`` is minus the expected cut
-       weight, and a decoded solution lists the nodes on one side of the cut.
+       the edges between them.
    * - :class:`~divi.qprog.problems.MaxCliqueProblem`\ ``(graph)``
      - Objective: the largest complete subgraph, where every node is connected to every other.
    * - :class:`~divi.qprog.problems.MaxIndependentSetProblem`\ ``(graph)``
@@ -201,25 +160,10 @@ Built-in graph problems include:
      - Objective: the set of edges with maximum total weight where no two edges share a node.
 
 ``MaxCliqueProblem``, ``MaxIndependentSetProblem`` and ``MinVertexCoverProblem`` take
-``use_constrained_mixer`` (default ``True``), which selects the problem's constrained
-mixer and initial state. ``False`` uses the X mixer with penalty terms instead.
-``MaxCutProblem`` and ``MaxWeightCycleProblem`` ignore the flag;
-``MaxWeightCycleProblem`` always uses the X mixer, with its log-weight loss plus
-flow penalties weighted so that the ground state is a valid cycle selection.
-
-The first three also implement ``is_feasible`` and ``compute_energy``, so
-``get_top_solutions(feasibility="filter")`` returns only feasible node sets.
-``MaxCutProblem.compute_energy`` is minus the cut weight, so on MaxCut
-``feasibility="filter"`` (or ``"repair"``) ranks every sample by cut weight, largest cut first.
-On ``MaxWeightCycleProblem``, ``"filter"`` keeps samples whose edges form
-node-disjoint cycles (the empty selection included) and ranks them by minus
-their summed log-weights; it has no repair, so ``"repair"`` behaves like
-``"filter"``. Its decoded solutions are edge indices into ``problem.metadata``.
-
-Each problem takes a ``networkx`` or ``rustworkx`` graph. A ``rustworkx`` node is
-identified by its node index: qubit ``i`` is the ``i``-th index in ascending
-order, and wire labels and solutions report indices, not node payloads. Read a
-node's payload with ``graph[index]``.
+``use_constrained_mixer`` (default ``True``); ``False`` uses the X mixer with
+penalty terms instead. Each problem takes a ``networkx`` or ``rustworkx``
+graph, and ``get_top_solutions(feasibility="filter")`` ranks samples by the
+problem's energy.
 
 Example: Finding the max-clique of a graph:
 
@@ -257,16 +201,11 @@ Example: Finding the max-clique of a graph:
 QUBO Problems
 -------------
 
-Divi's QAOA solver can also handle Quadratic Unconstrained Binary Optimisation (QUBO) problems. Divi currently supports three ways to build a :class:`~divi.qprog.problems.BinaryOptimizationProblem`:
-
-1. **NumPy array** — pass a :class:`numpy.ndarray` or a :mod:`scipy.sparse` matrix directly
-2. **Dimod BQM** — use ``dimod`` to construct a :class:`~dimod.binary.BinaryQuadraticModel`
-   with ``vartype=BINARY`` (a ``SPIN`` model raises ``ValueError``)
-3. **Nested list** — pass a Python list (converted to a NumPy array internally)
-
-Problems are minimised; negate an objective to maximise it. For matrix and
-nested-list inputs, the solution is a binary :class:`numpy.ndarray`. A labelled
-BQM preserves its labels and returns a mapping.
+Divi's QAOA solver also handles Quadratic Unconstrained Binary Optimisation
+(QUBO) problems. A :class:`~divi.qprog.problems.BinaryOptimizationProblem`
+takes a NumPy or :mod:`scipy.sparse` matrix, a nested list, or a
+:class:`~dimod.binary.BinaryQuadraticModel`. Problems are minimised; negate an
+objective to maximise it.
 
 NumPy Array-based Input
 ^^^^^^^^^^^^^^^^^^^^^^^
@@ -310,12 +249,9 @@ NumPy Array-based Input
 BinaryQuadraticModel Input
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Pass a :class:`~dimod.binary.BinaryQuadraticModel` to the same
-``BinaryOptimizationProblem`` constructor. Variable labels are preserved, so a
-string-labelled BQM returns a mapping such as ``{"w": 0, "x": 1, "y": 0}``
-instead of an array. Evaluate it directly with ``bqm.energy(entry.decoded)``.
-Qubits follow the sorted order of the labels, not ``bqm.variables`` order: qubit
-0 is the smallest label, and an entry's ``bitstring`` reads in that order.
+A ``BINARY`` BQM keeps its labels: a solution is a mapping such as
+``{"w": 0, "x": 1, "y": 0}`` that ``bqm.energy`` accepts directly. Qubits follow
+the sorted label order, so an entry's ``bitstring`` reads in that order.
 
 .. dashboard-example: bqm
 
@@ -353,10 +289,7 @@ Linear Constraints
 
 Pass :class:`~divi.qprog.problems.LinearConstraint` objects through
 ``constraints=`` to add constraints :math:`\sum_i a_i x_i \;(=, \le, \ge)\; b`.
-Each becomes the squared penalty :math:`(\sum_i a_i x_i \pm s - b)^2` in the
-constraint's own units (missing the bound by :math:`v` costs :math:`v^2`,
-measured from the bound rounded inwards to the coefficients' common step), scaled by
-``penalty_weight`` and kept apart from the objective for characterisation.
+Each becomes a squared penalty scaled by ``penalty_weight``.
 
 .. code-block:: python
 
@@ -376,34 +309,12 @@ measured from the bound rounded inwards to the coefficients' common step), scale
    print(problem.cost_hamiltonian.num_qubits)       # 3 decision + 3 slack (range 0-4) = 6
    print(problem.is_feasible("011"))                # True: 1 + 2 <= 4
 
-Slack encoding, limits and result handling:
-
-* Equality constraints add no qubits. Inequalities add up to eight slack qubits
-  :math:`s`, enough for the largest gap to the bound. With integer variable
-  labels they follow the decision variables. A constraint that always holds
-  adds nothing.
-* Integers, decimals up to six places and simple fractions are encoded
-  exactly when every value is at most :math:`2^{20}` of their common step.
-  Other values, or slack that would need more than eight bits, are
-  rounded and a :class:`UserWarning` says so.
-* :class:`ValueError` is raised for a bound outside the left-hand side's range,
-  an equality bound off the coefficients' common step, rounding that would
-  leave a constraint that always holds, or a variable not in the problem.
-  Other equality constraints that no assignment meets are not detected.
-  Constraints cannot be combined with a ``decomposer``.
-* Solutions are assignments of the decision variables:
-  ``get_top_solutions`` drops the slack (and ancilla qubits) from
-  every sample and merges samples with the same assignment, and
-  :meth:`~divi.qprog.problems.BinaryOptimizationProblem.extract_assignments`
-  does the same for measured bitstrings.
-* :meth:`~divi.qprog.problems.BinaryOptimizationProblem.is_feasible` checks the
-  original constraints, and a ``penalty=`` polynomial if one is given (it must
-  be zero where allowed, constant term included), and
-  :meth:`~divi.qprog.problems.BinaryOptimizationProblem.compute_energy` returns
-  the objective without penalties, so ``get_top_solutions(feasibility="filter")``
-  on QAOA or PCE returns feasible solutions ranked by objective. A plain
-  :class:`~divi.qprog.problems.BinaryOptimizationProblem` has no repair, so
-  ``"repair"`` behaves like ``"filter"``.
+Inequalities add slack qubits, which ``get_top_solutions`` drops from the
+returned solutions. ``get_top_solutions(feasibility="filter")`` on QAOA or PCE
+returns feasible solutions ranked by objective. Slack encoding, rounding
+warnings and the errors raised for unsatisfiable constraints are described in
+:class:`~divi.qprog.problems.LinearConstraint`; constraints cannot be combined
+with a ``decomposer``.
 
 HUBO Problems
 -------------
@@ -425,20 +336,10 @@ Variables can use any hashable labels (strings, integers, etc.).
 Hamiltonian Builders
 ^^^^^^^^^^^^^^^^^^^^
 
-:class:`~divi.qprog.problems.BinaryOptimizationProblem` offers two strategies for converting a HUBO into an Ising Hamiltonian:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 25 75
-
-   * - Builder
-     - Description
-   * - ``"native"`` (default)
-     - Maps each polynomial term directly to a multi-Z Ising interaction.
-       No ancilla qubits are added.
-   * - ``"quadratized"``
-     - Reduces the polynomial to quadratic form by introducing ancilla qubits
-       with a configurable penalty strength (``quadratization_strength``).
+:class:`~divi.qprog.problems.BinaryOptimizationProblem` converts a HUBO to an
+Ising Hamiltonian with ``hamiltonian_builder``: ``"native"`` (default) maps each
+term to a multi-Z interaction with no extra qubits, and ``"quadratized"`` adds
+ancilla qubits to reduce it to two-body form.
 
 Example
 ^^^^^^^
@@ -474,12 +375,6 @@ Example
    # HUBO solutions are dictionaries mapping variable names to binary values.
    print(qaoa.get_top_solutions(n=1, include_decoded=True)[0].decoded)   # {label: 0 or 1} for "a" to "d"
 
-.. note::
-
-   When variables have non-integer labels, an entry's ``decoded`` is a
-   ``dict[variable_name, int]``.  For QUBO matrices (integer-indexed), it is
-   a NumPy array.
-
 Matching Problems
 -----------------
 
@@ -509,9 +404,8 @@ runs directly with QAOA:
    best = qaoa.get_top_solutions(n=1, include_decoded=True, feasibility="filter")[0]
    print(f"Matching: {best.decoded}")
 
-By default ``get_top_solutions`` ranks samples by probability, so the first entry
-is the most likely sample, which need not be the lowest-energy one.
-``feasibility="filter"`` keeps the feasible samples and ranks them by energy.
+By default ``get_top_solutions`` ranks samples by probability, which need not
+match energy; ``feasibility="filter"`` keeps feasible samples ranked by energy.
 
 Edge-based partitioning is enabled with ``max_edges_per_partition``:
 
@@ -541,21 +435,10 @@ Edge-based partitioning is enabled with ``max_edges_per_partition``:
    print(f"Matching: {matching}, weight: {-energy}, probability: {prob}")
    print(f"Edge assignment: {bitstring}")
 
-``penalty_weight`` is the cost of two selected edges sharing a node, as a
-multiple of the largest edge weight magnitude, and must exceed 1.
-
-Each positive-weight edge that shares a node with another belongs to exactly
-one partition, cutting the lightest shared nodes (``partition_algorithm`` is
-``"spectral"``, the default, ``"metis"`` or ``"kernighan_lin"``). Each
-partition is solved independently; sampled bitstrings are repaired into
-matchings, keeping the heaviest edge at each shared node, and ranked by weight.
-Beam search combines the partitions and scores each combination by its weight
-after the same repair. Edges that share no node with another positive-weight
-edge, or with another edge of their partition, need no qubits and are added to
-every combination; non-positive-weight edges are never selected. An invalid
-combination is repaired, or dropped with ``get_top_solutions(strict=True)``.
-Classical :func:`~rustworkx.max_weight_matching` optionally fills nodes the
-result leaves unmatched. ``energy`` is the negated matching weight.
+Each partition is solved independently and the candidate matchings are
+combined by beam search. See
+:class:`~divi.qprog.problems.MaxWeightMatchingProblem` for ``penalty_weight``,
+the partitioning algorithms and the classical clean-up step.
 
 Iterative QAOA
 --------------
@@ -577,17 +460,11 @@ Three interpolation strategies are available via :class:`~divi.qprog.algorithms.
      - Linear interpolation (Zhou et al.).
    * - :attr:`~divi.qprog.algorithms.InterpolationStrategy.FOURIER`
      - Fourier parameterisation of Zhou et al. (`arXiv:1812.01041
-       <https://arxiv.org/abs/1812.01041>`_, Eq. 8): sine modes for
-       :math:`\gamma`, cosine modes for :math:`\beta`.  The fitted mode
-       amplitudes carry over to depth :math:`p+1`.
+       <https://arxiv.org/abs/1812.01041>`_): sine modes for
+       :math:`\gamma`, cosine modes for :math:`\beta`.
    * - :attr:`~divi.qprog.algorithms.InterpolationStrategy.CHEBYSHEV`
-     - Shifted Chebyshev polynomials :math:`T_j(2t-1)` on the layer grid
-       :math:`t_i = i/p` (`arXiv:2504.01694
-       <https://arxiv.org/abs/2504.01694>`_, Eq. 7), evaluated on the finer
-       grid :math:`i/(p+1)`.
-
-FOURIER and CHEBYSHEV fit at most ``n_basis_terms`` coefficients per angle
-sequence (default :math:`\min(p, 5)`) by least squares.
+     - Shifted Chebyshev polynomials on the layer grid (`arXiv:2504.01694
+       <https://arxiv.org/abs/2504.01694>`_).
 
 Example:
 
@@ -622,8 +499,8 @@ Example:
    for entry in iterative.depth_history:
        print(f"  p={entry['depth']}  loss={entry['best_loss']:.6f}")
 
-The ``max_iterations_per_depth`` parameter can also be a callable
-``(depth) -> int``:
+``max_iterations_per_depth`` can also be a callable, and
+``convergence_threshold`` stops the run early:
 
 .. code-block:: python
 
@@ -644,8 +521,7 @@ Beyond the top bitstrings, the measured distribution yields
 :math:`\langle Z_i Z_j \rangle` via
 :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_correlations` — how strongly wires
 *i* and *j* agree (``+1``) or disagree (``-1``) — and :math:`\langle Z_i \rangle`
-via :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_magnetisations`. Wires are indexed by position in the measured
-bitstring, slack and ancilla qubits included.
+via :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_magnetisations`.
 
 .. code-block:: python
 

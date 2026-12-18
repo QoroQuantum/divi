@@ -68,10 +68,9 @@ Every variational quantum program in Divi follows a consistent lifecycle:
    *expand → execute → reduce* pattern. Built-in algorithms do not require
    direct interaction with the pipeline. See :doc:`pipelines`.
 
-``run()`` owns expansion through optimisation. It validates parameter shapes,
-drives the optimizer, tracks histories and best/final parameters, applies early
-stopping, and optionally checkpoints. Algorithm pages provide complete setup
-examples.
+``run()`` owns expansion through optimisation; see
+:meth:`~divi.qprog.VariationalQuantumAlgorithm.run`. Algorithm pages provide
+complete setup examples.
 
 .. _reading-results:
 
@@ -82,20 +81,11 @@ The properties most often read after ``run()``:
 - ``best_loss`` - The best (lowest) loss value found during optimisation. On a
   sampling backend it is the lowest of many noisy estimates, so it can sit
   below the true value (see :ref:`analytic-vs-sampling`)
-- ``best_params`` - The parameters that achieved ``best_loss`` (may differ from final parameters)
-- ``final_params`` - The parameters from the last optimisation iteration
-- :attr:`~divi.qprog.VariationalQuantumAlgorithm.losses_history` - Full loss
-  history as ``list[dict]``; each entry maps a parameter-set index, as a
-  string (``"0"``), to its loss for that iteration.  With population-based optimizers
-  (:class:`~divi.qprog.optimizers.MonteCarloOptimizer`, CMA-ES) each iteration's
-  dict has one key per population member
-- :attr:`~divi.qprog.VariationalQuantumAlgorithm.min_losses_per_iteration` -
-  Convenience property returning the minimum loss per iteration as
-  ``list[float]``
-
-.. note::
-   ``best_params`` produced the lowest observed loss; ``final_params`` is the
-   last iterate. They differ when the optimizer moves away from its best point.
+- ``best_params`` - The parameters that achieved ``best_loss``; they differ from
+  ``final_params``, the last iterate, when the optimizer moves away from its
+  best point
+- :attr:`~divi.qprog.VariationalQuantumAlgorithm.losses_history` - The loss
+  history, one entry per iteration
 
 Reading Results by Algorithm
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -109,32 +99,29 @@ table to find the right property after calling ``run()``:
 
    * - Algorithm
      - Result attribute(s)
-     - Type / notes
+     - Notes
    * - :class:`~divi.qprog.algorithms.VQE`
      - ``best_loss`` / ``best_params``
-     - ``float`` / ``np.ndarray`` — optimal energy and circuit parameters
+     - Optimal energy and circuit parameters
    * - :class:`~divi.qprog.algorithms.CustomVQA`
      - ``best_loss`` / ``best_params``
-     - ``float`` / ``np.ndarray`` — same as VQE
+     - As for VQE
    * - :class:`~divi.qprog.algorithms.QAOA`
      - ``best_loss`` / ``get_top_solutions()``
-     - ``float`` / ranked entries with problem-decoded results (graph partition, QUBO binary vector, etc.)
+     - Ranked entries with problem-decoded results
    * - :class:`~divi.qprog.algorithms.PCE`
      - ``best_loss`` / ``get_top_solutions()``
-     - ``float`` / ranked entries, as for QAOA
+     - As for QAOA
    * - :class:`~divi.qprog.algorithms.QNN`
      - ``best_loss``
-     - ``float`` — training loss; use ``.predict(X)`` for inference after training
+     - Training loss; ``.predict(X)`` for inference
    * - :class:`~divi.qprog.algorithms.TimeEvolution`
      - ``results``
-     - ``dict[str, float]`` (probs) · ``float`` (single observable) · ``list[float]`` (multi-observable)
+     - Probabilities or observable expectation values
 
-:meth:`~divi.qprog.algorithms.QAOA.get_top_solutions` with ``n=1`` returns the
-most probable solution; ``feasibility="filter"`` returns the best feasible one
-by objective, in each entry's ``energy``. For QAOA and PCE, ``best_loss``
-includes the constraint penalties, so it is not the objective.
-:attr:`~divi.qprog.mixins.SolutionSamplingMixin.best_probs` holds the raw
-measured distribution, every qubit included.
+For QAOA and PCE, ``best_loss`` includes the constraint penalties, so it is not
+the objective; use :meth:`~divi.qprog.algorithms.QAOA.get_top_solutions` for
+solutions and their ``energy``.
 
 .. _variational-run-controls:
 
@@ -152,9 +139,7 @@ For deeper variational workflow details, use these focused guides:
   ``param_history(...)``
 - :doc:`program_ensembles` for multi-run orchestration and sweep-style workflows
 
-**Warm starts.** Pass ``initial_params`` to ``run()``: one parameter set, or
-one row per population member (``get_expected_param_shape()``). A single set
-seeds a population of small perturbations around it. Set
+**Warm starts.** Pass ``initial_params`` to ``run()``, and set
 ``perform_final_computation=False`` when only the trained parameters matter.
 
 .. skip: next
@@ -173,39 +158,26 @@ period of each parameter (:math:`2\pi` where the period is unknown or above
 whose ``starts_at_reference_state`` is ``True`` starts at zero amplitudes (see
 :doc:`../algorithms/ground_state_energy_estimation_vqe`).
 
-**Iteration budget.** ``max_iterations`` is a total across ``run()`` calls. A
-program that has spent it warns and returns without training; raise
-``max_iterations`` on the program, or pass it to ``run()``, to continue. A
-program whose training stopped early (converged or early stopping) also warns
-and returns, and raising ``max_iterations`` does not restart it.
+**Iteration budget.** ``max_iterations`` is a total across ``run()`` calls, so a
+program that has spent it warns and returns without training. Raise
+``max_iterations`` to continue.
 
 **Sampling from Pre-Trained Parameters**
    VQE, QAOA, and PCE expose
    :meth:`~divi.qprog.mixins.SolutionSamplingMixin.sample_solution`, which runs
-   only the final measurement step with a user-supplied parameter set, such as
-   one loaded from a checkpoint or produced by an external training routine.
-   Unlike ``run()``, it does not dispatch any expectation-value jobs and does
-   not mutate optimizer-side state (``best_params``, ``losses_history``,
-   ``current_iteration``).
-
-   Call ``program.sample_solution(program.best_params)`` to skip training and
-   perform only the final measurement. It is also how to sample a program that
-   has used up ``max_iterations``, e.g. one trained with
-   ``perform_final_computation=False``: ``run()`` on such a program only warns,
-   so it never spends circuits unasked. Pass ``sampling_backend`` to the
-   constructor to run that final measurement on a different backend than
-   training used; see :ref:`ensemble-sample-solution` for the full precedence
-   rules and the ensemble-level equivalent — one call to re-sample every
-   partition of a trained :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble`.
+   only the final measurement with a given parameter set, such as one loaded
+   from a checkpoint or trained elsewhere, without running the optimizer again:
+   ``program.sample_solution(program.best_params)``. It is also how to sample a
+   program that has used up ``max_iterations``. Pass ``sampling_backend`` to the
+   constructor to measure on a different backend than training used; see
+   :ref:`ensemble-sample-solution` for the ensemble equivalent.
 
 Analysing Solution Distributions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Solution-extracting programs expose
 :meth:`~divi.qprog.mixins.SolutionSamplingMixin.get_top_solutions`, returning ranked
-:class:`~divi.qprog.mixins.SolutionEntry` objects with a bitstring, probability, and
-optional decoded value. Use ``include_decoded=True`` for problem-domain values
-and ``min_prob`` to discard negligible candidates. The QAOA and routing guides
+:class:`~divi.qprog.mixins.SolutionEntry` objects. The QAOA and routing guides
 show problem-specific energy, feasibility, and repair workflows.
 
 

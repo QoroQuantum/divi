@@ -49,15 +49,10 @@ inputs come from the ``chem`` extra:
    print(f"Ground state energy: {vqe.best_loss:.6f} Hartree")
    print(f"Circuits executed: {vqe.total_circuit_count}")
 
-``MaestroSimulator`` evaluates energies directly, without shot sampling, so
-``shots`` only matters when the program samples bitstrings or sampling is
-forced; see :ref:`analytic-vs-sampling`. One iteration can run the circuits more
-than once, so the circuit count is not simply ``max_iterations`` times the
-circuits per evaluation; :doc:`execution_workflows/pipelines` explains the
-circuits per evaluation.
-
-Result attributes, parameter initialisation and the iteration budget are
-covered in :doc:`execution_workflows/core_concepts`.
+``MaestroSimulator`` evaluates energies directly, without shot sampling; see
+:ref:`analytic-vs-sampling`. :doc:`execution_workflows/pipelines` explains the
+circuit count, and :doc:`execution_workflows/core_concepts` covers the result
+attributes.
 
 .. tip::
 
@@ -213,6 +208,8 @@ Check Before You Run
 
    from divi.pipeline import format_dry_run
 
+   # h2_problem and the imports come from the first example
+
    preview_vqe = VQE(
        h2_problem,
        ansatz=HartreeFockAnsatz(),
@@ -228,18 +225,16 @@ Check Before You Run
    ├── CircuitSpecStage [circuit] → 15
    ├── MeasurementStage [obs_group] → ÷15
    │   └── strategy: analytic
-   └── Total (per evaluation): 15 ÷ 15 = 1 circuit · 1,000 shots
+   └── Total (per evaluation): 15 ÷ 15 = 1 circuit · 1,000 shots (configured; evaluated analytically, none sampled)
 
    sample
    ├── CircuitSpecStage [circuit] → 1
    ├── MeasurementStage [obs_group] → 1
    └── Total (once): 1 circuit · 1,000 shots
 
-The tree is an abridged example; its numbers depend on the ansatz and the
-transpiler. There is one tree per routine the program runs: ``cost``,
-which the optimizer re-evaluates, and ``sample``, the readout after training.
-``Total`` is per evaluation, not per run. See :ref:`dry-run` for how to read
-the full report.
+The tree is an abridged example. There is one tree per routine the program runs:
+``cost``, which the optimizer re-evaluates, and ``sample``, the readout after
+training. See :ref:`dry-run` for how to read the full report.
 
 Backend Options
 ---------------
@@ -247,9 +242,8 @@ Backend Options
 **Local development**
    :class:`~divi.backends.MaestroSimulator` (shown in all examples above)
    supports hand-written noise models.
-   :class:`~divi.backends.QiskitSimulator` supports Qiskit-native and
-   device-calibrated noise models and requires the ``aer`` extra
-   (:ref:`optional-extras`).
+   :class:`~divi.backends.QiskitSimulator` adds Qiskit-native and
+   device-calibrated noise models (:ref:`optional-extras`).
 
 **Cloud simulation & hardware**
    Access scalable cloud simulators (statevector, tensor-network, and more) through :class:`~divi.backends.QoroService`. Sign up at `dash.qoroquantum.net <https://dash.qoroquantum.net/>`_ to receive 1,000 free credits. For real quantum hardware access, `contact us <https://qoroquantum.net>`_:

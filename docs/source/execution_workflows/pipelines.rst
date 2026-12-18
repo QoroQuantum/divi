@@ -88,7 +88,6 @@ Divi ships with the following built-in stages:
    * - :class:`~divi.pipeline.stages.PennyLaneSpecStage`
      - Spec
      - Converts PennyLane ``QuantumScript`` or ``QNode`` objects into MetaCircuits.
-       Supports scalar and array parameters, and ``probs()``, ``expval()``, ``counts()`` measurements.
    * - :class:`~divi.pipeline.stages.QiskitSpecStage`
      - Spec
      - Converts Qiskit ``QuantumCircuit`` objects into MetaCircuits.
@@ -205,24 +204,16 @@ reduce (observable grouping).  The ``Total`` line is what one pass through this
 pipeline submits — **one evaluation** — and the ``Summary`` line describes the
 *shape* of those circuits (depth, width, entangling-gate count).
 
-``fast_path`` and ``deferred_binding`` describe how a stage produces circuits.
-``fast_path: True`` means no later stage needs circuit DAGs, so the stage binds
-parameters into QASM text templates instead of circuit DAGs. ``deferred_binding: True`` means the backend
-substitutes parameter values itself (``CircuitRunner.resolves_parameters``), so
-the stage submits one template plus a parameter matrix instead of bound
-circuits.
+``fast_path`` and ``deferred_binding`` show how the binding stage produces
+circuits; see :class:`~divi.pipeline.stages.ParameterBindingStage`.
 
-The name in brackets after each stage is the *axis* it fans out over — the
-dimension its extra circuits vary along (``[obs_group]`` one per commuting group,
-``[twirl]`` one per twirl, ``[param_set]`` one per parameter vector,
-``[data_sample]`` one per feature row).  A stage that declares no axis of its own
-repeats its class name there, which is why ``PreprocessStage [PreprocessStage]``
-looks redundant: it restructures circuits without adding a dimension.
+The name in brackets after each stage is the *axis* it fans out over
+(``[obs_group]`` one per commuting group, ``[twirl]`` one per twirl,
+``[param_set]`` one per parameter vector, ``[data_sample]`` one per feature
+row). A stage with no axis of its own repeats its class name there.
 
-For most optimizers one evaluation is one parameter vector (θ).  A *population*
-optimizer binds its whole working set in a single pass, so there the count covers
-all of them and the line says so explicitly:
-``Total (per evaluation, all 10 parameter sets)``.
+For a population optimizer the ``Total`` line covers all of its parameter sets
+and says so.
 
 .. important::
 
@@ -231,17 +222,8 @@ all of them and the line says so explicitly:
    qubits are not all-to-all connected, the submitted circuit is deeper and
    carries more entangling gates than reported.
 
-**The report stops at one evaluation.**  How many evaluations an optimizer spends
-per step, and how many steps a run takes, are not modelled here.
-
-What the report *does* say about run structure is which routines recur: a
-``PER_EVALUATION`` pipeline runs every time the optimizer evaluates, a ``ONCE``
-pipeline runs one time (the final readout).  The ensemble roll-up keeps the two
-buckets apart.
-
-Data-bound programs add a ``data_sample`` axis. Its size multiplies observable
-groups, mitigation branches, and population parameter sets. The report lists
-data and trainable parameter counts separately.
+The report stops at one evaluation, and tells recurring (``PER_EVALUATION``)
+routines from one-time (``ONCE``) ones such as the final readout.
 
 .. note::
 
@@ -255,10 +237,9 @@ data and trainable parameter counts separately.
    were grouped. Forcing sampling selects the latter; see
    :ref:`analytic-vs-sampling`.
 
-``dry_run()`` is print-free — it returns a ``dict[str, DryRunReport]`` keyed by
-pipeline name for programmatic use, so you can assert on pipeline structure in a
-test or a notebook. It reports the routines a program registers; to preview a
-custom routine, see :ref:`previewing a custom routine <custom-program-dry-run>`.
+``dry_run()`` is print-free: it returns a ``dict[str, DryRunReport]`` you can
+assert on in a test or a notebook. To preview a custom routine, see
+:ref:`previewing a custom routine <custom-program-dry-run>`.
 
 .. code-block:: python
 
@@ -272,61 +253,37 @@ custom routine, see :ref:`previewing a custom routine <custom-program-dry-run>`.
    print(cost.total_circuits)        # e.g. 500 — one evaluation (this optimizer: one θ)
    print(cost.cadence)               # PipelineCadence.PER_EVALUATION
 
-A ``ONCE`` routine runs *at most* once — ``run(perform_final_computation=False)``
-skips solution sampling altogether.
-
-Metric-Optimizer Pipelines
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A dry run includes the pipelines an optimizer declares through
-:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`. A natural-gradient or
-metric-based optimizer adds a ``metric`` pipeline (the Fubini-Study estimator,
-:class:`~divi.qprog.optimizers.metrics.FubiniStudyMetricEstimator`, adds one
-``metric[block N]`` per commuting block). Cadence labels (``Total (per
-evaluation)`` against ``Total (once)``) keep these recurring pipelines separate
-from the one-time ``sample`` pipeline. The optimizer guide documents each
-optimizer's evaluation budget; a dry run still covers one evaluation.
+Optimizers that measure extra quantities, such as the metric of a
+natural-gradient optimizer, add their own pipelines to the report; see
+:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`.
 
 .. _what-a-dry-run-does-not-tell-you:
 
 What a Dry Run Does Not Tell You
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A dry run describes **pipelines**, not complete runs:
-
-- It does not multiply by ``max_iterations`` or model line searches, gradients,
-  baselines, or other optimizer call patterns.
-- Shot totals reflect configured budgets, not provider billing. Analytic
-  backends may report configured shots while consuming none.
-- Default QEM/twirling previews preserve circuit counts but may report shape
-  before rewriting. Use ``force_circuit_generation=True`` for post-rewrite
-  depth and gate counts.
-- It checks structure, not numerical quality.
+A dry run describes **pipelines**, not complete runs: it does not multiply by
+``max_iterations`` or model an optimizer's call pattern, its shot totals are
+configured budgets rather than consumption, and it checks structure, not
+numerical quality. Pass ``force_circuit_generation=True`` to
+:meth:`~divi.qprog.QuantumProgram.dry_run` for post-rewrite depth and gate
+counts under QEM or twirling.
 
 When Dry Run Falls Back
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-If a consuming stage lacks ``dry_expand``, Divi uses its real ``expand`` to
-avoid sharing mutable DAGs and emits
-:class:`~divi.pipeline.DiviPerformanceWarning`. Counts remain correct. Stage
-authors should implement ``dry_expand`` or declare
-``consumes_dag_bodies=False`` when the stage does not mutate DAGs.
+A custom stage that edits circuit DAGs without implementing ``dry_expand`` makes
+the preview run the real ``expand`` and emit a
+:class:`~divi.pipeline.DiviPerformanceWarning`; counts stay correct. See
+:meth:`~divi.pipeline.abc.Stage.dry_expand`.
 
 Dry Running an Ensemble
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 A :class:`~divi.qprog.ensembles.ProgramEnsemble` previews all sub-programs after
-``create_programs()``. :func:`~divi.pipeline.format_dry_run` selects a layout
-by ensemble size, or accepts ``style=``:
-
-- ``"verbose"`` — a full tree per program.
-- ``"compact"`` — one line per pipeline and a grand total.
-- ``"grouped"`` — one tree per equivalent program structure. Different
-  objectives remain separate; other differences appear as ``mixed (…)``.
-
-Failures name the sub-program instead of returning a partial report. Cadence,
-width, and depth remain separate in ensemble totals. See
-:ref:`ensemble-dry-run` for a runnable example.
+``create_programs()``. :func:`~divi.pipeline.format_dry_run` picks a layout by
+ensemble size, or takes ``style=``. See :ref:`ensemble-dry-run` for a runnable
+example.
 
 How Existing Algorithms Build Pipelines
 ---------------------------------------
@@ -345,11 +302,9 @@ the QEM protocol itself (:meth:`~divi.circuits.qem.QEMProtocol.applies_to`).
 For the hooks that define these pieces, see
 :ref:`how-programs-assemble-pipelines`.
 
-``ParameterBindingStage`` runs last by default — structural stages process the
-symbolic circuit once instead of repeating work per parameter set.  When using
-:class:`~divi.circuits.quepp.QuEPP`, this means QuEPP cannot normalise rotation
-angles. ``QuEPP(sampling="exhaustive")`` binds parameters first. The default
-``QuEPP(sampling="auto")`` uses the symbolic ordering.
+``ParameterBindingStage`` runs last by default, so structural stages process the
+symbolic circuit once. :class:`~divi.circuits.quepp.QuEPP` with
+``sampling="exhaustive"`` binds first instead.
 
 
 Extending Pipelines
@@ -371,8 +326,7 @@ directly. A sampling backend (``supports_expval=False``) returns only
 bitstrings, so :class:`~divi.pipeline.stages.MeasurementStage` decides which
 measurement circuits to run and how to turn their counts into an expectation
 value. ``grouping_strategy`` chooses the circuits and ``shot_distribution``
-splits the shots between them; :data:`~divi.pipeline.GroupingStrategy` lists
-every grouping strategy.
+splits the shots between them; see :data:`~divi.pipeline.GroupingStrategy`.
 
 To sample on a backend that would otherwise compute expectation values, see
 :ref:`analytic-vs-sampling`.
@@ -400,30 +354,17 @@ among all groups.
    # Concentrate shots on dominant Hamiltonian terms
    MeasurementStage(grouping_strategy="qwc", shot_distribution="weighted")
 
-Available strategies (see :data:`~divi.pipeline.ShotDistStrategy`):
+See :data:`~divi.pipeline.ShotDistStrategy` for the strategies, or pass a
+callable for a custom allocation. The weighted-random strategy is the unbiased
+estimator of `Arrasmith et al. <https://arxiv.org/abs/2004.06252>`_. Variational
+algorithms accept the same option directly, for example
+``VQE(..., shot_distribution="weighted")``.
 
-- ``"uniform"`` — equal split across groups.
-- ``"weighted"`` — proportional to coefficient L1 norm, with exact total.
-- ``"weighted_random"`` — the unbiased weighted-random operator estimator of
-  `Arrasmith et al. <https://arxiv.org/abs/2004.06252>`_; it uses multinomial
-  allocation and is reproducible with a seeded ``env.rng``.
-- A callable ``(group_l1_norms, total_shots) -> per_group_shots`` for
-  fully custom allocation.
+With ``"weighted_random"`` the estimator stays unbiased even when the budget is
+smaller than the number of groups. For other distributions a zero-shot group is
+skipped, which biases the estimate and raises a :class:`UserWarning`.
 
-A :meth:`~divi.qprog.QuantumProgram.dry_run` exposes allocations under
-``env_artifacts["per_group_shots"]``. Variational algorithms accept the same
-option directly, for example ``VQE(..., shot_distribution="weighted")``.
-
-For ``"weighted_random"``, a group receiving zero draws contributes no sample;
-the measured groups are inverse-probability weighted so the complete estimator
-remains unbiased even when the total budget is smaller than the number of
-groups. For other distributions, a zero-shot group is skipped and contributes
-zero, which is generally biased. A :class:`UserWarning` reports the omitted
-fraction of the Hamiltonian L1 norm in that case.
-
-Allocation requires a sampling backend (``supports_expval=False``);
-``grouping_strategy`` alone does not force sampling, and an expval backend
-ignores ``shot_distribution`` with a warning (see :ref:`analytic-vs-sampling`).
+Allocation needs a sampling backend; see :ref:`analytic-vs-sampling`.
 
 Classical Shadows
 ~~~~~~~~~~~~~~~~~
@@ -461,16 +402,11 @@ that measure it. A term that no basis measures contributes zero, and a
 
 - ``shots`` is the number of snapshots. Random bases are redrawn on every
   evaluation; derandomised bases are the same on every evaluation.
-- Shadows take no ``shot_distribution`` and no ``COUNTS`` or ``PROBS``
-  ``result_format_override``.
 - A backend that computes expectation values itself returns the exact value,
   and a :class:`UserWarning` reports that no shadow was measured.
 - Derandomised shadows raise with
   :class:`~divi.qprog.optimizers.RosalinOptimizer`, which draws its own random
   measurements.
-- A :meth:`~divi.qprog.QuantumProgram.dry_run` reports ``snapshots`` and
-  ``empty_snapshots``, the snapshots that measured no term and were not
-  submitted.
 
 
 What's Next

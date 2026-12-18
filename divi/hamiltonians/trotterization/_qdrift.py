@@ -65,7 +65,11 @@ class QDrift(TrotterizationStrategy):
             :class:`~divi.qprog.algorithms.TimeEvolution` with a single
             observable; it requires ``sampling_budget`` and excludes
             ``keep_fraction`` and ``keep_top_n``. Programs that supply no
-            evolution raise when they first build their circuits.
+            evolution raise when they first build their circuits. Falls back to
+            ``"weighted"`` with a warning when no term changes the observable,
+            when :math:`\\sum_j |c_j| \\cdot` ``time / (n_steps *
+            sampling_budget)`` exceeds 0.5, or when its expansion is
+            unreliable.
         seed: Seed for reproducible sampling; ``None`` samples
             non-deterministically.
         n_hamiltonians_per_iteration: Hamiltonian samples per cost evaluation;

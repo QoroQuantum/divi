@@ -7,6 +7,7 @@ import hashlib
 import logging
 from abc import abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Self, TypeAlias
@@ -547,6 +548,43 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 "use a CheckpointableOptimizer or drop the checkpoint directory."
             )
         return self.optimizer
+
+    def _update_checkpoint_config(
+        self, checkpoint_config: CheckpointConfig | None
+    ) -> CheckpointConfig:
+        """Store and return ``run()``'s checkpoint configuration; ``None`` keeps
+        the stored one, and one without a directory keeps the stored directory.
+
+        Raises:
+            ValueError: If it has a directory and the optimizer cannot
+                checkpoint.
+        """
+        stored_dir = (
+            self._checkpoint_config.checkpoint_dir
+            if self._checkpoint_config is not None
+            else None
+        )
+        if checkpoint_config is None:
+            resolved = self._checkpoint_config or CheckpointConfig()
+        elif checkpoint_config.checkpoint_dir is None and stored_dir is not None:
+            resolved = replace(checkpoint_config, checkpoint_dir=stored_dir)
+        else:
+            resolved = checkpoint_config
+        if resolved.checkpoint_dir is not None:
+            self._require_checkpointable_optimizer()
+        elif checkpoint_config is not None and (
+            checkpoint_config.checkpoint_interval != 1
+            or checkpoint_config.keep_last_n is not None
+        ):
+            warn(
+                "checkpoint_config sets checkpoint_interval or keep_last_n without "
+                "a checkpoint_dir, so nothing is checkpointed.",
+                UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
+            )
+        if checkpoint_config is not None:
+            self._checkpoint_config = resolved
+        return resolved
 
     @property
     def _serialized_optimizer_type(self) -> str:
@@ -1299,8 +1337,8 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             checkpoint_config (CheckpointConfig | None): Checkpoint
                 configuration. None reuses the one this program last ran
                 with, or was loaded from; without either, nothing is
-                checkpointed. Pass ``CheckpointConfig()`` to stop
-                checkpointing.
+                checkpointed. One without ``checkpoint_dir`` keeps the
+                stored directory.
             **kwargs: ``max_iterations`` (int) replaces the program's total
                 iteration budget for this and later runs; a resumed run spends
                 only the iterations left. Subclasses may accept further
@@ -1329,9 +1367,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         """
         self.max_iterations = kwargs.pop("max_iterations", self.max_iterations)
         self._reject_unclaimed_run_kwargs(kwargs)
-        if checkpoint_config is not None:
-            self._checkpoint_config = checkpoint_config
-        checkpoint_config = self._checkpoint_config or CheckpointConfig()
+        checkpoint_config = self._update_checkpoint_config(checkpoint_config)
 
         # ``max_iterations`` is a total: a resumed run spends only what is left,
         # and a program at the limit spends nothing.

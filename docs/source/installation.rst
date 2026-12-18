@@ -117,15 +117,9 @@ Working from a source checkout with uv, the equivalents are:
 Missing an Extra
 ----------------
 
-Features behind an extra are imported lazily, so a missing dependency surfaces
-when you first reach for the feature rather than at ``import divi``. The error
-names both the feature and the command that fixes it:
-
-.. code-block:: text
-
-   ImportError: QiskitSimulator requires the 'aer' extra; install it with
-   `pip install qoro-divi[aer]`. Divi's default simulator, MaestroSimulator,
-   is included in the core install.
+A missing dependency surfaces when you first reach for the feature rather than
+at ``import divi``. The ``ImportError`` names the feature and the command that
+fixes it.
 
 Nightly Builds
 --------------

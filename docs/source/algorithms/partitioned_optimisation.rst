@@ -54,23 +54,9 @@ Configure a graph problem for partitioning with
 
 ``aggregate_results`` returns the best :class:`~divi.qprog.mixins.SolutionEntry`,
 ``get_top_solutions`` a ranked list. ``bitstring`` has one bit per node of the
-full graph; ``prob`` multiplies the chosen partition candidates' probabilities.
-
-``decoded`` names nodes the same way a
-problem built without ``config`` does: ``networkx`` node labels, or
-``rustworkx`` node indices. A ``rustworkx`` graph and the ``networkx`` graph labelled by its node
-indices are partitioned identically by every algorithm, and both read edge
-weights the same way: the ``"weight"`` attribute in ``networkx``, and a numeric
-payload or the ``"weight"`` entry of a dict payload in ``rustworkx``.
-``MaxWeightCycleProblem`` cannot be partitioned, since its variables are edges.
-
-Nodes without any edge belong to no partition; the global solution gives each
-its trivially optimal value (selected for ``MaxIndependentSetProblem``, left out
-for the other problems, except that ``MaxCliqueProblem`` selects one when the
-result would otherwise be empty). ``MaxCliqueProblem``,
-``MaxIndependentSetProblem`` and ``MinVertexCoverProblem`` score global
-solutions with the penalised cost whatever the mixer, and repair infeasible
-aggregated solutions greedily, or drop them with ``get_top_solutions(strict=True)``.
+full graph. A ``rustworkx`` graph partitions exactly like the ``networkx`` graph
+labelled by its node indices. ``MaxWeightCycleProblem`` cannot be partitioned,
+since its variables are edges.
 
 Aggregation Strategies
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -80,12 +66,8 @@ candidate solutions through a ``strategy``, for every partitioned problem:
 
 - :class:`~divi.qprog.ensembles.BeamSearchStrategy` (the default) extends
   partial solutions one partition at a time and keeps the best ``beam_width``.
-  ``beam_width=1`` is greedy; ``n_partition_candidates`` sets how many
-  candidates each partition offers.
 - :class:`~divi.qprog.ensembles.HierarchicalStrategy` solves groups of
-  ``group_size`` partitions independently, then merges the groups pairwise.
-
-Raise ``beam_width`` or ``max_per_group`` for more solutions.
+  partitions independently, then merges the groups pairwise.
 
 .. code-block:: python
 
@@ -113,14 +95,12 @@ QUBO Partitioning (QAOA or PCE)
 
 :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble` partitions a
 :class:`~divi.qprog.problems.BinaryOptimizationProblem` configured with D-Wave's hybrid decomposer/composer.
-``program_factory`` is required and selects the per-partition program class.
-The ensemble passes its remaining keyword arguments to every partition's
-program, so give the arguments that class takes; for QAOA,
-``cost_scale_fn=compute_cost_scale`` scales each partition's cost angle
+``program_factory`` selects the per-partition program class, and the
+ensemble's remaining keyword arguments go to every partition's program. For
+QAOA, ``cost_scale_fn=compute_cost_scale`` scales each partition's cost angle
 separately.
 
-The examples share one BQM and setup; only program-specific problem and
-ensemble arguments change:
+The examples share one BQM and setup:
 
 .. code-block:: python
 
@@ -194,22 +174,18 @@ ensemble arguments change:
    )
    best_iter = run_partitioned(ensemble)
 
-The hybrid ``decomposer`` and optional ``composer`` are configured on
-:class:`~divi.qprog.problems.BinaryOptimizationProblem` (how the large BQM is split
-and stitched back together; ``composer`` defaults to ``hybrid.SplatComposer``).
-The helper only groups
-the usual ensemble calls; for progress output, circuit batching, and Ctrl+C
-behaviour, see :doc:`../execution_workflows/program_ensembles`.
+The ``decomposer`` and optional ``composer`` are configured on
+:class:`~divi.qprog.problems.BinaryOptimizationProblem`. For progress output,
+circuit batching, and Ctrl+C behaviour, see
+:doc:`../execution_workflows/program_ensembles`.
 
 Custom Partition Programs
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 This applies to every partitioned problem, not only QUBOs. ``program_factory``
-can be any callable returning a new program that samples solutions
-(:class:`~divi.qprog.mixins.SolutionSamplingMixin`), such as a subclass or a
-function that prepares each partition's program. The ensemble calls it with
-each partition's ``problem`` together with ``seed``, ``optimizer``,
-``early_stopping`` and ``backend``:
+can be any callable returning a solution-sampling program
+(:class:`~divi.qprog.mixins.SolutionSamplingMixin`) for a partition's
+``problem``:
 
 .. code-block:: python
 
@@ -225,16 +201,9 @@ each partition's ``problem`` together with ``seed``, ``optimizer``,
        backend=backend,
    )
 
-A custom program must meet the contract aggregation relies on:
-
-- **Decoded candidates** follow the partition's own variable order, with slack
-  and ancilla qubits already dropped, as the problem's ``decode_fn`` produces
-  them from an assignment.
-- **Feasibility.** When the problem's ``candidate_feasibility`` is not
-  ``"ignore"``, aggregation passes it as ``feasibility`` to each program's
-  ``get_top_solutions``, so that method must accept it.
-- **Determinism.** The factory is called again when a checkpoint is restored,
-  so it must build the same programs for the same partitions.
+A custom program must meet the contract described in
+:class:`~divi.qprog.ensembles.PartitioningProgramEnsemble`; in particular, the
+factory must build the same programs for the same partitions every time.
 
 Structure-Aware Partitioning (Community Decomposer)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -245,26 +214,10 @@ decomposer that splits the QUBO by the *community structure* of its interaction
 graph: it separates the graph's connected components, then clusters each one
 within the size budget by the chosen ``method``.
 
-It is configured with a :class:`~divi.qprog.problems.QUBOPartitioningConfig`:
-
-- ``max_n_variables_per_cluster`` — the maximum number of variables in any
-  partition (the per-partition qubit budget), analogous to
-  ``EnergyImpactDecomposer(size=...)``.
-- ``minimum_n_clusters`` — a floor on the number of partitions produced. At least
-  one of ``max_n_variables_per_cluster`` / ``minimum_n_clusters`` must be given.
-- ``method`` — ``"modularity"`` (default: Louvain community detection) or
-  ``"spectral"`` (signed multi-view spectral clustering, which respects
-  coupling signs).
-- ``seed`` — seed for the clustering step.
-
-``local_search=True`` is a :class:`~divi.qprog.problems.BinaryOptimizationProblem`
-option (not part of the decomposer): it adds a greedy single-bit-flip polish of each
-aggregated solution and works with any decomposer, including
-``EnergyImpactDecomposer``.
-
-A partition without couplings gets no quantum program; each of its variables
-takes the value that minimises the QUBO given the rest of the aggregated
-solution.
+It is configured with a :class:`~divi.qprog.problems.QUBOPartitioningConfig`
+(size limits, clustering method and seed). ``local_search=True`` on
+:class:`~divi.qprog.problems.BinaryOptimizationProblem` adds a greedy polish of
+each aggregated solution and works with any decomposer.
 
 .. code-block:: python
 

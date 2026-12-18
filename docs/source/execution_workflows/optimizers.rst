@@ -25,45 +25,33 @@ too (see :ref:`differentiating-through-a-stage`).
 On a backend that estimates expectation values natively, without a noise model,
 and offers adjoint differentiation
 (:attr:`~divi.backends.CircuitRunner.supports_vjp`), Divi computes the gradient
-that way: one submission per gradient, however many parameters the circuit has,
-and the same submission returns the loss. The pipeline must run one measured
-circuit per parameter set (or per data sample), bind parameters last, and
-allocate no per-group shots, so a ``shot_distribution`` falls back to the
-parameter-shift rule. Error mitigation and twirling rewrite the circuits, so
-they rule adjoint differentiation out; a stage you wrote yourself must set its
-:attr:`~divi.pipeline.Stage.preserves_adjoint` to ``True`` to take part. In a
-:class:`~divi.qprog.ensembles.ProgramEnsemble`, adjoint submissions go straight
-to the backend rather than into merged batches, and the progress display shows
-no batch row for them.
+that way: one submission per gradient, however many parameters the circuit has.
+The pipeline must run one measured circuit per parameter set (or per data
+sample), bind parameters last, and allocate no per-group shots, so a
+``shot_distribution`` falls back to the parameter-shift rule. Error mitigation
+and twirling rewrite the circuits, so they rule adjoint differentiation out; a
+custom stage opts in with :attr:`~divi.pipeline.Stage.preserves_adjoint`.
 
 Otherwise Divi uses the parameter-shift rule, which evaluates the loss at
-shifted parameter values in one batch together with the unshifted run, so the
-loss and its gradient come from the same measurements. Divi also falls back to
-it when the backend cannot differentiate the circuit, for example on a simulator
-other than Maestro's QCSim statevector. A gradient job that fails on the Qoro
-Service for any other reason raises its error. Hessians use the parameter-shift
-rule too.
+shifted parameter values in one batch together with the unshifted run. Divi also
+falls back to it when the backend cannot differentiate the circuit. Hessians use
+the parameter-shift rule too.
 
 A run has no derivative, and raises :class:`~divi.pipeline.ContractViolation`
 before submitting anything, when it reads raw histograms, draws
 ``estimator_samples``, samples its Hamiltonians (stochastic trotterisation), or
 uses a mitigation protocol that needs bound parameters, such as
-``QuEPP(sampling="exhaustive")``. A program whose parameters have no known
-frequencies is also refused when error mitigation such as zero-noise
-extrapolation rewrites its circuits.
-
-QuEPP on a parameterised circuit (the default ``sampling="auto"``) has
-gradients, so gradient-based optimizers can drive it. It has no Hessian, so
-``run_hessian`` and optimizers that need one refuse it.
+``QuEPP(sampling="exhaustive")``. QuEPP on a parameterised circuit (the default
+``sampling="auto"``) has gradients but no Hessian.
 
 .. note::
 
    A :class:`~divi.qprog.algorithms.QAOA` cost angle has an exact *two-term*
    parameter-shift rule only when the Hamiltonian terms that share it, taken
-   together, have a single frequency. For exact trotterization, Divi derives a generalised rule from the
-   circuit's gate frequencies [#wierichs2022]_. Adjoint differentiation needs
-   no shift rule, so on a Maestro statevector QAOA also gets exact gradients
-   for Hamiltonians whose frequencies admit none.
+   together, have a single frequency. For exact trotterization, Divi derives a
+   generalised rule from the circuit's gate frequencies [#wierichs2022]_.
+   Adjoint differentiation needs no shift rule, so on a Maestro statevector
+   QAOA also gets exact gradients for Hamiltonians whose frequencies admit none.
    Stochastic or approximate trotterization still requires SPSA or a
    gradient-free method.
 
@@ -97,15 +85,11 @@ Program-Specific Constraints
   parameter-shift rule; its program needs adjoint differentiation, SPSA or a
   gradient-free method. QAOA's cost angles have known frequencies only under
   exact trotterisation. Such a program raises
-  :class:`~divi.pipeline.ContractViolation`: from ``run()`` and
-  :meth:`~divi.qprog.QuantumProgram.dry_run` for Rotosolve, ROSALIN and QNG
-  with the pullback metric, and at the first gradient for other gradient-based
-  optimizers when adjoint differentiation is unavailable.
+  :class:`~divi.pipeline.ContractViolation`.
 - A loss computed from raw measurement counts has no gradient, so it needs a
   gradient-free optimizer.
 - Checkpointing requires a
-  :class:`~divi.qprog.optimizers.CheckpointableOptimizer`; check with
-  ``isinstance(optimizer, CheckpointableOptimizer)``. See
+  :class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
   :doc:`resuming_long_runs`.
 
 .. _rosalin-optimizer:
@@ -126,12 +110,9 @@ loss other than a plain mean or sum of predictions, and a parameter of unknown
 frequency.
 
 Shot-adaptive optimizers (ROSALIN, and QUIVER with adaptive shots) read the
-shot-noise variance of each loss evaluation. Divi carries it through error
-mitigation and data batches, so QUIVER adapts its shots under zero-noise
-extrapolation, QuEPP and Pauli twirling, and ROSALIN under zero-noise
-extrapolation and Pauli twirling, but not QuEPP. See
-:ref:`qem-shot-noise-variance` for what the variance covers and where it is
-unavailable.
+shot-noise variance of each loss evaluation, which Divi carries through error
+mitigation and data batches. ROSALIN does not support QuEPP. See
+:ref:`qem-shot-noise-variance` for what the variance covers.
 
 Early Stopping
 --------------
@@ -174,39 +155,19 @@ Pass an ``EarlyStopping`` instance to any variational algorithm:
    print(f"Reason: {vqe.stop_reason}")        # e.g. StopReason.PATIENCE_EXCEEDED
    print(f"Converged: {vqe.optimize_result.success}")
 
-:class:`~divi.qprog.EarlyStopping` documents the three criteria (patience, gradient
-norm and cost variance) and their priority order. All three can be enabled
-together; the first one that triggers stops the loop.
-
-``grad_norm_threshold`` applies to optimizers that compute the program's
-gradient or report one in their callback ``jac``; it has no effect otherwise. It
-can stop a converged run before an optimizer with an adaptive sampling budget
-spends that budget. The patience and variance criteria read the loss the
-optimizer records, which an optimizer's class documentation states and which
-need not be the exact cost at the iterate.
+:class:`~divi.qprog.EarlyStopping` documents the three criteria (patience,
+gradient norm and cost variance); the first one that triggers stops the loop.
 
 After the Run
 ^^^^^^^^^^^^^
 
 After ``run()`` completes,
 :attr:`~divi.qprog.VariationalQuantumAlgorithm.stop_reason` holds the
-:class:`~divi.qprog.StopReason` that ended training: an early-stopping
-criterion, an exhausted shot budget (``SHOT_BUDGET_EXHAUSTED``) or no finite
-cost (``NON_FINITE``). It is ``None`` when the optimizer spent its iterations
-with nothing to report. A program that grows its ansatz,
-:class:`~divi.qprog.algorithms.AdaptVQE`, always sets it, to the rule that
-ended the growth. The ``optimize_result`` attribute is always populated and its
-``message`` field says how the run ended.
-
-``optimize_result.success`` is ``True`` only when a convergence test passed:
-the optimizer's own (such as a SciPy method's tolerances), an early stop on
-``GRADIENT_BELOW_THRESHOLD``, the end of AdaptVQE's growth on ``CONVERGED``, or
-a grid search that evaluated every point. Spending the iterations or the shot
-budget is not convergence, so a fixed-budget run reports ``False`` unless a
-convergence test passed. Neither
-is an early stop on patience or ``COST_VARIANCE_SETTLED``: both only show the
-loss stopped moving, which also happens on a plateau or while early steps are
-still small.
+:class:`~divi.qprog.StopReason` that ended training, and ``optimize_result``
+records how the run ended. ``optimize_result.success`` is ``True`` only when a
+convergence test passed; spending the iterations or the shot budget, or an early
+stop on patience or ``COST_VARIANCE_SETTLED``, is not convergence, since both
+only show the loss stopped moving.
 
 Inspecting Optimizer Results
 ----------------------------
@@ -216,21 +177,15 @@ The loss history is described under
 returned by the underlying optimizer is available as ``optimize_result``, which
 exposes diagnostics such as:
 
-- ``x`` – the best parameter set, shape ``(n_params,)``; without a finite loss,
-  the optimizer's last point, and empty if cancelled before any evaluation
-- ``fun`` – its loss, a float (``inf`` without a finite loss)
+- ``x`` and ``fun`` – the best parameter set and its loss
 - ``nfev`` – parameter sets whose loss was evaluated
 - ``njev`` – parameter sets whose loss gradient was evaluated
 - ``gradient_method`` – ``"adjoint"`` or ``"parameter_shift"``, or ``None``
   without gradients
-- ``success`` – whether a convergence test passed (see above)
-- ``message`` – convergence or termination message
+- ``success`` and ``message`` – whether a convergence test passed, and why the
+  run ended
 
-Metric and fidelity evaluations of natural-gradient optimizers count in
-neither ``nfev`` nor ``njev``. Every count covers the latest ``run()`` alone,
-as do ``circuits_used``, ``device_shots_used`` and ``backend_jobs_used``. The
-program's ``current_iteration`` counts its iterations across every ``run()``;
-``optimize_result`` carries no ``nit``.
+These counts cover the latest ``run()`` alone.
 
 .. skip: next
 

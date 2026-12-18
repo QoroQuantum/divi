@@ -125,7 +125,8 @@ class DataBindingMixin(_MixinBase):
         """The bias ``mean(labels - ⟨H⟩)`` over the training batch at
         ``best_params``.
 
-        ``run()`` fits it when it finishes. A program restored from an
+        ``run()`` fits it when it finishes; later changes to ``feature_batch``
+        or ``labels`` do not refit it. A program restored from an
         iteration checkpoint, which does not store it, fits it on first read:
         one scoring pass over the ``feature_batch`` and ``labels`` it holds at
         that moment, so both must be set.

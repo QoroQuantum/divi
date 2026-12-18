@@ -252,7 +252,8 @@ class BinaryOptimizationProblem(QAOAProblem):
     Raises:
         ImportError: If ``decomposer`` is given but the ``qubo-decompose``
             extra is not installed.
-        ValueError: If a constraint is infeasible, its slack range cannot be
+        ValueError: If a :class:`~dimod.binary.BinaryQuadraticModel` is not
+            ``BINARY``, a constraint is infeasible, its slack range cannot be
             encoded, ``constraints`` is combined with a ``decomposer``, or a
             ``decomposer`` is given for a problem that is not quadratic.
 

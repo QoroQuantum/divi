@@ -22,27 +22,17 @@ code; :doc:`framework_integration` has complete examples. Its cost pipeline is:
 
    CircuitSpecStage → PreprocessStage → QEMStage → MeasurementStage → ParameterBindingStage
 
-The :class:`~divi.qprog.algorithms.CustomVQA`,
-:class:`~divi.qprog.algorithms.VQE`, and :class:`~divi.qprog.algorithms.QNN`
-constructors also forward these options to
-:class:`~divi.pipeline.stages.MeasurementStage`:
-
-- ``grouping_strategy`` — how observable terms are measured; see
-  :ref:`measuring-observables`.
-- ``shot_distribution`` — a named or callable allocation strategy; see
-  :ref:`adaptive-shot-allocation`.
-
-Example::
-
-    vqe = VQE(problem, ..., shot_distribution="weighted", grouping_strategy="qwc")
+These algorithms also forward ``grouping_strategy`` and ``shot_distribution`` to
+:class:`~divi.pipeline.stages.MeasurementStage`; see
+:ref:`measuring-observables` and :ref:`adaptive-shot-allocation`.
 
 
 Feeding Parameter Values to a Standalone Pipeline
 --------------------------------------------------
 
 A standalone :class:`~divi.pipeline.CircuitPipeline` reads parameters from
-``PipelineEnv.param_sets`` with shape ``(n_param_sets, n_params)``; its
-:meth:`~divi.pipeline.CircuitPipeline.run` method has no ``params=`` argument.
+``PipelineEnv.param_sets``, not from an
+argument of :meth:`~divi.pipeline.CircuitPipeline.run`.
 
 The following example evaluates ⟨Z⟩ for two angles of a single-qubit Ry
 rotation:
@@ -88,20 +78,8 @@ rotation:
    assert abs(by_idx[0] - 1.0) < 0.15, f"Expected ~1.0, got {by_idx[0]}"
    assert abs(by_idx[1] - 0.0) < 0.15, f"Expected ~0.0, got {by_idx[1]}"
 
-Other useful :class:`~divi.pipeline.PipelineEnv` fields:
-
-- ``shots_override`` — per-run shot count without backend mutation.
-- ``collect_variance`` — records ``"cost_variance"`` in ``env.artifacts``: each
-  result's shot-noise variance, keyed as the results are, carried through the
-  stages after the measurement (a covariance matrix for a result of several
-  numbers, ``nan`` with a warning where it cannot be carried);
-  :meth:`~divi.qprog.QuantumProgram.evaluate` sets it for
-  ``return_variance=True``.
-- ``axes_to_preserve`` — axes that reduction must retain (see
-  :meth:`~divi.qprog.QuantumProgram.evaluate_by_branch`).
-- ``feature_batch`` — input matrix for
-  :class:`~divi.pipeline.stages.DataBindingStage`.
-- ``rng`` — generator for stochastic stage decisions.
+:class:`~divi.pipeline.PipelineEnv` also carries the other per-run inputs, such
+as ``shots_override``, ``feature_batch`` and ``rng``.
 
 
 Converting External Circuits
@@ -109,7 +87,7 @@ Converting External Circuits
 
 Use :class:`~divi.pipeline.stages.PennyLaneSpecStage` or
 :class:`~divi.pipeline.stages.QiskitSpecStage` to run external circuits without
-a ``QuantumProgram``. Both accept a circuit, sequence, or mapping. For example:
+a ``QuantumProgram``. For example:
 
 .. code-block:: python
 
@@ -132,13 +110,7 @@ a ``QuantumProgram``. Both accept a circuit, sequence, or mapping. For example:
    result = pipeline.run(initial_spec=qc, env=env)
    print(result.value)  # {"00": ~0.5, "11": ~0.5}
 
-.. tip::
-
-   ``result.value`` squeezes a single expectation to ``float`` and returns a
-   list for several expectations or a dict for probabilities/counts. Both
-   dicts are keyed by bitstrings with qubit 0 leftmost.
-   ``evaluate(...)`` instead returns unsqueezed values keyed by parameter-set
-   index, such as ``{0: [1.0]}``.
+Read a single-circuit result with :attr:`~divi.pipeline.PipelineResult.value`.
 
 
 .. _pipeline-data-model:
@@ -146,30 +118,12 @@ a ``QuantumProgram``. Both accept a circuit, sequence, or mapping. For example:
 Node Keys and Batches
 ---------------------
 
-Batches and results are keyed by **node keys** so that multi-stage expansion
-and reduction stay consistent:
-
-- **NodeKey** (from :mod:`divi.pipeline`): a tuple of ``(axis_name, value)``
-  pairs. A single-circuit batch has a key like ``(("circuit", 0),)``. As stages
-  fan out the batch, axes are appended, for example
-  ``(("circuit", 0), ("obs_group", 2))`` after measurement grouping. Keys are
-  preserved from the spec stage's ``expand`` through execute and into each
-  stage's reduction.
-- **MetaCircuitBatch**: a ``dict[NodeKey, MetaCircuit]``. The spec stage produces
-  it; bundle stages consume and produce batches keyed by the same or extended
-  keys.
-- **Flow**: spec ``expand`` yields one batch of
-  :class:`~divi.circuits.MetaCircuit`; bundle stages add axes (parameter sets,
-  measurement groups); execute compiles to OpenQASM and runs on the backend;
-  **reduce**, in reverse order, collapses results back to the final shape.
-- **Reading single-circuit results**: use
-  :attr:`~divi.pipeline.PipelineResult.value` for the natural shape: a scalar
-  for a single-observable expectation value, a ``list[float]`` for several
-  observables, a ``dict`` for probabilities and counts. ``result[()]`` is the
-  pipeline-internal form after the spec stage strips its own axis. It exists
-  only when the spec stage defines a ``reduce`` that collapses its axis; a spec
-  stage without ``reduce`` leaves the axis in the key, so ``result[()]`` does
-  not exist.
+Batches and results are keyed by **node keys**: tuples of ``(axis_name, value)``
+pairs. A single-circuit batch has a key like ``(("circuit", 0),)``, and each
+stage that fans out the batch appends an axis, for example
+``(("circuit", 0), ("obs_group", 2))`` after measurement grouping. A batch is a
+``dict[NodeKey, MetaCircuit]``, and the keys carry through execute into each
+stage's reduction.
 
 
 Writing a Custom SpecStage
@@ -180,32 +134,16 @@ construct a :class:`~divi.pipeline.CircuitPipeline` directly.
 
 A ``SpecStage`` must implement ``expand``; combining results is optional:
 
-- ``expand(spec, env)`` — Convert an input specification into a keyed batch of
-  :class:`~divi.circuits.MetaCircuit` objects and return a
+- ``expand(spec, env)`` converts an input specification into a keyed batch of
+  :class:`~divi.circuits.MetaCircuit` objects, returned as a
   :class:`~divi.pipeline.StageOutput`.
-- ``reduce(results, env, token, *, key)`` — Combine one group of results:
-  ``results`` maps each child's value on the stage's axis to its result, in
-  arrival order. Defining it has the pipeline group the results that differ only
-  on that axis and call it once per group; a stage without it passes its results
-  through unchanged. ``env`` is the run's environment, the same for every group.
-  ``key`` maps each other axis the group's results carry to its value there, so
-  a group belonging to one parameter set finds that set's row of
-  ``env.param_sets`` under ``key["param_set"]``. ``token`` is the stage's
-  own token from ``expand``. A
-  stage that sets ``tokens_by_item = True`` returns from ``expand`` a dict from
-  the label of each circuit it received (its node key then the body tag it was
-  handed) to that circuit's entry, and its ``reduce`` gets the entry of the
-  group's circuit instead; a group with no entry raises
-  :class:`~divi.pipeline.ContractViolation`.
+- ``reduce(results, env, token, *, key)`` combines one group of results; see
+  :meth:`~divi.pipeline.abc.Stage.reduce`. A stage without it passes its
+  results through unchanged.
 
-Each :class:`~divi.pipeline.CircuitPipeline` memoizes its forward pass and
-reuses it on identical inputs, so a deterministic stage needs no extra
-declaration. Override ``cache_key_extras`` to list any live ``env`` inputs
-``expand`` reads beyond its batch — for example ``env.backend.shots`` or
-``env.evaluation_counter`` — so the cache invalidates when they change; set
-``volatile`` to re-run the stage on every forward pass. Stages that decide the
-measurement record that metadata — the result format and any per-group shot
-allocation — on each :class:`~divi.circuits.MetaCircuit` they emit.
+The pipeline caches its forward pass, so a stage whose ``expand`` reads live
+``env`` state should declare it; see
+:meth:`~divi.pipeline.abc.Stage.cache_key_extras`.
 
 The following example implements a spec stage that creates a simple
 Bell-state circuit and measures its probabilities:
@@ -286,17 +224,11 @@ Writing a Custom BundleStage
 ----------------------------
 
 A :class:`~divi.pipeline.BundleStage` fans out a :class:`~divi.circuits.MetaCircuit`
-batch by appending axis-tagged bodies to ``meta.circuit_bodies`` — it does **not**
-extend the ``NodeKey`` in ``expand``.  The axis name (returned by the stage's
-``axis_name`` property) appears as a new ``(axis_name, idx)`` pair appended to
-each body's ``QASMTag`` tuple.  After execute, the pipeline strips that suffix
-from each result key and hands the stage's ``reduce`` each group of results
-that differ only in it, which it collapses into one value.
-
-The canonical reference is :class:`~divi.pipeline.stages.PauliTwirlStage`:
-its ``_expand_structural`` method iterates ``meta.circuit_bodies``, computes
-twirl variants, and emits one MetaCircuit per parent key with all variants as
-separate tagged bodies via ``meta.set_circuit_bodies(tuple(updated_bodies))``.
+batch by appending axis-tagged bodies to ``meta.circuit_bodies``. The axis name
+(from the stage's ``axis_name`` property) appears as a new ``(axis_name, idx)``
+pair on each body's tag. After execute, the pipeline hands the stage's ``reduce``
+each group of results that differ only in that pair, to collapse into one value.
+:class:`~divi.pipeline.stages.PauliTwirlStage` is the canonical example.
 
 The following minimal example replicates each circuit body twice along a
 ``"replica"`` axis and averages the results in ``reduce``:
@@ -379,12 +311,9 @@ The following minimal example replicates each circuit body twice along a
    expval = result.value   # scalar float — averaged over N_REPLICAS replicas
    assert isinstance(expval, float)
 
-The key mechanic: ``set_circuit_bodies`` replaces the body list on an
-**immutable** :class:`~divi.circuits.MetaCircuit` (backed by
-``dataclasses.replace``), so each stage works on its own copy.  The tag suffix
-``(axis_name, idx)`` is the pipeline's bookkeeping token; the pipeline strips
-it to find each group of replicas, and :func:`~divi.pipeline.average_values`
-averages them in any result format.
+:class:`~divi.circuits.MetaCircuit` is immutable: ``set_circuit_bodies`` returns a
+new copy, and :func:`~divi.pipeline.average_values` averages the replicas in any
+result format.
 
 
 .. _how-programs-assemble-pipelines:
@@ -419,20 +348,15 @@ stage; each one is a measurement protocol.
    # A caller (e.g. an optimizer) measures the prepared state through one verb:
    #   losses = program.evaluate(params, program.cost_preprocessor())
 
-``assemble_pipeline`` builds the single pipeline: spec stage, the protocol's
-``PreprocessStage`` (its post-spec transform), error mitigation (plus Pauli
-twirls) when the QEM protocol applies to the result format, then the terminal
-measurement. :class:`~divi.qprog.VariationalQuantumAlgorithm` appends a
-:class:`~divi.pipeline.stages.ParameterBindingStage` last; the base
-:class:`~divi.qprog.QuantumProgram` does not (see below).
+:meth:`~divi.qprog.QuantumProgram.assemble_pipeline` builds the single pipeline
+from these pieces.
 
 .. _custom-program-dry-run:
 
-``dry_run()`` reports the routines a program *registers*, which is what
-``_preprocessors()`` returns, not every pipeline the program runs. Calling
-:meth:`~divi.qprog.QuantumProgram.evaluate` with an ad-hoc preprocessor
-registers nothing, so a custom program that only does that returns ``{}``. To
-make a routine previewable, add it to ``_preprocessors()``:
+``dry_run()`` reports only the routines a program *registers* through
+``_preprocessors()``. Calling :meth:`~divi.qprog.QuantumProgram.evaluate` with an
+ad-hoc preprocessor registers nothing, so a custom program that only does that
+returns ``{}``. To make a routine previewable, add it to ``_preprocessors()``:
 
 .. skip: next
 
@@ -441,10 +365,9 @@ make a routine previewable, add it to ``_preprocessors()``:
    def _preprocessors(self):
        return (*super()._preprocessors(), self._my_routine())
 
-Optimizers that measure extra quantities, such as a metric, evaluate them with a
-dynamic :class:`~divi.pipeline.CircuitPreprocessor` and declare them through
-:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`; the program folds those
-into its own set, so a dry run includes them.
+Optimizers declare the extra routines they measure through
+:meth:`~divi.qprog.optimizers.Optimizer.preprocessors`, and a dry run includes
+them.
 
 
 Custom QuantumProgram with ``evaluate``
@@ -455,24 +378,17 @@ For full control over state preparation and measurement, subclass
 ``_initial_spec``.  Call :meth:`~divi.qprog.QuantumProgram.evaluate` with a
 :class:`~divi.pipeline.CircuitPreprocessor` to measure the prepared state.
 
-:meth:`~divi.qprog.QuantumProgram.run` is ``@abstractmethod`` — every
-``QuantumProgram`` subclass must implement it, even as a thin wrapper, or
-instantiation raises ``TypeError: Can't instantiate abstract class``.
+Every ``QuantumProgram`` subclass must implement
+:meth:`~divi.qprog.QuantumProgram.run`, and ``_initial_spec`` when it calls
+``evaluate``.
 
-``_initial_spec`` is only required when your subclass calls ``evaluate``; it
-is intentionally not abstract so programs that never call ``evaluate`` (e.g.
-those that assemble their own pipeline directly inside ``run``) do not need to
-implement it.
+A :class:`~divi.circuits.MetaCircuit` for EXPVALS mode takes an ``observable``
+(a ``SparsePauliOp``); for PROBS/COUNTS mode it takes ``measured_wires``, the
+qubits to sample in result-key order.
 
-A :class:`~divi.circuits.MetaCircuit` for EXPVALS mode is constructed with an
-``observable`` keyword (a ``SparsePauliOp``); for PROBS/COUNTS mode use
-``measured_wires`` instead, the qubits to sample in result-key order: bit ``k``
-of every key is wire ``measured_wires[k]``.
-
-Direct ``QuantumProgram`` subclasses with parameterised seed circuits must
-override ``assemble_pipeline`` to add :class:`~divi.pipeline.stages.ParameterBindingStage`
-themselves — the base class does not append one.  Skipping it raises
-:class:`~divi.pipeline.abc.ContractViolation` at execution time.
+A direct ``QuantumProgram`` subclass with parameterised seed circuits must
+override ``assemble_pipeline`` to add
+:class:`~divi.pipeline.stages.ParameterBindingStage` itself.
 
 .. code-block:: python
 
@@ -551,30 +467,17 @@ themselves — the base class does not append one.  Skipping it raises
    # ⟨Z⟩ for theta=0 (|0⟩ state) ≈ 1.0
    assert abs(program._result - 1.0) < 0.15
 
-``evaluate()`` returns ``{param_set_idx: value}`` where ``value`` is the
-**unsqueezed** pipeline-internal form — e.g. ``{0: [1.0]}`` for a single
-expectation value, not ``{0: 1.0}``.  Use
-:attr:`~divi.pipeline.PipelineResult.value` (on the result of ``pipeline.run(...)``)
-for the auto-squeezed scalar, or index the list directly as shown above.
-
-
 Injecting a Custom Stage into an Optimizer-Driven Algorithm
 -----------------------------------------------------------
 
 This section reuses ``ReplicaBundleStage`` from `Writing a Custom BundleStage`_.
 
-:class:`~divi.qprog.QuantumProgram` assembles every program's pipeline in
-:meth:`~divi.qprog.QuantumProgram.assemble_pipeline`, which
-:class:`~divi.qprog.VariationalQuantumAlgorithm` (the base of
-:class:`~divi.qprog.algorithms.CustomVQA`, :class:`~divi.qprog.algorithms.VQE`,
-:class:`~divi.qprog.algorithms.QNN`, etc.) inherits.  The ``extra_stages``
-keyword is the injection seam: stages passed there are inserted directly after
-the spec stage, so they always run before mitigation, the terminal measurement
-and parameter binding.  Stages keep the tuple order, and the program's own
-stages (such as its preprocessor stage) are already in it, so appending puts a
-custom stage after them.  To inject a custom stage into a VQA-family program,
-override :meth:`~divi.qprog.QuantumProgram.assemble_pipeline` and delegate to
-``super()``:
+The ``extra_stages`` keyword of
+:meth:`~divi.qprog.QuantumProgram.assemble_pipeline` is the injection seam:
+stages passed there run directly after the spec stage. To inject a custom stage
+into a :class:`~divi.qprog.VariationalQuantumAlgorithm` subclass such as
+:class:`~divi.qprog.algorithms.CustomVQA`, override ``assemble_pipeline`` and
+delegate to ``super()``:
 
 .. code-block:: python
 
@@ -629,22 +532,12 @@ override :meth:`~divi.qprog.QuantumProgram.assemble_pipeline` and delegate to
    program.run()
    assert program.best_loss is not None
 
-The ``extra_stages`` tuple is passed through every ``assemble_pipeline``
-override in the MRO, so multiple mixins can each add their own stages
-without conflicting.  The library uses the seam itself: the base
-:class:`~divi.qprog.QuantumProgram` passes each program's preprocessor stage
-through it, and :class:`~divi.qprog.mixins.DataBindingMixin` prepends its
-data-binding stage when a feature batch is active.
-
 
 Stage-Author Toolkit
 --------------------
 
-``reduce`` already receives one group, so a stage needs only to combine its
-results. :func:`~divi.pipeline.average_values` averages a group's values and **works with
-any result format**: scalars arithmetically, per-observable lists element-wise,
-and probability or counts histograms over the union of their bitstrings, as in
-the ``ReplicaBundleStage`` above.
+:func:`~divi.pipeline.average_values` averages a group's values in any result
+format, as in the ``ReplicaBundleStage`` above.
 
 .. code-block:: python
 
@@ -652,20 +545,12 @@ the ``ReplicaBundleStage`` above.
 
    assert average_values([1.0, 3.0]) == 2.0
 
-Each stage names its own fan-out axis (returned from ``axis_name``). A finished
-:class:`~divi.pipeline.PipelineResult` is keyed by the axes left in each key;
-:meth:`~divi.pipeline.PipelineResult.group_by_param_set` reads one result per
-parameter set, in index order, and
-:meth:`~divi.pipeline.PipelineResult.group_by_branch_and_param_set` does the same when
-other axes were preserved.
+:meth:`~divi.pipeline.PipelineResult.group_by_param_set` reads a finished
+:class:`~divi.pipeline.PipelineResult` one result per parameter set.
 
-**Contributing dry-run metadata.** The per-stage ``metadata`` that
-:func:`~divi.pipeline.format_dry_run` renders under each stage comes from the
-stage's ``introspect(batch, env, token)`` method.  The base ``Stage`` returns
-``{}`` (no metadata); override it to surface stage-specific detail in the
-dry-run tree and on :attr:`StageInfo.metadata <divi.pipeline.StageInfo>`.  It is
-called after ``expand`` with the post-expand batch, so it can report shapes the
-stage just produced:
+**Contributing dry-run metadata.** Override
+:meth:`~divi.pipeline.abc.Stage.introspect` to add stage-specific detail to the
+:func:`~divi.pipeline.format_dry_run` tree:
 
 .. code-block:: python
 
@@ -684,53 +569,26 @@ Differentiating Through a Stage
 -------------------------------
 
 A program's gradients and Hessians pass through the ``reduce`` of every stage in
-its pipeline. The pipeline compiles the stages, once per structure of results it
-sees, into a chain of operations over one flat array of numbers, and each stage
-contributes the derivative of its operation. How a stage's operation is found
-depends on the stage:
+its pipeline. Built-in stages supply their own derivatives. A custom ``reduce``
+is differentiated numerically, so it should be a smooth function of its group's
+values; where it is not, a warning says the derivative is unreliable. Shot-noise
+variance is not carried through a custom ``reduce``.
 
-- **Built-in stages** hold their own weights: stacking a spec stage's circuits,
-  averaging twirls or sampled Hamiltonians, the measurement stage's combination of
-  terms into expectation values, ZNE's built-in linear and Richardson
-  extrapolators, and a data-binding mean, sum or supervised loss. QuEPP's
-  corrected path sum is not linear, but carries its own exact derivative. A
-  subclass that overrides ``reduce`` loses them and is treated like any custom
-  stage.
-- **A custom ``reduce``** is called as written, group by group, and
-  differentiated numerically by calling it at nearby values. It should be a smooth
-  function of its group's values: where it is not, the derivative is unreliable
-  and a warning says so. It runs many times, but a warning it raises itself shows
-  once, on the run that gives the value, not on every call made to differentiate
-  it. A shot-noise variance is not carried through it: results that pass
-  through a custom ``reduce`` report ``nan``, with a warning naming the stage.
+A stage can refuse a derivative, or a Hessian alone, by overriding
+:meth:`~divi.pipeline.abc.Stage.reject_derivative` or
+:meth:`~divi.pipeline.abc.Stage.reject_curvature`.
 
-Results that are histograms, and runs that draw ``estimator_samples``, have no
-derivative, and a stage cannot change that. A stage can refuse a derivative of
-its own by overriding ``reject_derivative(env)`` to raise
-:class:`~divi.pipeline.ContractViolation`, and a Hessian alone by overriding
-``reject_curvature(env)``; the pipeline calls both before submitting anything.
-
-Where the backend offers adjoint differentiation, the pipeline lets it
-differentiate the circuits only if every stage leaves them as they are. A custom
-stage does not by default: it is differentiated by the parameter-shift rule. If
-yours only reads the results, or adds an axis that leaves the one measured
-circuit as it is, set the class attribute ``preserves_adjoint = True``. Its
-``reduce`` is then part of the chain the adjoint job is weighted by, and Divi
-runs the circuits once before the adjoint job, so that the weights follow the
-values.
+Where the backend offers adjoint differentiation, a custom stage is
+differentiated by the parameter-shift rule unless it only reads the results or
+adds an axis that leaves the one measured circuit as it is. Such a stage sets
+``preserves_adjoint = True``.
 
 
 Stage Validation
 ----------------
 
-The pipeline validates stage ordering at construction time.  Built-in stages
-declare their own constraints — for example, :class:`~divi.pipeline.stages.QEMStage`
-with QuEPP requires a measurement-handling stage after it.  The pipeline also
-validates that at least one stage handles measurement before custom ``validate``
-hooks run, so a custom constraint requiring a ``MeasurementStage`` after it is
-ruled out and unreachable.
-
-Custom stages can participate in this by overriding the ``validate`` method.
+The pipeline validates stage ordering when it is constructed. A custom stage can
+add its own constraint by overriding :meth:`~divi.pipeline.abc.Stage.validate`.
 This example also reuses ``ReplicaBundleStage`` from
 `Writing a Custom BundleStage`_:
 
@@ -785,14 +643,6 @@ This example also reuses ``ReplicaBundleStage`` from
            LeadingStage(),
            MeasurementStage(),
        ])
-
-The ``before`` and ``after`` arguments are tuples of stage instances, so you can
-inspect any property (``handles_measurement``, ``axis_name``, protocol
-attributes, etc.) to decide whether the pipeline is valid.  Violations raise
-:class:`~divi.pipeline.abc.ContractViolation` with an actionable error message.
-
-Stages that don't override ``validate`` impose no constraints — the default is a
-no-op.
 
 
 What's Next

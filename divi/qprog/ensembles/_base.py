@@ -557,8 +557,9 @@ class ProgramEnsemble(ABC):
             backend: Backend used to execute every sub-program's circuits.
             sampling_backend: Backend used for the ensemble's final sampling
                 phase. ``None`` reuses ``backend``.
-            reporting_level: How much live progress to render. See
-                :class:`~divi.qprog.ensembles.ReportingLevel`; defaults to ``COMPACT``.
+            reporting_level: How much live progress to render, as a
+                :class:`~divi.qprog.ensembles.ReportingLevel` or its string value.
+                Defaults to ``COMPACT``.
                 The ``DIVI_DISABLE_PROGRESS`` environment variable suppresses
                 all visual output regardless of this setting.
 
@@ -566,6 +567,7 @@ class ProgramEnsemble(ABC):
             TypeError: If ``backend`` is not a
                 :class:`~divi.backends.CircuitRunner`, or ``sampling_backend``
                 is neither one nor ``None``.
+            ValueError: If ``reporting_level`` is not a reporting level.
         """
         self._check_circuit_runner("backend", backend)
         self._check_circuit_runner("sampling_backend", sampling_backend, optional=True)

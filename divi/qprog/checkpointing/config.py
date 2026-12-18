@@ -22,6 +22,7 @@ class CheckpointConfig:
             Defaults to 1, every iteration.
         keep_last_n: Keep the newest N complete checkpoints per checkpoint
             folder (N ≥ 1). Defaults to None, which keeps every checkpoint.
+            Pruning failures are only logged.
 
     Raises:
         ValueError: If ``checkpoint_interval`` or ``keep_last_n`` is below 1.

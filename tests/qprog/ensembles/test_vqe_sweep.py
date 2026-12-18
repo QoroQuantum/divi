@@ -370,6 +370,19 @@ class TestMoleculeTransformerGeneration:
         assert np.allclose(variants[1.0].coordinates, water_molecule.coordinates)
         assert spy.call_count == 2
 
+    def test_variants_share_the_base_pose_by_default(self, pyscf_h2_molecule):
+        """Without alignment_atoms, every variant is aligned on all atoms, so a
+        stretched H2 stays on the base molecule's bond axis and centroid."""
+        base = pyscf_h2_molecule.atom_coords()
+        variant = MoleculeTransformer(
+            base_molecule=pyscf_h2_molecule, bond_modifiers=[1.0, 1.5]
+        ).generate()[1.5]
+
+        coords = variant.atom_coords()
+        assert np.allclose(coords[:, :2], base[:, :2])
+        assert np.allclose(coords.mean(axis=0), base.mean(axis=0))
+        assert np.linalg.norm(coords[1] - coords[0]) == pytest.approx(2.1)
+
     def test_generate_from_pyscf_molecule(self, gto, pyscf_h2_molecule):
         """A PySCF base sweeps into PySCF variants, in the same Bohr geometry.
 

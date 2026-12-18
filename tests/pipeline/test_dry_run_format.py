@@ -855,8 +855,32 @@ class TestEnsembleDryRunFormatting:
                 "",
             ],
         ),
+        (
+            _hand_report(
+                [
+                    _stage("CircuitSpecStage", 4.0, "circuit"),
+                    _stage("MeasurementStage", 0.25, "obs_group", strategy="analytic"),
+                ],
+                1,
+                1000,
+            ),
+            [
+                "cost",
+                "├── CircuitSpecStage [circuit] → 4",
+                "├── MeasurementStage [obs_group] → ÷4",
+                "│   └── strategy: analytic",
+                "└── Total (per evaluation): 4 ÷ 4 = 1 circuit · 1,000 shots "
+                "(configured; evaluated analytically, none sampled)",
+                "",
+            ],
+        ),
     ],
-    ids=["factors-multiply-out", "factors-do-not-reconcile", "single-factor"],
+    ids=[
+        "factors-multiply-out",
+        "factors-do-not-reconcile",
+        "single-factor",
+        "analytic-shots-noted",
+    ],
 )
 def test_single_program_tree_renders_rows_total_and_summary(report, expected):
     assert _render_lines({"cost": report}) == expected

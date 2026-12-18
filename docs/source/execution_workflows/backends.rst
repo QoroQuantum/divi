@@ -19,8 +19,7 @@ Remote-job backends such as :class:`~divi.backends.QoroService` implement
 handle, which you pass to
 :meth:`~divi.backends.AsyncJobBackend.poll_job_status`,
 :meth:`~divi.backends.AsyncJobBackend.get_job_results` and
-:meth:`~divi.backends.AsyncJobBackend.cancel_job`. The ``polling_interval`` and
-``max_retries`` attributes set how long polling waits.
+:meth:`~divi.backends.AsyncJobBackend.cancel_job`.
 
 Direct Submission and ``ExecutionResult``
 -----------------------------------------
@@ -28,10 +27,8 @@ Direct Submission and ``ExecutionResult``
 All backend :meth:`~divi.backends.CircuitRunner.submit_circuits` methods return an :class:`~divi.backends.ExecutionResult` object, which provides a unified interface for handling both synchronous and asynchronous execution. :meth:`ExecutionResult.is_async() <divi.backends.ExecutionResult.is_async>` tells a job handle from finished results.
 
 **Accepted Input:**
-   Circuits may be given as a mapping of label → circuit, or as a bare
-   sequence whose labels become the positional indices ``"0"``, ``"1"``, …
-   Each circuit is either an OpenQASM string or a Qiskit
-   ``QuantumCircuit``, and the two may be mixed freely:
+   Pass circuits as a label → circuit mapping or a bare sequence. Each circuit
+   is an OpenQASM string or a Qiskit ``QuantumCircuit``:
 
    .. code-block:: python
 
@@ -39,14 +36,8 @@ All backend :meth:`~divi.backends.CircuitRunner.submit_circuits` methods return 
       backend.submit_circuits({"ansatz": qiskit_circuit, "reference": qasm_string})
 
 **Result Format:**
-   The ``results`` attribute is a list of dictionaries, each containing:
-
-   - ``label`` (str): The circuit label from your input dictionary, or the
-     positional index when circuits were passed as a sequence
-   - ``results`` (dict): The execution results (bitstring counts for sampling mode, or expectation values for expectation mode)
-   - ``metadata`` (dict, :class:`~divi.backends.MaestroSimulator` and :class:`~divi.backends.QRMIBackend` only): the simulator's or device's extra outputs for each circuit
-
-   Example:
+   The ``results`` attribute lists one dictionary per circuit, holding its
+   ``label`` and its ``results`` (bitstring counts, or expectation values):
 
    .. code-block:: python
 
@@ -119,12 +110,10 @@ MaestroSimulator
 Configuring MaestroSimulator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Simulator options are ``maestro.SimulatorConfig``'s own — same names, defaults
-and validation, documented in the
+:class:`~divi.backends.MaestroConfig` takes ``maestro.SimulatorConfig``'s own
+options, documented in the
 `maestro Python bindings <https://qoroquantum.github.io/maestro/api/configuration.html#all-simulatorconfig-options>`_.
-:class:`~divi.backends.MaestroConfig` takes them as keyword arguments. Options
-left unset use maestro's defaults, so a bare ``MaestroSimulator()`` runs a
-statevector simulation.
+A bare ``MaestroSimulator()`` runs a statevector simulation.
 
 .. code-block:: python
 
@@ -159,13 +148,11 @@ Noisy simulation
 ^^^^^^^^^^^^^^^^
 
 Pass a ``maestro.NoiseModel`` via
-:attr:`~divi.backends.MaestroConfig.noise_model`. Divi runs noisy circuits
-through Maestro's ``full_noise_execute`` (sampling) and
-``full_noise_estimate`` (expectation values); see the
+:attr:`~divi.backends.MaestroConfig.noise_model`; see the
 `maestro noise guide <https://qoroquantum.github.io/maestro/user-guide/noise-and-qec.html>`_
-for the channels a ``NoiseModel`` offers. Readout errors only show in sampled
-counts, so divi warns when a model with them is used for expectation values;
-force sampling to include them (see :ref:`analytic-vs-sampling`).
+for the channels it offers. Readout errors only show in sampled counts, so divi
+warns when a model with them is used for expectation values; force sampling to
+include them (see :ref:`analytic-vs-sampling`).
 
 .. code-block:: python
 
@@ -175,13 +162,10 @@ force sampling to include them (see :ref:`analytic-vs-sampling`).
    noise_model.set_all_depolarizing(num_qubits=2, p=0.01)
    noise_model.set_readout_error(qubit=0, p_meas1_prep0=0.02, p_meas0_prep1=0.05)
 
+Shots that share a noise realisation are correlated, so a shot-noise variance
+from their counts (``return_variance=True``) is optimistic; see
 :attr:`~divi.backends.MaestroConfig.noise_realizations` and
-:attr:`~divi.backends.MaestroConfig.noise_seed` are passed to those entry
-points; see their reference entries for what happens when they are unset.
-Shots that share a sampled noise realisation are correlated, so a shot-noise
-variance estimated from their counts (``return_variance=True``) is optimistic.
-Set ``noise_realizations`` to the shot count for independent shots when you
-need calibrated error bars.
+:attr:`~divi.backends.MaestroConfig.noise_seed`.
 
 .. code-block:: python
 
@@ -202,7 +186,8 @@ For reproducibility under noisy execution see :ref:`Operational notes <operation
 QiskitSimulator
 ------------------
 
-:class:`~divi.backends.QiskitSimulator` wraps Qiskit's ``AerSimulator`` with thread-count control and Qiskit-native noise configuration.  It supports device-calibrated noise from a Qiskit fake backend and an existing ``qiskit_aer.noise.NoiseModel`` run as-is.
+:class:`~divi.backends.QiskitSimulator` wraps Qiskit's ``AerSimulator``, with
+noise from a Qiskit fake backend or a ``qiskit_aer.noise.NoiseModel``.
 
 .. note::
 
@@ -232,10 +217,8 @@ QiskitSimulator
 
 **Controlling transpilation**
 
-``optimization_level`` is forwarded to :func:`~qiskit.compiler.transpile` for
-every circuit the backend runs, and defaults to ``None`` — Qiskit's own choice.
-
-Example with a noise model and ``optimization_level=0``:
+Protocols that compare circuits, such as :class:`~divi.circuits.quepp.QuEPP`,
+need ``optimization_level=0`` under a noise model:
 
 .. code-block:: python
 
@@ -349,17 +332,9 @@ to release. A session lost to inactivity is re-acquired automatically.
 Differences from MaestroSimulator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* **Configuration and results:** the same :class:`~divi.backends.MaestroConfig`,
-  ``shots``, ``track_depth`` and ``force_sampling``. The same Maestro version,
-  configuration and seed give the same results.
-* **Gradients:** the server's adjoint differentiation, under the same conditions
-  as :class:`~divi.backends.MaestroSimulator`.
-* **Noise:** noise models work as on :class:`~divi.backends.MaestroSimulator`;
-  the server rejects a model whose result depends on the order of T1 and
-  thermal-relaxation calls.
-* **Failures:** a circuit that fails on the server raises
-  :class:`~divi.backends.QRMITaskFailedError` with the server's error code and
-  message.
+Configuration, results, gradients and noise work as on
+:class:`~divi.backends.MaestroSimulator`, except that the server rejects a noise
+model whose result depends on the order of T1 and thermal-relaxation calls.
 
 .. _qrmi-ibm:
 
@@ -407,19 +382,10 @@ suppression, with the IBM keys :class:`~divi.backends.QoroService` uses:
    with QRMIBackend(resource, device_config=config) as backend:
        ...
 
-It takes the ``TRANSPILE_*``, ``DYNAMICAL_DECOUPLING_*`` and ``TWIRLING_*``
-keys, ``EXECUTION_REP_DELAY``, ``EXECUTION_INIT_QUBITS`` and
-``USE_FRACTIONAL_GATES``. Qoro-service-only keys such as
-``AGGRESSIVE_COMPILING`` and ``USE_MITIGATION`` raise an error.
+See :attr:`~divi.backends.QRMIBackend.device_config` for the keys it takes.
 
-On IBM:
-
-* **Compilation:** for the device, at optimisation level 2 by default; each
-  batch runs as one sampler job per shot count.
-* **Observables:** sampled. State vectors, gradients and ``maestro_config``
-  need Maestro.
-* **Seeds:** ``set_seed`` has no effect.
-* **Jobs:** deleted from the service once read.
+On IBM, observables are sampled, and jobs are deleted from the service once
+read.
 
 QoroService
 ------------
@@ -462,12 +428,12 @@ Submitting and Monitoring Jobs
 
 .. note::
 
-   **Bitstring Ordering**: result bitstrings put classical bit ``c[0]`` leftmost, and the Hamiltonian operators passed via ``ham_ops`` put qubit 0 leftmost. For example, measuring each ``q[i]`` into ``c[i]`` on a 4-qubit system, the bitstring ``"0011"`` represents qubit 0=0, qubit 1=0, qubit 2=1, qubit 3=1, and the operator ``"ZIZI"`` applies Z to qubit 0, I to qubit 1, Z to qubit 2 and I to qubit 3.
+   **Bitstring Ordering**: result bitstrings put classical bit ``c[0]`` leftmost, and ``ham_ops`` operators put qubit 0 leftmost, so ``"ZIZI"`` applies Z to qubits 0 and 2. See :ref:`qubit-ordering`.
 
 Configuring Jobs with JobConfig
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The :class:`~divi.backends.QoroService` uses a :class:`~divi.backends.JobConfig` object to manage settings for job submissions. Set a default when you initialise the service, and pass ``job_config`` to ``submit_circuits`` to run one job with a different config. Configurations are frozen; :meth:`~divi.backends.JobConfig.override` and :meth:`~divi.backends.JobConfig.reset` return changed copies.
+A :class:`~divi.backends.JobConfig` holds a job's settings. Set a default when you initialise the service, and pass ``job_config`` to ``submit_circuits`` for one job. Use :meth:`~divi.backends.JobConfig.override` to derive a changed copy.
 
 .. code-block:: python
 
@@ -498,17 +464,14 @@ You can also update the service's default configuration after construction:
    # Update the service's default Maestro settings
    service.maestro_config = MaestroConfig(max_bond_dimension=512)
 
-The ``job_config`` setter automatically resolves string target names and
-defaults to the ``qoro_maestro`` simulator cluster when neither
-``simulator_cluster`` nor ``qpu_system`` is set, just like the constructor does.
+
 Maestro Configuration
 ^^^^^^^^^^^^^^^^^^^^^
 
 Cloud Maestro runs take the same :class:`~divi.backends.MaestroConfig` as a
-local :class:`~divi.backends.MaestroSimulator`, noise model included. As with
-:class:`~divi.backends.JobConfig`, set a default on the service and pass
-``maestro_config`` to ``submit_circuits`` to run one job with a different
-config.
+local :class:`~divi.backends.MaestroSimulator`, noise model included. Set a
+default on the service, or pass ``maestro_config`` to ``submit_circuits`` for
+one job.
 
 .. code-block:: python
 
@@ -531,26 +494,18 @@ config.
 
    print(service.get_maestro_config(result).max_bond_dimension)  # 512
 
-A job runs on a simulator or on hardware, never both, so it takes a
-:class:`~divi.backends.MaestroConfig` or a :class:`~divi.backends.DeviceConfig`
-but not the other: passing one aimed at the other kind of target raises
-``ValueError``. A service-level ``maestro_config`` default is left out of QPU
-submissions.
-
-For hardware options on a QPU target, see :ref:`device-settings-per-job` below.
+A job takes a :class:`~divi.backends.MaestroConfig` on a simulator target and a
+:class:`~divi.backends.DeviceConfig` on a QPU target; see
+:ref:`device-settings-per-job` below.
 
 Inspecting Vendor Configuration Blueprints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Each QPU vendor that Qoro can route to accepts its own configuration keys, such
 as a transpilation level or an error mitigation toggle.
-:meth:`~divi.backends.QoroService.fetch_vendor_blueprints` returns, per vendor, a
-``label`` plus ``credentials`` and ``device`` maps of configuration key to the
-spec the service gives it (``kind``, ``choices``, ``default``, ``required``,
-bounds). It describes *shape only*: no stored values and never a credential. A
-vendor whose shape Qoro does not describe has empty maps. It does not say what
-your target is currently set to, nor which vendor a QPU system routes to
-(:meth:`~divi.backends.QoroService.fetch_qpu_systems`).
+:meth:`~divi.backends.QoroService.fetch_vendor_blueprints` lists them per vendor,
+with each key's kind, choices and default. It describes *shape only*: no stored
+values and never a credential.
 
 .. code-block:: python
 
@@ -574,9 +529,8 @@ Hardware Options for One Job
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 :class:`~divi.backends.DeviceConfig` carries a job's execution options for QPU
-hardware. The options are the vendors' own device keys, the ones listed under
-``device`` in the blueprints above, written in any case. Pass it to
-``submit_circuits`` for a job on a QPU target:
+hardware: the vendors' own device keys, as listed under ``device`` in the
+blueprints above. Pass it to ``submit_circuits`` for a job on a QPU target:
 
 .. code-block:: python
 
@@ -588,23 +542,15 @@ hardware. The options are the vendors' own device keys, the ones listed under
        job_config=JobConfig(qpu_system="my_qpu"),
    )
 
-A QPU system can include hardware from more than one vendor. The options apply
-to every QPU in the system, and each QPU reads only its own vendor's keys.
-The service rejects a key or value that no vendor accepts with an ``HTTPError``
-before it creates the job, and options you leave out keep the QPU's own
-settings. The QPU system decides which device runs the job, so
-:class:`~divi.backends.DeviceConfig` rejects the device-selection keys
-(``IBM_DEVICE`` and ``IQM_DEVICE_URL``).
-:meth:`~divi.backends.QoroService.get_device_config` reads the options back. As
-with the other configurations, ``QoroService(device_config=...)`` sets a default
-for every QPU job, and a per-call ``device_config`` replaces it.
+A QPU system can include hardware from more than one vendor; each QPU reads
+only its own vendor's keys. ``QoroService(device_config=...)`` sets a default for
+every QPU job.
 
 Saving Your Defaults
 ^^^^^^^^^^^^^^^^^^^^
 
 To set your target and its options once instead of in every script, run
-``divi-config-helper``: every ``QoroService()`` then starts from what it saved,
-and arguments you pass still take precedence. See :ref:`saved-qoro-defaults`.
+``divi-config-helper``; see :ref:`saved-qoro-defaults`.
 
 .. _Backend Selection Guide:
 .. _analytic-vs-sampling:
@@ -613,21 +559,16 @@ Analytic vs Sampling Execution
 ------------------------------
 
 A backend's ``supports_expval`` property says which path it takes. When it is
-``True``, expectation values are computed analytically from the state
-representation, and shot-based options (``shots``, ``shot_distribution``) do not
-change the exact result. When it is ``False``, the backend samples and divi
-estimates expectation values from counts. Every backend that can evaluate
-expectation values analytically samples instead when sampling is forced:
+``True``, expectation values are computed analytically, and shot-based options
+(``shots``, ``shot_distribution``) do not change the exact result; see
+:ref:`adaptive-shot-allocation`. When it is ``False``, the backend samples and
+divi estimates expectation values from counts.
 
-* ``MaestroSimulator(force_sampling=True)``
-* ``QRMIBackend(resource, force_sampling=True)``
-* ``QiskitSimulator(force_sampling=True)``, also implied by passing a
-  ``qiskit_backend`` or ``noise_model``
-* ``JobConfig(force_sampling=True)`` for :class:`~divi.backends.QoroService`
-
-Setting ``shot_distribution`` on an analytic backend emits a
-:class:`UserWarning`. See :ref:`adaptive-shot-allocation` for how shot allocation
-interacts with this capability.
+Every backend that can evaluate expectation values analytically samples instead
+when ``force_sampling=True`` is passed to its constructor, or set on the
+:class:`~divi.backends.JobConfig` for :class:`~divi.backends.QoroService`.
+:class:`~divi.backends.QiskitSimulator` also samples whenever it is given a
+``qiskit_backend`` or ``noise_model``.
 
 Backend Comparison
 ------------------
@@ -657,21 +598,13 @@ Backend Comparison
      - ``maestro.NoiseModel`` on Maestro; hardware noise on IBM
      - Qiskit fake backends & noise models
      - Hardware noise (real QPUs)
-   * - **Seed / Reproducibility**
-     - ``MaestroConfig(seed=...)``, and optionally a separate ``noise_seed`` for noisy paths
-     - On Maestro, as :class:`~divi.backends.MaestroSimulator`, with identical results; N/A on IBM
-     - ``simulation_seed`` parameter
-     - N/A
-   * - **Depth Tracking**
-     - ``track_depth=True``
-     - ``track_depth=True``
-     - ``track_depth=True``
-     - ``track_depth=True``
 
 Depth Tracking
 --------------
 
-All backends accept ``track_depth=True`` on construction to record per-batch depths on :class:`~divi.backends.CircuitRunner`. After submissions, use :meth:`~divi.backends.CircuitRunner.average_depth`, :meth:`~divi.backends.CircuitRunner.std_depth`, and :meth:`~divi.backends.CircuitRunner.clear_depth_history` as needed.
+All backends accept ``track_depth=True`` to record per-batch depths; read them
+with :meth:`~divi.backends.CircuitRunner.average_depth` and its siblings on
+:class:`~divi.backends.CircuitRunner`.
 
 .. code-block:: python
 
@@ -684,7 +617,7 @@ Operational notes
 
 .. _operational-notes-shot-reproducibility:
 
-* **Shot reproducibility**: ``MaestroConfig(seed=...)`` makes MaestroSimulator runs and QRMIBackend runs on a Maestro server, noisy or not, repeat exactly, and gives both the same draws; either backend's ``set_seed`` sets it on an existing one.  Each circuit's seed is derived from its label and QASM, so circuits in a batch and across iterations draw independently. Because the QASM text is part of the seed, a change to how it is written, such as a program's ``precision``, gives different draws.  Left unset, runs draw from system entropy.
+* **Shot reproducibility**: ``MaestroConfig(seed=...)`` makes MaestroSimulator runs and QRMIBackend runs on a Maestro server, noisy or not, repeat exactly. Each circuit's seed is derived from its label and QASM, so circuits draw independently; a change to how the QASM is written, such as a program's ``precision``, gives different draws.  Left unset, runs draw from system entropy.
 
 Next Steps
 ----------

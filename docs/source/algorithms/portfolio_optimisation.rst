@@ -4,8 +4,7 @@ Portfolio Optimisation
 Two :class:`~divi.qprog.problems.BinaryOptimizationProblem` subclasses build
 long-only, fully invested mean-variance portfolios from expected returns
 :math:`\mu` and a covariance matrix :math:`\Sigma`, both in the same period.
-``risk_tolerance`` is the weight :math:`\tau` on
-expected return; ``0`` minimises variance alone.
+``risk_tolerance`` weights expected return against variance.
 
 .. list-table::
    :header-rows: 1
@@ -14,58 +13,32 @@ expected return; ``0`` minimises variance alone.
    * - Class
      - Decision
    * - :class:`~divi.qprog.problems.PortfolioSelectionProblem`
-     - Which :math:`K` assets to hold at equal weight :math:`1/K`
-       (cardinality-constrained). One qubit per asset. Minimises
-       :math:`x^\top\Sigma x/K^2 - \tau\mu^\top x/K` with
-       :math:`\sum_i x_i = K`.
+     - Which :math:`K` assets to hold at equal weight (cardinality-constrained).
+       One qubit per asset.
    * - :class:`~divi.qprog.problems.PortfolioAllocationProblem`
      - How much of each asset to hold, as multiples of :math:`1/L` with
-       :math:`L` = ``n_steps``. Minimises :math:`w^\top\Sigma w - \tau\mu^\top w`
-       with :math:`\sum_i w_i = 1`. ``encoding="log"`` uses
-       :math:`\log_2(L+1)` qubits per asset and needs :math:`L = 2^b - 1`;
-       ``encoding="domain_wall"`` takes any grid at :math:`L` qubits per
-       asset (5% steps on three assets need 60 qubits).
-
-To port settings from other libraries, ``risk_tolerance`` corresponds to
-PyPortfolioOpt's ``risk_aversion = 2/τ`` and, for Qiskit Finance's
-``PortfolioOptimization`` over :math:`K` assets or :math:`L` units, to
-``risk_factor = 1/(Kτ)`` or ``1/(Lτ)``.
+       :math:`L` = ``n_steps``. ``encoding="log"`` or ``"domain_wall"`` trades
+       qubits per asset against grid flexibility.
 
 Extra requirements are :class:`~divi.qprog.problems.LinearConstraint`\ s on
-the weights, keyed by asset index: ``LinearConstraint(esg, ">=", 65)`` sets a
-weighted-mean ESG floor of 65, and
-``LinearConstraint({i: 1 for i in tech}, "<=", 0.4)`` caps a sector at 40%.
-In :class:`~divi.qprog.problems.PortfolioSelectionProblem`, at most :math:`m`
-names from a group is ``LinearConstraint({i: 1 for i in group}, "<=", m / K)``.
-Each inequality adds slack qubits (see :ref:`linear-constraints`).
+the weights, keyed by asset index, such as a weighted-mean ESG floor or a sector
+cap (see :ref:`linear-constraints`).
 
 ``get_top_solutions(feasibility="repair")`` on QAOA or PCE returns only feasible
-portfolios, ranked by the objective without penalties, and an empty list when
-no sample can be repaired (for example, constraints that cannot hold together);
-the default ``feasibility="ignore"`` ranks by probability, feasible or not.
+portfolios, ranked by objective, and an empty list when no sample can be
+repaired; the default ranks by probability, feasible or not.
 ``metrics(assignment)`` gives the expected return, volatility and Sharpe ratio
 of a feasible assignment, such as an entry's ``bitstring``.
 
-Repair is classical: it adds or removes single units until the budget holds,
-then makes greedy one-unit transfers between assets until every constraint
-holds. Samples that repair to the same portfolio are merged, summing their
-probabilities. ``feasibility="filter"`` keeps only samples that were feasible
-as measured, and may return an empty list.
-
 To run PCE when :math:`K` is well below half the assets, use
-:class:`~divi.qprog.algorithms.ProgressivePCE`. Samples of
+:class:`~divi.qprog.algorithms.ProgressivePCE`; samples of
 :class:`~divi.qprog.algorithms.PCE` with its default encoding select about half
 of the assets (see :doc:`pce`).
 
 With ``use_constrained_mixer=True``,
 :class:`~divi.qprog.problems.PortfolioSelectionProblem` gives QAOA a ring XY
-mixer on the asset qubits, which conserves their Hamming weight, and a
-:class:`~divi.qprog.initial_states.DickeState` of weight :math:`K` on them as the
-recommended initial state; leave ``initial_state`` unset to use it. Slack
-qubits keep an X mixer, and other constraints are enforced only by their
-penalties. The cardinality penalty stays in the QUBO, where it is zero on every
-:math:`K`-asset state, so PCE accepts the same problem; QAOA's cost Hamiltonian
-omits it.
+mixer and a :class:`~divi.qprog.initial_states.DickeState` that conserve the
+number of assets held; leave ``initial_state`` unset to use it.
 
 .. code-block:: python
 
@@ -113,11 +86,8 @@ omits it.
 
 To warm-start from
 :func:`~divi.backends.characterization.characterize_and_validate`, pass the
-asset qubits (the first ``n_assets``) as ``qubits`` of an ``eq_cardinality``
-constraint; without them the service's XY ring also covers the slack qubits.
-Reference states can be assignments such as ``best.bitstring``; their slack
-is filled in. The recommended angles seed a new, untrained program, converted
-by its ``cost_scale``.
+asset qubits as ``qubits`` of an ``eq_cardinality`` constraint; without them the
+service's XY ring also covers the slack qubits.
 
 .. skip: next
 
@@ -157,15 +127,10 @@ Trading from a Current Portfolio
 --------------------------------
 
 To trade from a portfolio that is already held, pass its asset indices as
-``current_holdings`` and the cost of buying each asset as ``transaction_cost``,
-one value for every asset or one per asset, in the units of the objective.
-:class:`~divi.qprog.problems.PortfolioSelectionProblem` then adds
-:math:`\sum_i c_i x_i (1 - h_i)` to its objective, where :math:`h` marks the
-current holdings. Every portfolio holds :math:`K` assets, so each asset bought
-means one sold, and the cost covers the whole trade. The term is linear, so it
-adds no qubits, and repair, partitioning and ``metrics`` work as before.
-:class:`~divi.qprog.problems.PortfolioAllocationProblem` does not take these
-arguments.
+``current_holdings`` and the cost of buying each asset as ``transaction_cost``.
+:class:`~divi.qprog.problems.PortfolioSelectionProblem` adds the cost of every
+asset bought to its objective. :class:`~divi.qprog.problems.PortfolioAllocationProblem`
+does not take these arguments.
 
 .. code-block:: python
 
@@ -194,17 +159,14 @@ Partitioned Portfolios
 
 With a :class:`~divi.qprog.problems.QUBOPartitioningConfig` as ``config``,
 :class:`~divi.qprog.ensembles.PartitioningProgramEnsemble` clusters the assets by
-covariance and solves each cluster as its own portfolio problem. The budget
-(:math:`K` names or :math:`L` units) is split across clusters by their weight in
-the problem's continuous relaxation. Covariance between clusters, and any extra
-constraints, count only when the clusters' solutions are combined;
+covariance and solves each cluster as its own portfolio problem with a share of
+the budget. Covariance between clusters, and any extra constraints, count only
+when the clusters' solutions are combined;
 :meth:`~divi.qprog.ensembles.PartitioningProgramEnsemble.aggregate_results`
-repairs the combined portfolio, improves it by one-unit transfers between
-assets, and returns a :class:`~divi.qprog.mixins.SolutionEntry` whose
-``bitstring`` is the full problem's assignment.
+repairs and improves the combined portfolio.
 :class:`~divi.qprog.problems.PortfolioAllocationProblem` needs
-``encoding="domain_wall"`` for partitioning. The config's variables are assets:
-``max_n_variables_per_cluster`` counts assets, not qubits.
+``encoding="domain_wall"`` for partitioning, and ``max_n_variables_per_cluster``
+counts assets, not qubits.
 
 .. code-block:: python
 
@@ -243,6 +205,3 @@ assets, and returns a :class:`~divi.qprog.mixins.SolutionEntry` whose
    ensemble.run()
    bitstring, prob, holdings, objective = ensemble.aggregate_results()
    print(f"Holdings: {holdings}, objective: {objective:.5f}, probability: {prob:.3g}")
-
-The probability adds up the probabilities of the cluster-solution combinations
-that repair maps to the same portfolio, so it can reach ``1``.

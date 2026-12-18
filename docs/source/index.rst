@@ -21,10 +21,10 @@ Why Divi?
   compilation, batching, and error mitigation. See
   :doc:`execution_workflows/pipelines`.
 * **Program ensembles** — run many variational programs in parallel under one
-  :class:`~divi.qprog.ensembles.ProgramEnsemble`, optionally over multiple
-  adaptive rounds where each round's programs are chosen from what the last
-  round measured, with automatic circuit batching and aggregation. Built-in workflows cover hyperparameter sweeps, graph
-  partitioning, and time-evolution trajectories. See
+  :class:`~divi.qprog.ensembles.ProgramEnsemble`, optionally over adaptive
+  rounds, with automatic circuit batching and aggregation. Built-in workflows
+  cover hyperparameter sweeps, graph partitioning, and time-evolution
+  trajectories. See
   :doc:`execution_workflows/program_ensembles`.
 * **Swap backends without changing algorithm code** — develop and simulate locally with
   :class:`~divi.backends.MaestroSimulator`, use

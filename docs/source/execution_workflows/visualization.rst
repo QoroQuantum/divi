@@ -89,11 +89,10 @@ The standalone API makes the scan call explicit:
    line.plot(show=True)    # line chart of objective vs offset
    plane.plot(show=True)   # filled contour plot
 
-``line.plot`` opens a matplotlib figure with the scanned offset on the x-axis and
-the objective value on the y-axis. ``plane.plot`` renders a filled contour plot
-over the two scan axes with the optimum at the centre, giving a 2-D picture of
-the local loss landscape. Both return the underlying :class:`matplotlib.figure.Figure`
-and :class:`matplotlib.axes.Axes` so you can customise the rendering.
+``line.plot`` draws the objective against the scanned offset; ``plane.plot``
+draws a filled contour plot of the local loss landscape. Both return the
+:class:`matplotlib.figure.Figure` and :class:`matplotlib.axes.Axes` so you can
+customise the rendering.
 
 .. invisible-code-block: python
 
@@ -102,20 +101,10 @@ and :class:`matplotlib.axes.Axes` so you can customise the rendering.
    theta_2 = theta_1 + 0.05
    other_params = theta_2
 
-If ``center`` is omitted, the scan is centred on ``program.best_params`` from a
-previous optimisation run.
-
-By default, scalar spans use :math:`(-\pi, \pi)` along each scan axis. Omitted
-directions are filled with random vectors (in 2D, the second axis is orthogonal
-to the first). Pass an integer or :class:`numpy.random.Generator` as ``rng``
-for reproducible slices.
-
-Direction vectors are normalised to unit length by default, so span offsets are
-in parameter-space Euclidean distance: ``offset=1.0`` moves exactly 1.0 in
-parameter space regardless of the direction's original length. Set
-``normalize_directions=False`` to use the raw direction vector, where
-``offset=1.0`` moves by the full (unnormalised) direction. This matches the
-orqviz convention.
+The scan is centred on ``program.best_params`` from a previous run unless you
+pass ``center``, and omitted directions are random (reproducible with ``rng``).
+See :func:`~divi.viz.scan_1d` and :func:`~divi.viz.scan_2d` for spans and
+direction handling.
 
 Using ``program.viz``
 ---------------------
@@ -128,11 +117,9 @@ convenience wrapper:
    scan = vqe.viz.scan_2d(grid_shape=(25, 25), rng=0)
    fig, ax = scan.plot(show=True)
 
-The wrapper exposes ``scan_1d``, ``scan_2d``, ``scan_pca``, ``scan_interp_1d``,
-``scan_interp_2d``, ``compute_hessian``, and ``run_neb``. Utility functions
-like :func:`~divi.viz.periodic_trajectory_wrap` and
-:func:`~divi.viz.compute_fourier_analysis_2d` operate on results or arrays and should be
-imported directly from :mod:`divi.viz`.
+Utility functions like :func:`~divi.viz.periodic_trajectory_wrap` and
+:func:`~divi.viz.compute_fourier_analysis_2d` operate on results or arrays and
+are imported directly from :mod:`divi.viz`.
 
 PCA Scans
 ---------
@@ -156,18 +143,12 @@ history:
        samples=samples,
        center=vqe.best_params,
        grid_shape=(21, 21),
-       offset=0.2,   # expand grid 0.2 beyond the sample cloud (default is 1.0)
+       offset=0.2,
    )
    pca_scan.plot(show=True)   # cell heatmap with sample dots
 
-``samples`` must have shape ``(n_samples, n_params)`` and span at least two
-independent directions. After ``run()``, ``samples`` can be built by stacking
-``program.param_history(mode="best_per_iteration")`` (one best row per callback)
-or ``program.param_history(mode="all_evaluated")`` (every evaluated member).
-
-Omit ``center`` to anchor the affine plane at the sample mean (orqviz
-default). Pass ``center=program.best_params`` to translate the plane so the
-same PC directions pass through the optimum.
+Passing ``center=program.best_params`` anchors the plane at the optimum rather
+than the sample mean.
 
 Periodic Wrapping for PCA
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -183,10 +164,8 @@ Periodic Wrapping for PCA
    samples = periodic_trajectory_wrap(raw_samples)
    pca_scan = scan_pca(vqe, samples=samples, center=vqe.best_params)
 
-The function iterates forward through the rows, wrapping each row relative to
-its predecessor so that no single-step jump exceeds half a period.
 ``vqe.viz.scan_pca(wrap_periodic=True)`` does the same with each parameter's own
-period, leaving parameters of unknown period unwrapped.
+period.
 
 Trajectory Overlay
 ~~~~~~~~~~~~~~~~~~
@@ -198,8 +177,6 @@ the optimisation path as a connected line on top of the heatmap:
 
    pca_scan.plot(show=True, show_trajectory=True)
 
-Start and end points are marked with distinct markers. You can combine
-``show_trajectory`` with ``show_samples`` (scatter dots, enabled by default).
 
 Interpolation Scans
 -------------------
@@ -215,11 +192,7 @@ a barrier between two local minima:
    result = scan_interp_1d(program, theta_1=vqe.best_params, theta_2=other_params)
    result.plot(show=True)   # line chart with t on the x-axis
 
-The offsets in the result are the interpolation parameter *t* ranging from 0
-(``theta_1``) to 1 (``theta_2``).
-
-:func:`~divi.viz.scan_interp_2d` extends this to 2D: the x-direction is the
-interpolation vector and the y-direction is orthogonal (random if omitted):
+:func:`~divi.viz.scan_interp_2d` extends this to 2D:
 
 .. code-block:: python
 
@@ -228,23 +201,16 @@ interpolation vector and the y-direction is orthogonal (random if omitted):
    result = scan_interp_2d(program, theta_1, theta_2, grid_shape=(21, 21))
    result.plot(show=True)   # filled contour plot
 
-Default spans are ``(-0.5, 1.5)`` along x (extending the interpolation line)
-and ``(-0.5, 0.5)`` along y.
-
 Hessian Analysis
 ----------------
 
 :func:`~divi.viz.compute_hessian` computes the matrix of second partial
 derivatives at a parameter point.
 
-By default (``GradientMethod.PROGRAM``) the program computes its own Hessian by
-the chain rule: the **parameter-shift rule** applied to its gradients, plus,
-for a loss non-linear in the expectation values (as for
-:class:`~divi.qprog.algorithms.PCE` and supervised losses), the loss's
-curvature carried through the expectations' Jacobian. Pass
-``gradient_method=GradientMethod.FINITE_DIFFERENCE`` for centred finite
-differences of the loss with step ``eps``, which also cover QAOA with stochastic
-or approximate trotterisation:
+By default the program computes its own Hessian. Pass
+``gradient_method=GradientMethod.FINITE_DIFFERENCE`` for finite differences of
+the loss instead, which also cover QAOA with stochastic or approximate
+trotterisation:
 
 .. code-block:: python
 
@@ -264,18 +230,14 @@ Via ``program.viz``, the center defaults to ``best_params``:
 
    # Eigenvalues are sorted ascending (smallest first).
    print("Eigenvalues:", hess.eigenvalues)
-   # Ratio of smallest to largest eigenvalue; negative at a saddle point.
+   # Smallest over largest eigenvalue: negative at a saddle point; at a
+   # minimum all eigenvalues are positive.
    print("Eigenvalue ratio:", hess.eigenvalues[0] / hess.eigenvalues[-1])
 
    # Use steepest-curvature directions for a 2D scan.
    d1, d2 = hess.top_eigenvectors(k=2)
    scan = program.viz.scan_2d(direction_x=d1, direction_y=d2)
    scan.plot(show=True)
-
-With *n* parameters, the default evaluates the program's gradient at :math:`2n`
-points (more for parameters with several frequencies, such as a QAOA cost
-angle), whose values also give the expectations' Jacobian for a non-linear loss;
-finite differences evaluate the loss at :math:`4n^2` points in one batch.
 
 Fourier Analysis
 ----------------
@@ -297,11 +259,8 @@ Nudged Elastic Band (NEB)
 .. warning::
    NEB is **experimental**.
 
-:func:`~divi.viz.run_neb` finds a minimum-energy path by relaxing a chain of
-images via gradient descent perpendicular to the chain tangent. Like
-:func:`~divi.viz.compute_hessian`, it accepts a ``gradient_method`` parameter
-(defaults to :attr:`~divi.viz.GradientMethod.PROGRAM`, the program's own
-gradients); each step differentiates every image in one batch:
+:func:`~divi.viz.run_neb` finds a minimum-energy path between two parameter
+vectors by relaxing a chain of images:
 
 .. code-block:: python
 
@@ -310,8 +269,7 @@ gradients); each step differentiates every image in one batch:
    result = run_neb(program, theta_1, theta_2, n_pivots=12, n_steps=50)
    result.plot(show=True)   # energy profile along the relaxed path
 
-Set ``convergence_tol`` to stop early when the maximum pivot displacement falls
-below a threshold:
+Set ``convergence_tol`` to stop early:
 
 .. code-block:: python
 
@@ -330,9 +288,8 @@ a ``plot_3d()`` method for matplotlib 3D surface rendering:
 Gradient Overlay
 ----------------
 
-Pass ``show_gradients=True`` to any 2D ``.plot()`` call to overlay a quiver plot
-of the numerical gradient (computed via :func:`numpy.gradient` on the grid, no
-extra evaluations):
+Pass ``show_gradients=True`` to any 2D ``.plot()`` call to overlay the gradient
+of the scanned grid:
 
 .. code-block:: python
 
@@ -342,21 +299,16 @@ Batching Behaviour
 ------------------
 
 Scans evaluate all grid points in a single batched call through the program's
-existing cost pipeline. This means scan evaluations reuse the same backend,
-batching, and circuit-compilation behaviour as normal optimisation. A 41x41 grid
-sends 1,681 parameter sets in one batch, not 1,681 separate evaluations.
+existing cost pipeline, reusing the same backend, batching, and
+circuit-compilation behaviour as normal optimisation.
 
 Supported Programs
 ------------------
 
 Scans apply to any
 :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
-with a fixed parameter space. A program whose parameter space changes during
-optimisation raises ``NotImplementedError``.
-
-Limitations:
-
-- Scans keep the backend rules of ordinary cost evaluation: a cost read from raw counts still requires a sampling backend.
+with a fixed parameter space. A cost read from raw counts still requires a
+sampling backend.
 
 Next Steps
 ----------

@@ -11,7 +11,7 @@ runs and complete :class:`~divi.qprog.ensembles.ProgramEnsemble` workflows.
 Overview
 --------
 
-On each checkpoint, Divi writes **program** state (parameters, losses, iteration count, RNG state) and **optimizer** state (anything the optimizer needs to continue). That enables you to:
+On each checkpoint, Divi writes **program** state and **optimizer** state. That enables you to:
 
 - **Resume interrupted runs** — continue from the last saved iteration
 - **Debug** — inspect intermediate parameters and losses on disk
@@ -20,14 +20,8 @@ On each checkpoint, Divi writes **program** state (parameters, losses, iteration
 - **Resume ensemble rounds** — restore workflow state, accounting, and eligible
   child optimizers without repeating completed rounds
 
-Checkpointing is available to any
-:class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
-whose optimizer can restore its state, that is, a
+Checkpointing needs an optimizer that can restore its state, that is, a
 :class:`~divi.qprog.optimizers.CheckpointableOptimizer` subclass.
-Passing a checkpoint directory with any other optimizer raises
-:exc:`ValueError` before the run starts. Check an optimizer with
-``isinstance(optimizer, CheckpointableOptimizer)``; its class
-documentation states what it restores.
 
 Basic Usage
 -----------
@@ -67,17 +61,16 @@ To enable checkpointing, pass a :class:`~divi.qprog.checkpointing.CheckpointConf
    checkpoint_dir = Path("my_checkpoints")
    vqe.run(checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir))
 
-By default, checkpoints are saved **every iteration**. Each checkpoint is stored in a subdirectory named ``checkpoint_{iteration:03d}`` (e.g., ``checkpoint_001``, ``checkpoint_002``).
-
 A fresh run refuses a directory that already holds checkpoints; resume from it
 (see below) or pick another directory.
 
-A run always checkpoints its final iteration, even when that iteration does not land on a ``checkpoint_interval`` boundary, and whether it ended by converging, by early stopping, or by cancellation. Nothing between the last interval boundary and the end of the run is lost. A cancelled single program (for example by :kbd:`Ctrl-C`) raises :class:`~divi.exceptions.ExecutionCancelledError` from ``run()``; an ensemble's ``run()`` returns with ``stop_reason == WorkflowStatus.CANCELLED`` instead (see :doc:`program_ensembles`).
+A run always checkpoints its final iteration, however it ended, so nothing since
+the last interval boundary is lost.
 
 Checkpoint Interval
 ^^^^^^^^^^^^^^^^^^^
 
-To save checkpoints less frequently, set the ``checkpoint_interval`` parameter:
+To save checkpoints less frequently, set ``checkpoint_interval``:
 
 .. invisible-code-block: python
 
@@ -101,7 +94,7 @@ To save checkpoints less frequently, set the ``checkpoint_interval`` parameter:
 Limiting Stored Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Every checkpoint is kept by default. Set ``keep_last_n`` to keep only the newest N complete checkpoints:
+Set ``keep_last_n`` to keep only the newest N complete checkpoints:
 
 .. invisible-code-block: python
 
@@ -118,12 +111,12 @@ Every checkpoint is kept by default. Set ``keep_last_n`` to keep only the newest
        )
    )
 
-Older checkpoints are removed each time a new one is written. The limit applies to each checkpoint folder separately: per depth for ``IterativeQAOA``, and per child program and round for ensembles, whose completed rounds keep their own newest N checkpoints. A failure while removing old checkpoints is logged as a warning and does not stop the run.
+The limit applies to each checkpoint folder separately: per depth for ``IterativeQAOA``, and per child program and round for ensembles.
 
 Auto-Generated Checkpoint Directories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-You can automatically generate a timestamped checkpoint directory, created relative to the current working directory:
+To have Divi pick a timestamped checkpoint directory:
 
 .. invisible-code-block: python
 
@@ -153,7 +146,7 @@ Or with a checkpoint interval:
 Loading and Resuming
 --------------------
 
-To resume from a checkpoint, use the ``load_state()`` class method:
+To resume from a checkpoint, use :meth:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm.load_state`:
 
 .. code-block:: python
 
@@ -172,14 +165,12 @@ To resume from a checkpoint, use the ``load_state()`` class method:
    vqe_resumed.max_iterations = 20  # Set new target
    vqe_resumed.run()
 
-**Important**: When loading from a checkpoint, you must provide all the original constructor arguments (problem definition, ansatz, etc.) because checkpoints only store **runtime state**, not the problem configuration. ``optimizer``, ``seed`` and ``max_iterations`` come from the checkpoint and must not be passed. A QAOA run with a ``cost_scale_fn`` resumes only with the same function.
-
-The loaded program keeps checkpointing into ``checkpoint_dir`` when ``run()`` or ``sample_solution()`` is called without a ``checkpoint_config``, so a resumed run extends the original directory. It also keeps the checkpoint's ``checkpoint_interval`` and ``keep_last_n``; a ``checkpoint_config`` passed to ``run()`` replaces them. A checkpoint written before these settings were saved resumes with the defaults, every iteration and no limit.
+**Important**: Checkpoints store **runtime state**, not the problem configuration, so you must provide the original constructor arguments (problem, ansatz, etc.). A QAOA run with a ``cost_scale_fn`` resumes only with the same function. A resumed run keeps checkpointing into the original directory.
 
 Loading Specific Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-By default, ``load_state()`` loads the latest checkpoint whose files are both present. A checkpoint left incomplete by an interrupted write is skipped rather than treated as the latest, so the last good checkpoint stays reachable, and the resumed run overwrites it when it checkpoints that iteration. An iteration removed by ``keep_last_n`` can no longer be loaded. To load a specific checkpoint:
+``load_state()`` loads the latest valid checkpoint by default. To load a specific one:
 
 .. skip: next
 
@@ -194,9 +185,6 @@ By default, ``load_state()`` loads the latest checkpoint whose files are both pr
        ansatz=HartreeFockAnsatz(),
        n_layers=2,
    )
-
-``run()`` then refuses to continue while later checkpoints of the original run
-remain in ``checkpoint_dir``, and the completion file is not applied.
 
 .. _resuming-ensembles:
 
@@ -264,8 +252,7 @@ Managing Checkpoints
 Listing Checkpoints
 ^^^^^^^^^^^^^^^^^^^
 
-You can list all checkpoints in a directory, sorted by iteration. A directory
-that does not exist holds no checkpoints:
+List the checkpoints in a directory, sorted by iteration:
 
 .. skip: next
 
@@ -280,13 +267,10 @@ that does not exist holds no checkpoints:
        print(f"  Size: {checkpoint.size_bytes / 1024:.2f} KB")
        print(f"  Valid: {checkpoint.is_valid}")
 
-A checkpoint is valid when it holds both state files; a write interrupted
-midway can leave one missing.
-
 Finding the Latest Checkpoint
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Get the path to the latest valid checkpoint, or ``None`` when there is none:
+Get the path to the latest valid checkpoint:
 
 .. skip: next
 
@@ -301,7 +285,7 @@ Get the path to the latest valid checkpoint, or ``None`` when there is none:
 Cleaning Up Old Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Remove old checkpoints, keeping only the most recent N complete ones. A checkpoint missing a state file is not counted; it is removed only when older than the oldest checkpoint kept, and one newer than the newest complete checkpoint is left in place:
+Remove old checkpoints, keeping only the most recent N complete ones:
 
 .. skip: next
 
@@ -330,11 +314,10 @@ Each checkpoint is stored in a subdirectory with the following structure:
    └── program_completion.json   # Results of the finished run
 
 ``checkpoint_NNN`` holds resume state. ``program_completion.json`` holds the
-program as the last ``run()`` or ``sample_solution()`` left it, including what
-it computed at the end (e.g. the final sample); ``load_state()`` restores it in place of the latest iteration's
-state, keeping that iteration's optimizer state.
+program as the last ``run()`` or ``sample_solution()`` left it, including the
+final sample.
 
-:class:`~divi.qprog.algorithms.IterativeQAOA` nests the iterations per depth (``depth_01/checkpoint_001``, …) with one ``program_completion.json`` at the top. Loading a finished run gives back what ``run()`` ended with: ``best_params`` and ``solution`` from the best depth, and every depth's results in ``depth_history``. An interrupted run resumes from its deepest complete checkpoint. To load a specific iteration instead, pass its depth folder with it: ``subdirectory="depth_02/checkpoint_003"``.
+:class:`~divi.qprog.algorithms.IterativeQAOA` nests the iterations per depth (``depth_01/checkpoint_001``, …) with one ``program_completion.json`` at the top. To load a specific iteration, pass its depth folder too: ``subdirectory="depth_02/checkpoint_003"``.
 
 .. _ensemble-checkpoint-layout:
 
@@ -360,33 +343,14 @@ An ensemble checkpoint is organised by workflow round:
 
 ``round_start.json`` records the ordered program IDs and types the interrupted
 round must reproduce (see :ref:`ensemble-checkpointing`). Each child directory
-has the standalone layout. ``round_completion.json`` is written only after the
-round's state reduction succeeds, so its presence marks a completed round.
-Workflows with state may place explicitly referenced artifacts, such as
-LASSQD's ``input_state.npz`` and ``output_state.npz``, alongside these markers.
-
-The ``program_state.json`` file contains:
-
-- Current iteration number
-- Loss history
-- Best parameters found so far
-- Current parameters
-- Random number generator state
-- Algorithm-specific state (e.g., eigenstate for :class:`~divi.qprog.algorithms.VQE`, solution nodes for :class:`~divi.qprog.algorithms.QAOA`)
-
-The ``optimizer_state.json`` file contains the optimizer-specific state needed to continue.
+has the standalone layout. ``round_completion.json`` marks a completed round.
 
 Error Handling
 --------------
 
-Checkpointing operations can raise several exceptions:
-
-- :class:`~divi.qprog.checkpointing.CheckpointNotFoundError` - Checkpoint directory or file not found
-- :class:`~divi.qprog.checkpointing.CheckpointCorruptedError` - Checkpoint file is invalid or corrupted
-- :exc:`RuntimeError` — saving a checkpoint before any iteration has completed
-- :exc:`ValueError` — invalid :class:`~divi.qprog.checkpointing.CheckpointConfig` or incompatible resume state
-
-Load failures can be handled explicitly:
+Missing and damaged checkpoints raise
+:class:`~divi.qprog.checkpointing.CheckpointNotFoundError` and
+:class:`~divi.qprog.checkpointing.CheckpointCorruptedError`:
 
 .. skip: next
 
@@ -417,11 +381,7 @@ Load failures can be handled explicitly:
 Limitations
 -----------
 
-- Optimizers that are not a ``CheckpointableOptimizer`` reject checkpointing
 - Checkpoints are **not portable** across different Python versions or library versions
-- Problem configuration must be **manually provided** when loading (not stored in checkpoint)
-- A child that is not eligible for mid-round restore restarts from the ensemble
-  round's saved input state
 
 Next Steps
 ----------

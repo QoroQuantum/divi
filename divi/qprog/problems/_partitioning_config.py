@@ -29,8 +29,9 @@ class GraphPartitioningConfig:
         max_n_nodes_per_cluster: Maximum number of nodes allowed in each cluster.
             If None, no upper limit is enforced. Must be a positive integer.
         minimum_n_clusters: Minimum number of clusters to create. Nodes without
-            edges belong to no cluster and are not counted. If None, no lower
-            limit is enforced. Must be a positive integer.
+            edges belong to no cluster, are not counted, and take their
+            trivially optimal value. If None, no lower limit is enforced. Must
+            be a positive integer.
         partitioning_algorithm: Algorithm to use for partitioning. All three
             minimise the cut ``|w|``. Options are:
 

@@ -2430,6 +2430,56 @@ class TestCheckpointing:
             checkpoint_config=CheckpointConfig(tmp_path),
         ) == [2, 4, 5, 6]
 
+    def test_a_run_config_without_a_dir_keeps_the_loaded_dir(
+        self, sample_program, tmp_path, mocker, mock_backend
+    ):
+        loaded = self._checkpoint_then_load(
+            sample_program,
+            tmp_path,
+            mocker,
+            mock_backend,
+            CheckpointConfig(checkpoint_dir=tmp_path),
+            iterations=4,
+        )
+
+        assert self._continue_run(
+            loaded,
+            mocker,
+            tmp_path,
+            iterations=2,
+            checkpoint_config=CheckpointConfig(keep_last_n=2),
+        ) == [5, 6]
+
+    def test_a_config_without_a_dir_or_stored_dir_warns(self, sample_program, mocker):
+        with pytest.warns(
+            UserWarning,
+            match=exact_match(
+                "checkpoint_config sets checkpoint_interval or keep_last_n without "
+                "a checkpoint_dir, so nothing is checkpointed."
+            ),
+        ):
+            self._run_more(
+                sample_program,
+                mocker,
+                1,
+                checkpoint_config=CheckpointConfig(checkpoint_interval=2),
+            )
+
+    def test_a_rejected_checkpoint_dir_is_not_kept(
+        self, sample_program, tmp_path, mocker
+    ):
+        checkpointable = sample_program.optimizer
+        sample_program.optimizer = ScipyOptimizer(method=ScipyMethod.COBYLA)
+        with pytest.raises(ValueError, match="does not support checkpointing"):
+            sample_program.run(
+                checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path)
+            )
+        sample_program.optimizer = checkpointable
+
+        self._run_more(sample_program, mocker, 1)
+
+        assert list_checkpoints(tmp_path) == []
+
     def test_a_checkpoint_without_saved_settings_checkpoints_every_iteration(
         self, sample_program, tmp_path, mocker, mock_backend
     ):

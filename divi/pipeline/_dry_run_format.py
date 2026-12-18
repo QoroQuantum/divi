@@ -197,9 +197,18 @@ def _populate_pipeline_node(
         if n_sets and n_sets > 1
         else _cadence_label(report.cadence)
     )
+    analytic = report.total_shots and any(
+        stage.metadata.get("strategy") == "analytic" for stage in report.stages
+    )
+    shots_note = (
+        " [dim](configured; evaluated analytically, none sampled)[/dim]"
+        if analytic
+        else ""
+    )
     node.add(
         f"[bold]Total ({scope}): {lead}"
         f"{_cost_headline(report.total_circuits, report.total_shots)}[/bold]"
+        f"{shots_note}"
     )
 
     if stats:

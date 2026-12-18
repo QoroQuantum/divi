@@ -323,9 +323,7 @@ class ProgressivePCE(PCE):
         Returns:
             ProgressivePCE: ``self``, for method chaining.
         """
-        if checkpoint_config is not None:
-            self._checkpoint_config = checkpoint_config
-        checkpoint_config = self._checkpoint_config or CheckpointConfig()
+        checkpoint_config = self._update_checkpoint_config(checkpoint_config)
         max_iterations = kwargs.pop("max_iterations", None)
         self._reject_unclaimed_run_kwargs(kwargs)
 

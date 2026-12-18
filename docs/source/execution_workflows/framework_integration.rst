@@ -26,11 +26,9 @@ circuit spec into a :class:`~divi.circuits.MetaCircuit` batch. Two of these
 stages bridge directly from the major quantum frameworks:
 
 - :class:`~divi.pipeline.stages.PennyLaneSpecStage` — converts a PennyLane
-  ``QuantumScript`` or ``QNode`` into a MetaCircuit. QNodes are traced into a
-  symbolic tape, with the trainable arguments seeded as ``sympy`` symbols.
+  ``QuantumScript`` or ``QNode`` into a MetaCircuit.
 - :class:`~divi.pipeline.stages.QiskitSpecStage` — converts a Qiskit
-  ``QuantumCircuit`` into a MetaCircuit, mapping ``measure`` instructions to a
-  probability measurement over the measured wires.
+  ``QuantumCircuit`` into a MetaCircuit.
 
 :class:`~divi.qprog.algorithms.CustomVQA`
 selects the right one based on the object you pass it, then drives the resulting
@@ -77,19 +75,13 @@ optimisation:
 
 In this example, the ``0.0`` values in ``ops`` are placeholders. ``CustomVQA``
 optimises only the gate parameters; the Hamiltonian coefficient ``0.5`` stays
-fixed. By default the optimizer sees a flat vector of those parameters; pass
-the optional ``param_shape`` only to reshape them (for example, into per-layer
-angle matrices).
+fixed.
 
-``CustomVQA`` also accepts a PennyLane ``QNode`` (its trainable arguments become
-the parameters) and a Qiskit ``QuantumCircuit``. A circuit's computational-basis
-measurements map to a sum-of-Z observable; pass ``observable``, over all its
-qubits, to minimise any other observable instead.
-
-.. note::
-
-   Add computational-basis measurements with ``circuit.measure_all()`` or an
-   explicit ``circuit.measure(i, i)`` on a circuit that has a classical register.
+``CustomVQA`` also accepts a PennyLane ``QNode`` and a Qiskit
+``QuantumCircuit``; for the latter, add measurements with
+``circuit.measure_all()`` or ``circuit.measure(i, i)``. See
+:class:`~divi.qprog.algorithms.CustomVQA` for the arguments that shape the
+parameters and observable.
 
 Data Binding (Quantum Neural Networks)
 --------------------------------------
@@ -97,10 +89,7 @@ Data Binding (Quantum Neural Networks)
 For QML-style workflows, some parameters are *data* — bound from a classical
 feature batch every iteration — and only the rest are trained. For a
 multi-argument QNode (a feature map plus a trainable ansatz), declare the weight
-shapes with ``arg_shapes`` and name the data argument with ``data`` (its shape
-is taken from ``feature_batch``). Only the weights reach the optimizer;
-the per-sample losses are aggregated by ``loss_reduction`` (``"mean"``,
-``"sum"``, or a callable):
+shapes with ``arg_shapes`` and name the data argument with ``data``:
 
 .. code-block:: python
 
@@ -131,13 +120,9 @@ the per-sample losses are aggregated by ``loss_reduction`` (``"mean"``,
    )
    program.run(perform_final_computation=False)
 
-PennyLane templates — including nonlinear feature maps such as
-``qp.IQPEmbedding`` — are supported. If the circuit is decorated with
-``@qp.batch_input(argnum=...)``, the data argument is detected automatically
-and ``data`` can be omitted. For a Qiskit circuit, pass ``data`` as parameter
-indices instead of an argument name. The indices refer to
-``list(qc.parameters)``, which Qiskit sorts by parameter name, so look each
-index up rather than counting:
+For a Qiskit circuit, pass ``data`` as parameter indices instead of an
+argument name. The indices refer to ``list(qc.parameters)``, which Qiskit sorts
+by parameter name, so look each index up rather than counting:
 
 .. code-block:: python
 
@@ -161,28 +146,14 @@ index up rather than counting:
    )
    program.run(perform_final_computation=False)
 
-``feature_batch`` is optional. Given ``data`` alone, the program can
-``predict`` with trained weights but cannot ``run()``. For a QNode this needs
-the data argument's shape in ``arg_shapes``; ``labels`` always need a
-``feature_batch``.
-
 .. note::
-   **Structural arguments** — qubit or layer counts used only for control flow
-   (the ``n_qubits`` in ``range(n_qubits)`` above, loop bounds, and similar) —
-   are neither data nor weights. Close over them in the enclosing scope (as
-   ``n_qubits`` is above) or give them a Python default; a *no-default*
-   structural argument is symbolised like a weight and then breaks (e.g.
-   ``range(<symbol>)``). The QNode is traced one sample at a time, so index by
-   the structural size (``range(n_qubits)``) rather than the batch dimension
-   (``len(inputs[0])``).
+   **Structural arguments** — qubit or layer counts used only for control flow,
+   like ``n_qubits`` above — are neither data nor weights. Close over them in
+   the enclosing scope or give them a Python default.
 
-With data binding, ``param_shape`` shapes the remaining weights only.
-
-For **supervised** training, pass ``labels`` (shape ``(n_samples,)``) alongside
-the feature batch: each sample's expectation value is compared to its label via
-``loss_fn`` (``"squared_error"`` by default, or a callable) before
-``loss_reduction`` aggregates. This is the same supervised interface as
-:class:`~divi.qprog.algorithms.QNN` — see :doc:`../algorithms/quantum_neural_networks`.
+For **supervised** training, pass ``labels`` alongside the feature batch. This
+is the same supervised interface as :class:`~divi.qprog.algorithms.QNN` — see
+:doc:`../algorithms/quantum_neural_networks`.
 
 For the full tutorial, see `custom_vqa.py <https://github.com/QoroQuantum/divi/blob/main/tutorials/advanced/custom_vqa.py>`_.
 

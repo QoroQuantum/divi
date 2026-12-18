@@ -101,16 +101,16 @@ Escape hatches and specialized algorithms beyond the core QAOA/VQE flow: run cir
 
 ## Requirements
 
-Clone the repository, then install Divi (from PyPI, or with `pip install -e .` inside the clone):
+Clone the repository and install Divi from the clone in editable mode:
 
 ```bash
-pip install qoro-divi
+pip install -e .
 ```
 
 The `chemistry/` tutorials also need the `chem` extra:
 
 ```bash
-pip install "qoro-divi[chem]"
+pip install -e ".[chem]"
 ```
 
 ## Demos

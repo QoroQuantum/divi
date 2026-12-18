@@ -3,11 +3,9 @@ Hamiltonian Time Evolution
 
 The :class:`~divi.qprog.algorithms.TimeEvolution` program performs Hamiltonian time evolution simulation — simulating real-time quantum dynamics under a given Hamiltonian. Divi supports multiple Trotterization techniques out of the box: :class:`~divi.hamiltonians.trotterization.ExactTrotterization` (full Trotter-Suzuki decomposition) and :class:`~divi.hamiltonians.trotterization.QDrift` (randomised term sampling).
 
-It supports three output modes:
-
-- **Probability mode**: ``te.results`` contains measured basis-state probabilities (``dict[str, float]``).
-- **Observable mode**: ``te.results`` contains the estimated expectation value (``float``).
-- **Multi-observable mode**: ``te.results`` contains one expectation value per observable (``list[float]``), measured from a single shared evolution.
+It supports three output modes, each shown below: basis-state probabilities,
+one expectation value, or several expectation values from a single shared
+evolution.
 
 Basic Usage
 -----------
@@ -73,9 +71,8 @@ Provide ``observable=...`` to estimate expectation values after evolution:
 Multi-Observable Mode
 ---------------------
 
-Pass a list (or tuple) to ``observable=`` to estimate several expectation
-values from a single evolution.  ``te.results`` becomes a ``list[float]`` in
-the same order as the input observables, and the cost is shared across them:
+Pass a list of observables to estimate several expectation values from a
+single evolution:
 
 .. code-block:: python
 
@@ -106,26 +103,17 @@ the same order as the input observables, and the cost is shared across them:
    print(f"<Z1>   = {z1:+.4f}")
    print(f"<Z0Z1> = {zz:+.4f}")
 
-Two cost-saving mechanisms apply automatically:
-
-- **Shared evolution**: the ``e^{-iHt}`` body is built and executed once per
-  measurement group, not once per observable.
-- **Cross-observable QWC grouping**:
-  :class:`~divi.pipeline.stages.MeasurementStage` unions the Pauli terms of
-  every observable and groups commuting terms into shared shot batches.  In
-  the example above all three observables are diagonal in the Z basis, so
-  they collapse into a single measurement group.
-
-When a quantum error mitigation protocol is set, the savings extend further;
-see :ref:`qem-multi-observable`.
+The evolution circuit is built once per measurement group rather than once per
+observable, and commuting observables share a group: in the example above all
+three are diagonal in the Z basis, so they collapse into a single group. With a
+quantum error mitigation protocol the savings extend further; see
+:ref:`qem-multi-observable`.
 
 Trotter Steps and Order
 -----------------------
 
-By default the evolution uses a single first-order Trotter step
-(``n_steps=1``, ``order=1``).  ``order`` is the Suzuki-Trotter order and
-must be ``1`` or an even integer ``>= 2`` (a non-conforming value raises
-``ValueError``).
+``n_steps`` sets the number of Trotter steps and ``order`` the Suzuki-Trotter
+order:
 
 .. code-block:: python
 
@@ -150,11 +138,9 @@ must be ``1`` or an even integer ``>= 2`` (a non-conforming value raises
        te.run()
        print(f"order {order}: {te.expval():.4f}")
 
-The default term-selection strategy is
-:class:`~divi.hamiltonians.trotterization.ExactTrotterization`, which keeps every Hamiltonian
-term.  Pass it explicitly to truncate small-coefficient terms — ``keep_top_n``
-keeps the N largest-magnitude terms, ``keep_fraction`` keeps a fraction in
-``(0, 1]`` (the two are mutually exclusive):
+The default strategy,
+:class:`~divi.hamiltonians.trotterization.ExactTrotterization`, keeps every
+Hamiltonian term. Pass it explicitly to truncate small-coefficient terms:
 
 .. code-block:: python
 
@@ -172,9 +158,9 @@ keeps the N largest-magnitude terms, ``keep_fraction`` keeps a fraction in
 QDrift Trotterization
 ---------------------
 
-:class:`~divi.hamiltonians.trotterization.QDrift` samples terms and averages over multiple Hamiltonian samples.
-Each of the ``n_steps`` Trotter steps draws its own ``sampling_budget`` terms independently.
-Sampled evolution is first order, so it requires ``order=1``:
+:class:`~divi.hamiltonians.trotterization.QDrift` samples terms and averages over
+multiple Hamiltonian samples. Sampled evolution is first order, so it requires
+``order=1``:
 
 .. code-block:: python
 
@@ -211,9 +197,8 @@ Sampled evolution is first order, so it requires ``order=1``:
 ``sampling_strategy="state_drift"``, :class:`~divi.qprog.algorithms.TimeEvolution`
 instead picks them by how strongly each term changes the measured observable in
 the initial state, following StateDRIFT
-(`arXiv:2610.31515 <https://arxiv.org/abs/2610.31515>`_). Every term keeps at least
-a fifth of its weighted probability, and the sampled Hamiltonian still equals
-:math:`H` on average.
+(`arXiv:2610.31515 <https://arxiv.org/abs/2610.31515>`_). It needs exactly one
+observable and an initial state:
 
 .. code-block:: python
 
@@ -245,38 +230,17 @@ a fifth of its weighted probability, and the sampled Hamiltonian still equals
    te.run()
    print(te.results)
 
-The strategy computes the probabilities when the program runs, from the
-initial state, observable and time that ``TimeEvolution`` hands it. It needs:
-
-- exactly one ``observable``;
-- an initial state. Product states (``ZerosState``, ``OnesState``,
-  ``SuperpositionState``, ``CustomPerQubitState``) are evaluated in closed
-  form. Any other state is simulated once with Maestro's matrix-product-state
-  simulator, which evaluates in one batch the Pauli strings of the nested
-  commutators of :math:`H` with :math:`O` up to fourth order;
-- ``sampling_budget`` set, and no ``keep_fraction`` or ``keep_top_n``.
-
-The probabilities follow the paper's optimiser for the full circuit depth
-(Appendices F and J). Its expansion holds only for small rotations, so the
-strategy warns and samples by weight when
-:math:`\lambda\,\mathrm{d}t > 0.5` (:math:`\lambda = \sum_j |c_j|`,
-:math:`\mathrm{d}t` = ``time / (n_steps * sampling_budget)``), when no term
-changes the observable in the initial state, or when the expansion's third- and
-fourth-order corrections are too large next to the result.
-
-The initial state and observable are evaluated once and reused for every time,
-including across the programs of a
-:class:`~divi.qprog.ensembles.TimeEvolutionTrajectory`. QAOA gives the strategy
-no initial state or observable, so it raises an error there.
+The strategy's expansion holds only for small rotations; when it does not, the
+strategy warns and samples by weight. See
+:class:`~divi.hamiltonians.trotterization.QDrift` for its requirements.
 
 Time Evolution Trajectory
 -------------------------
 
 :class:`~divi.qprog.ensembles.TimeEvolutionTrajectory` simulates dynamics at
-multiple time points.  By default it creates one ``TimeEvolution`` program
-per time point, runs them via
-:class:`~divi.qprog.ensembles.ProgramEnsemble` (with optional circuit batching), and
-collects results into a time-ordered mapping.
+multiple time points, running one ``TimeEvolution`` program per point through
+:class:`~divi.qprog.ensembles.ProgramEnsemble` and collecting the results into a
+time-ordered mapping.
 
 .. dashboard-example: simulation
 
@@ -303,34 +267,16 @@ collects results into a time-ordered mapping.
 
    trajectory.visualize_results()   # plots ⟨Z⟩ vs time
 
-The trajectory supports all the same options as ``TimeEvolution``
-(``trotterization_strategy``, ``n_steps``, ``order``, ``initial_state``),
-plus a fixed time step ``dt``.
-
 **Fixed time step**
 
-With ``n_steps``, every time point ``t`` is split into the same number of
-Trotter steps, so each time point has its own step size ``t / n_steps`` and the
-circuits have nothing in common.  Passing ``dt`` instead fixes the step size:
-every time point must be a non-negative whole multiple of ``dt``, and the time
-point ``k · dt`` is reached by ``k`` steps.  Each time point's circuit is then
-the previous one with more steps added.
-
-A backend that supports it uses this structure: it prepares the initial state
-once, applies the same step over and over, and reads the observables whenever
-it reaches a time point.  The trajectory then applies as many steps in total
-as its last time point needs, instead of re-applying every earlier step for
-each time point.  On :class:`~divi.backends.MaestroSimulator` this happens when:
-
-- an ``observable`` is set; the results are exact expectation values, with no
-  shot noise;
-- no ``qem_protocol`` is set;
-- the simulator estimates natively and has no noise model, i.e.
-  ``force_sampling`` is off and its ``MaestroConfig`` has no ``noise_model``.
-
-Otherwise each time point runs as its own program, still with steps of
-``dt``.  ``dt`` requires ``ExactTrotterization`` and cannot be combined with
-``n_steps``.
+With ``n_steps``, every time point is split into the same number of Trotter
+steps, so the circuits have nothing in common. Passing ``dt`` instead fixes the
+step size, and each time point's circuit is the previous one with more steps
+added. A backend that supports it
+(:attr:`~divi.backends.CircuitRunner.supports_incremental_evolution`, which
+:class:`~divi.backends.MaestroSimulator` does for exact expectation values)
+prepares the initial state once and reads the observables as it reaches each
+time point, instead of re-applying every earlier step for each one.
 
 .. code-block:: python
 
@@ -353,20 +299,15 @@ Otherwise each time point runs as its own program, still with steps of
    trajectory.run()
    results = trajectory.aggregate_results()   # ⟨Z₁⟩ at t = 0.1, 0.2, ..., 5.0
 
-Because the whole trajectory is then a single simulation, it cannot be
-cancelled part-way, shows no progress between time points, and is
-checkpointed only once it has finished.  Whether it evolves incrementally is
-decided when its programs are created, so a checkpoint only restores onto a
-backend that makes the same choice.  Early time points get fewer
-Trotter steps than ``n_steps`` would give them, so a looser Trotter error bound.
+An incremental trajectory is a single simulation, so it cannot be cancelled
+part-way, shows no progress between time points, and is checkpointed only once
+it has finished.
 
 **Inspecting and batching**
 
-Unless the trajectory evolves incrementally as above, each time point is its own
-program in a :class:`~divi.qprog.ensembles.ProgramEnsemble` and inherits its
-circuit batching; see :ref:`circuit-batching`. Like any ensemble,
-``trajectory.dry_run()`` raises ``RuntimeError`` until ``create_programs()`` has
-built the programs; see :ref:`ensemble-dry-run`.
+Otherwise each time point is its own program in a
+:class:`~divi.qprog.ensembles.ProgramEnsemble` and inherits its circuit
+batching; see :ref:`circuit-batching` and :ref:`ensemble-dry-run`.
 
 Next Steps
 ----------

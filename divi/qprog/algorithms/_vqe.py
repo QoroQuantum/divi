@@ -176,9 +176,10 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         params: npt.NDArray[np.float64] | None = None,
         **kwargs,
     ) -> Self:
-        """Extract the eigenstate corresponding to the lowest energy found."""
+        """Sample the optimised state and store its most probable basis state in
+        :attr:`eigenstate`."""
         self._progress_emitter(
-            ShowEvent(self._progress_key, "🏁 Computing Final Eigenstate 🏁")
+            ShowEvent(self._progress_key, "🏁 Sampling Final State 🏁")
         )
 
         super().sample_solution(params, **kwargs)
@@ -190,7 +191,7 @@ class VQE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
         self._results["eigenstate"] = np.fromiter(eigenstate_bitstring, dtype=np.int32)
 
         self._progress_emitter(
-            ShowEvent(self._progress_key, "🏁 Computed Final Eigenstate! 🏁")
+            ShowEvent(self._progress_key, "🏁 Sampled Final State! 🏁")
         )
         return self
 

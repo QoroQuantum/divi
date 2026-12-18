@@ -72,7 +72,8 @@ _SHAPE_HINT = (
     "StronglyEntanglingLayers) or with multiple array arguments. Declare the "
     "shapes explicitly — pass arg_shapes={'<arg>': <shape>, ...} (to "
     "qnode_to_meta, or via CustomVQA's arg_shapes/data) — or pass a "
-    "QuantumScript with sympy symbols."
+    "QuantumScript with sympy symbols. A control-flow argument, such as n_qubits "
+    "in range(n_qubits), needs a default or a closure."
 )
 
 # PennyLane operation name to the equivalent Qiskit gate class.
@@ -442,9 +443,7 @@ def _qnode_to_symbolic_qscript(
     if n_params != 1:
         raise TypeError(
             "Failed to convert QNode — the function appears to use array "
-            "parameters or numpy operations on its arguments. QNodes with "
-            "multiple array parameters are not supported. Pass a "
-            "QuantumScript with explicit sympy symbols instead."
+            "parameters or numpy operations on its arguments. " + _SHAPE_HINT
         ) from scalar_trace_error
 
     # 2a: flat-array symbol substitution — handles manual indexing

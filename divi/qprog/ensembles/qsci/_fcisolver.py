@@ -71,8 +71,11 @@ class QSCISolver:
             backend: Backend the QSCI ensembles run on.
             optimizer: Optimizer configuration; each VQE trains with its own
                 copy.
-            ansatz: Ansatz of every VQE. Defaults to
-                :class:`~divi.qprog.algorithms.VQE`'s default.
+            ansatz: Ansatz of every VQE. Defaults to the closed-shell
+                :class:`~divi.qprog.algorithms.HartreeFockAnsatz`; unequal alpha
+                and beta counts need
+                :class:`~divi.qprog.algorithms.UCCSDAnsatz` or
+                :class:`~divi.qprog.algorithms.LUCJAnsatz`.
             max_iterations: Optimisation iterations of each VQE.
             qsci_options: Further :class:`QSCI` arguments, e.g.
                 ``n_expansions`` or ``lambda_penalty``.
