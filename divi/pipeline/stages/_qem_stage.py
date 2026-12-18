@@ -220,17 +220,12 @@ class QEMStage(BundleStage):
         super().__init__(name=type(self).__name__)
 
     def validate(self, before: Sequence[Stage], after: Sequence[Stage]) -> None:
-        # QuEPP's reduce uses classical simulation tied to the full
-        # Hamiltonian, so observable groups must be recombined first.
-        if isinstance(self.protocol, QuEPP):
-            if not any(
-                isinstance(s, BundleStage) and s.handles_measurement for s in after
-            ):
-                raise ContractViolation(
-                    "QEMStage with QuEPP requires a measurement-handling "
-                    "stage after it so that observable groups are "
-                    "recombined before QEM reduction."
-                )
+        # A protocol reduces per-observable values, so groups recombine first.
+        if not any(isinstance(s, BundleStage) and s.handles_measurement for s in after):
+            raise ContractViolation(
+                "QEMStage requires a measurement-handling stage after it so that "
+                "observable groups are recombined before QEM reduction."
+            )
 
         if self.protocol.n_twirls > 0:
             if not any(isinstance(s, PauliTwirlStage) for s in after):

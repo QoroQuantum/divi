@@ -136,12 +136,12 @@ class TestDryRunPipeline:
         trace, report = dry_run_stages(
             [
                 DummySpecStage(meta=two_group_meta()),
-                MeasurementStage(),
                 QEMStage(
                     protocol=ZNE(
                         scale_factors=[1, 3], extrapolator=LinearExtrapolator()
                     )
                 ),
+                MeasurementStage(),
             ],
             dummy_pipeline_env,
             dry=False,

@@ -603,8 +603,8 @@ class TestPipelineOutputMetaCircuitWithQEM:
         pipeline = CircuitPipeline(
             stages=[
                 DummySpecStage(meta=parametric_meta),
-                MeasurementStage(),
                 QEMStage(protocol=_DummyQEMProtocol()),
+                MeasurementStage(),
             ],
         )
         trace = pipeline.run_forward_pass(42, dummy_pipeline_env)
@@ -614,7 +614,7 @@ class TestPipelineOutputMetaCircuitWithQEM:
 
 
 def test_quepp_before_measurement_passes():
-    """Spec: QEMStage.validate enforces QuEPP-before-measurement and twirl-after constraints."""
+    """Spec: QEMStage.validate enforces QEM-before-measurement and twirl-after constraints."""
     CircuitPipeline(
         stages=[
             DummySpecStage(meta=two_group_meta()),
@@ -761,39 +761,33 @@ class TestQuEPPLocalEffectiveness:
         assert twirl_result == pytest.approx(exact, abs=tolerance)
 
     @pytest.mark.parametrize(
-        "trailing_stages",
+        "protocol, trailing_stages",
         [
-            pytest.param([], id="nothing-after"),
-            pytest.param([PauliTwirlStage(n_twirls=1, seed=0)], id="twirl-after"),
+            pytest.param(QuEPP(truncation_order=1, n_twirls=0), [], id="quepp"),
+            pytest.param(
+                QuEPP(truncation_order=1, n_twirls=1),
+                [PauliTwirlStage(n_twirls=1, seed=0)],
+                id="quepp-twirl-after",
+            ),
+            pytest.param(_DummyQEMProtocol(), [], id="any-protocol"),
         ],
     )
-    def test_quepp_after_measurement_raises(self, trailing_stages):
-        n_twirls = 1 if trailing_stages else 0
+    def test_qem_after_measurement_raises(self, protocol, trailing_stages):
         with pytest.raises(
             ContractViolation,
             match=exact_match(
-                "QEMStage with QuEPP requires a measurement-handling stage after "
-                "it so that observable groups are recombined before QEM reduction."
+                "QEMStage requires a measurement-handling stage after it so that "
+                "observable groups are recombined before QEM reduction."
             ),
         ):
             CircuitPipeline(
                 stages=[
                     DummySpecStage(meta=two_group_meta()),
                     MeasurementStage(),
-                    QEMStage(protocol=QuEPP(truncation_order=1, n_twirls=n_twirls)),
+                    QEMStage(protocol=protocol),
                     *trailing_stages,
                 ]
             )
-
-    def test_non_quepp_after_measurement_passes(self):
-        """Non-QuEPP protocols (like ZNE) work in any position."""
-        CircuitPipeline(
-            stages=[
-                DummySpecStage(meta=two_group_meta()),
-                MeasurementStage(),
-                QEMStage(protocol=_DummyQEMProtocol()),
-            ]
-        )
 
     def test_twirls_with_twirl_stage_after_passes(self):
         CircuitPipeline(
