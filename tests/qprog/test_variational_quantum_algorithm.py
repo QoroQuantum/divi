@@ -30,7 +30,7 @@ from divi.pipeline import (
     CostEstimate,
     PipelineResult,
 )
-from divi.qprog import EarlyStopping, ParameterSpace, StopReason
+from divi.qprog import EarlyStopping, ParameterSpace, RunBudget, StopReason
 from divi.qprog._program_checkpoint import VQACheckpoint, VQAIterationCheckpoint
 from divi.qprog.algorithms import (
     QAOA,
@@ -77,6 +77,8 @@ from tests._helpers import (
 )
 from tests.pipeline._helpers import meta_from_circuit, metric_compatible_vqe
 from tests.qprog._helpers import (
+    DEVICE_SHOTS_ENDED_PATTERN,
+    build_analytic_budget_warning,
     build_unknown_frequencies_message,
     central_difference_hessian_of_loss,
     central_difference_of_loss,
@@ -2347,6 +2349,34 @@ class TestCheckpointing:
         self._run_more(loaded, mocker, iterations, **run_kwargs)
         return [info.iteration for info in list_checkpoints(tmp_path)]
 
+    # Interval 2: the post-run save writes the stopping iteration.
+    @pytest.mark.parametrize(
+        "interval, checkpointed", [(1, [1, 2, 3, 4, 5]), (2, [1, 2, 4, 5])]
+    )
+    def test_a_budget_stop_is_not_recorded_so_load_state_continues(
+        self, sample_program, tmp_path, mocker, mock_backend, interval, checkpointed
+    ):
+        self._run_more(
+            sample_program,
+            mocker,
+            5,
+            budget=RunBudget(wall_time=1e-9),
+            checkpoint_config=CheckpointConfig(
+                checkpoint_dir=tmp_path, checkpoint_interval=interval
+            ),
+        )
+
+        assert sample_program.stop_reason is StopReason.WALL_TIME_EXHAUSTED
+        assert (tmp_path / PROGRAM_COMPLETION_FILE).is_file()
+        loaded = SampleVQAProgram.load_state(
+            tmp_path, backend=mock_backend, circ_count=0, run_time=0.0
+        )
+        assert loaded.stop_reason is None
+        assert loaded.current_iteration == 1
+
+        assert self._continue_run(loaded, mocker, tmp_path, 4) == checkpointed
+        assert loaded.current_iteration == 5
+
     def test_keep_last_n_leaves_the_newest_checkpoints(
         self, sample_program, tmp_path, mocker
     ):
@@ -3447,6 +3477,142 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
         mock_final.assert_called_once()
 
 
+class TestRunBudgetIntegration(BaseVariationalQuantumAlgorithmTest):
+    """Integration tests for ``run(budget=...)`` within the full run() loop."""
+
+    def _create_spending_program(
+        self, mocker, backend, max_iterations=100, shots=100, **kwargs
+    ):
+        """A program evaluating the cost once per iteration, spending ``shots``
+        each (``None`` keeps the backend's real evaluation)."""
+
+        def script(cost_fn, callback_fn, optimizer_kwargs):
+            for _ in range(optimizer_kwargs["max_iterations"]):
+                cost_fn(np.zeros(4))
+                callback_fn(OptimizeResult(x=_X0, fun=np.asarray([-0.5])))
+            return OptimizeResult(x=_X0[0], fun=-0.5)
+
+        program = _scripted_program(mocker, backend, script, loss=None, **kwargs)
+        program.max_iterations = max_iterations
+
+        def spend(params, **_):
+            program._total_device_shots += shots
+            return {0: -0.5}
+
+        if shots is not None:
+            mocker.patch.object(program, "_evaluate_cost_param_sets", side_effect=spend)
+        return program
+
+    def test_device_shot_budget_stops_training_and_still_finalises(
+        self, mocker, mock_backend
+    ):
+        program = self._create_spending_program(mocker, mock_backend)
+        sample = mocker.spy(program, "sample_solution")
+
+        program.run(budget=RunBudget(device_shots=300))
+
+        assert program.current_iteration == 3
+        assert program.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert program.optimize_result.success is False
+        assert (
+            program.optimize_result.message
+            == "Budget exhausted: device_shots_exhausted"
+        )
+        sample.assert_called_once()
+
+        with pytest.warns(UserWarning, match=DEVICE_SHOTS_ENDED_PATTERN):
+            program.run(perform_final_computation=False)
+
+        assert program.current_iteration == 3
+
+    def test_budget_counts_from_the_start_of_each_run(self, mocker, mock_backend):
+        program = self._create_spending_program(mocker, mock_backend, max_iterations=2)
+        program.run(perform_final_computation=False)
+
+        program.run(
+            max_iterations=10,
+            budget=RunBudget(device_shots=300),
+            perform_final_computation=False,
+        )
+
+        assert program.current_iteration == 5
+        assert program.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+
+    def test_unspent_budget_leaves_the_run_unchanged(self, mocker, mock_backend):
+        program = self._create_spending_program(mocker, mock_backend, max_iterations=4)
+
+        program.run(
+            budget=RunBudget(device_shots=10**6), perform_final_computation=False
+        )
+
+        assert program.current_iteration == 4
+        assert program.stop_reason is None
+
+    def test_device_shot_budget_counts_a_sampling_backends_real_shots(
+        self, mocker, mock_backend
+    ):
+        program = self._create_spending_program(
+            mocker, mock_backend, max_iterations=5, shots=None
+        )
+
+        program.run(budget=RunBudget(device_shots=1), perform_final_computation=False)
+
+        assert program.current_iteration == 1
+        assert program.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+
+    def test_a_wall_time_budget_stops_training_after_the_first_iteration(
+        self, mocker, mock_backend
+    ):
+        program = self._create_spending_program(mocker, mock_backend, max_iterations=5)
+
+        program.run(budget=RunBudget(wall_time=1e-9), perform_final_computation=False)
+
+        assert program.current_iteration == 1
+        assert program.stop_reason is StopReason.WALL_TIME_EXHAUSTED
+        assert (
+            program.optimize_result.message == "Budget exhausted: wall_time_exhausted"
+        )
+
+    def test_a_wall_time_budget_does_not_warn_on_an_expval_backend(
+        self, mocker, make_maestro_simulator, recwarn
+    ):
+        program = self._create_spending_program(
+            mocker, make_maestro_simulator(shots=100), max_iterations=2, shots=0
+        )
+
+        program.run(budget=RunBudget(wall_time=3600), perform_final_computation=False)
+
+        assert not [w for w in recwarn if "RunBudget" in str(w.message)]
+        assert program.stop_reason is None
+
+    def test_device_shot_budget_warns_on_an_expval_backend(
+        self, mocker, make_maestro_simulator
+    ):
+        program = self._create_spending_program(
+            mocker, make_maestro_simulator(shots=100), max_iterations=3, shots=0
+        )
+
+        with pytest.warns(
+            UserWarning,
+            match=exact_match(build_analytic_budget_warning("MaestroSimulator")),
+        ):
+            program.run(
+                budget=RunBudget(device_shots=1), perform_final_computation=False
+            )
+
+        assert program.total_device_shots == 0
+        assert program.current_iteration == 3
+        assert program.stop_reason is None
+
+    def test_rejects_a_budget_that_is_not_a_run_budget(self, mocker):
+        program = self._create_program_with_mock_optimizer(mocker)
+
+        with pytest.raises(
+            TypeError, match=exact_match("budget must be a RunBudget; got int.")
+        ):
+            program.run(budget=5)
+
+
 class TestGradShiftRule(BaseVariationalQuantumAlgorithmTest):
     """Spec: a program's shift rule is built lazily from its parameter space."""
 
@@ -3911,7 +4077,8 @@ def _evaluate_then(script):
 
 
 def _scripted_program(mocker, backend, script, *, loss=-0.5, **kwargs):
-    """A ``SampleVQAProgram`` driven by ``script``, every cost evaluating to ``loss``."""
+    """A ``SampleVQAProgram`` driven by ``script``, every cost evaluating to
+    ``loss`` (``None`` keeps the real evaluation)."""
     optimizer_kwargs = {
         key: kwargs.pop(key) for key in ("n_param_sets", "evaluators") if key in kwargs
     }
@@ -3924,13 +4091,14 @@ def _scripted_program(mocker, backend, script, *, loss=-0.5, **kwargs):
         **kwargs,
     )
     program.max_iterations = 5
-    mocker.patch.object(
-        program,
-        "_evaluate_cost_param_sets",
-        side_effect=lambda params, **_: {
-            i: loss for i in range(len(np.atleast_2d(params)))
-        },
-    )
+    if loss is not None:
+        mocker.patch.object(
+            program,
+            "_evaluate_cost_param_sets",
+            side_effect=lambda params, **_: {
+                i: loss for i in range(len(np.atleast_2d(params)))
+            },
+        )
     return program
 
 

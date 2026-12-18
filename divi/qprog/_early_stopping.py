@@ -2,21 +2,32 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Early stopping utilities for variational quantum algorithms."""
+"""Early stopping and run budgets for variational quantum algorithms."""
 
+import math
+import time
+import warnings
 from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
+from numbers import Integral, Real
 
 import numpy as np
 
-__all__ = ["EarlyStopping", "StopReason"]
+from divi._warnings import find_outside_divi_stacklevel
+from divi.backends import CircuitRunner
+
+__all__ = ["EarlyStopping", "RunBudget", "StopReason"]
 
 
 class StopReason(str, Enum):
     """Why training ended early or failed, or why a growing ansatz stopped.
 
     The first three members come from :class:`EarlyStopping`.
-    ``SHOT_BUDGET_EXHAUSTED`` and ``NON_FINITE`` come from the optimizer.
+    ``SHOT_BUDGET_EXHAUSTED`` and ``NON_FINITE`` come from the optimizer, and
+    ``WALL_TIME_EXHAUSTED`` and ``DEVICE_SHOTS_EXHAUSTED`` from a
+    :class:`RunBudget`.
     ``CONVERGED``, ``RESOLUTION_LIMITED``, ``CYCLE`` and ``MAX_STEPS`` end the
     growth of :class:`~divi.qprog.algorithms.AdaptVQE`, which can also stop on an
     :class:`EarlyStopping` reason across its steps.
@@ -40,6 +51,12 @@ class StopReason(str, Enum):
     NON_FINITE = "non_finite"
     """The optimizer saw no finite cost, or could not take a finite step."""
 
+    WALL_TIME_EXHAUSTED = "wall_time_exhausted"
+    """The run spent its :class:`RunBudget` ``wall_time``."""
+
+    DEVICE_SHOTS_EXHAUSTED = "device_shots_exhausted"
+    """The run spent its :class:`RunBudget` ``device_shots``."""
+
     CONVERGED = "converged"
     """A growing ansatz found no candidate gradient that reaches its threshold."""
 
@@ -58,6 +75,101 @@ class StopReason(str, Enum):
 CONVERGENCE_REASONS = frozenset(
     {StopReason.GRADIENT_BELOW_THRESHOLD, StopReason.CONVERGED}
 )
+
+#: Reasons a :class:`RunBudget` gives; iteration checkpoints do not record them.
+BUDGET_REASONS = frozenset(
+    {StopReason.WALL_TIME_EXHAUSTED, StopReason.DEVICE_SHOTS_EXHAUSTED}
+)
+
+
+@dataclass(frozen=True)
+class RunBudget:
+    """Limits for one ``run()`` call of a variational program or a
+    :class:`~divi.qprog.ensembles.ProgramEnsemble`, passed as
+    ``run(budget=...)``.
+
+    Checked after each optimizer iteration: the first limit reached ends
+    training with ``WALL_TIME_EXHAUSTED`` or ``DEVICE_SHOTS_EXHAUSTED``, and
+    the final computation runs. The stop is final for that program object,
+    but checkpoints leave training open, so
+    :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state` continues from
+    the last iteration, finishing a depth or step the budget interrupted.
+
+    Attributes:
+        wall_time: Seconds of wall-clock time, queue waits included.
+        device_shots: Device shots submitted by every measurement of the run.
+            For sampling backends; ``run()`` warns on an analytic one.
+
+    Raises:
+        ValueError: If ``wall_time`` is not a positive finite number, or
+            ``device_shots`` is not an integer of at least 1.
+    """
+
+    wall_time: float | None = None
+    device_shots: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.wall_time is not None and (
+            isinstance(self.wall_time, bool)
+            or not isinstance(self.wall_time, Real)
+            or not math.isfinite(self.wall_time)
+            or self.wall_time <= 0
+        ):
+            raise ValueError(
+                f"wall_time must be a positive finite number; got {self.wall_time!r}."
+            )
+        if self.device_shots is not None and (
+            isinstance(self.device_shots, bool)
+            or not isinstance(self.device_shots, Integral)
+            or self.device_shots < 1
+        ):
+            raise ValueError(
+                "device_shots must be an integer of at least 1; got "
+                f"{self.device_shots!r}."
+            )
+
+    def _track(
+        self, backend: CircuitRunner, device_shots: Callable[[], int]
+    ) -> Callable[[], StopReason | None]:
+        """Start the budget and return its check; warn if ``backend`` submits no shots."""
+        if self.device_shots is not None and backend.supports_expval:
+            warnings.warn(
+                f"RunBudget(device_shots=...) is set but backend "
+                f"{type(backend).__name__} computes expectation values "
+                "analytically (supports_expval=True), so training submits no "
+                "device shots. Use a sampling backend, e.g. "
+                "MaestroSimulator(force_sampling=True), to budget them.",
+                UserWarning,
+                stacklevel=find_outside_divi_stacklevel(),
+            )
+        started = time.perf_counter()
+        start_shots = device_shots()
+
+        def check() -> StopReason | None:
+            if (
+                self.wall_time is not None
+                and time.perf_counter() - started >= self.wall_time
+            ):
+                return StopReason.WALL_TIME_EXHAUSTED
+            if (
+                self.device_shots is not None
+                and device_shots() - start_shots >= self.device_shots
+            ):
+                return StopReason.DEVICE_SHOTS_EXHAUSTED
+            return None
+
+        return check
+
+
+def validate_run_budget(budget: object) -> RunBudget | None:
+    """Return ``budget`` unchanged.
+
+    Raises:
+        TypeError: If it is neither ``None`` nor a :class:`RunBudget`.
+    """
+    if budget is not None and not isinstance(budget, RunBudget):
+        raise TypeError(f"budget must be a RunBudget; got {type(budget).__name__}.")
+    return budget
 
 
 class EarlyStopping:

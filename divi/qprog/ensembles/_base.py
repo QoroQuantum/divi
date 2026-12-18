@@ -8,7 +8,14 @@ import shutil
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Container, Hashable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Container,
+    Hashable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
@@ -25,14 +32,20 @@ from divi._warnings import find_outside_divi_stacklevel
 from divi.backends import CircuitRunner
 from divi.exceptions import ExecutionCancelledError
 from divi.pipeline import EnsembleReports
-from divi.qprog import QuantumProgram, VariationalQuantumAlgorithm
+from divi.qprog import (
+    QuantumProgram,
+    RunBudget,
+    StopReason,
+    VariationalQuantumAlgorithm,
+)
 from divi.qprog._batch_coordinator import (
     BatchConfig,
     BatchMode,
     _BatchCoordinator,
     _ProxyBackend,
 )
-from divi.qprog._program_checkpoint import ProgramCheckpoint
+from divi.qprog._early_stopping import BUDGET_REASONS, validate_run_budget
+from divi.qprog._program_checkpoint import ProgramCheckpoint, VQACheckpoint
 from divi.qprog.checkpointing import (
     CheckpointConfig,
     CheckpointCorruptedError,
@@ -96,6 +109,30 @@ def _clean_up_unjoined_ensembles() -> None:
 threading._register_atexit(_clean_up_unjoined_ensembles)
 
 
+def _find_budget_stop(programs: Iterable[QuantumProgram]) -> StopReason | None:
+    """The :class:`~divi.qprog.RunBudget` limit that stopped one of ``programs``."""
+    return next(
+        (
+            program.stop_reason
+            for program in programs
+            if isinstance(program, VariationalQuantumAlgorithm)
+            and program.stop_reason in BUDGET_REASONS
+        ),
+        None,
+    )
+
+
+def _records_budget_stop(program: QuantumProgram, completion_file: Path) -> bool:
+    """Whether ``completion_file`` records a :class:`~divi.qprog.RunBudget` stop
+    of the variational ``program``."""
+    if not isinstance(program, VariationalQuantumAlgorithm):
+        return False
+    checkpoint = VQACheckpoint.model_validate_json(
+        completion_file.read_text(), extra="ignore"
+    )
+    return checkpoint.stop_reason in BUDGET_REASONS
+
+
 def _derive_child_seed(seed: int | None, key: int) -> int | None:
     """63-bit seed for an ensemble's child ``key``, derived from the ensemble's
     ``seed`` so children draw independent streams; ``None`` stays unseeded."""
@@ -114,6 +151,7 @@ class _RoundCheckpointSession:
     # Restored at their iteration limit; only ``_finalize`` is left to run.
     unfinalised_programs: set[QuantumProgram] = field(default_factory=set)
     recovered_circuit_count: int = 0
+    recovered_device_shots: int = 0
     recovered_run_time: float = 0.0
 
     @classmethod
@@ -230,19 +268,27 @@ class _RoundCheckpointSession:
         programs: Sequence[QuantumProgram],
         recovery_state_by_program: Mapping[QuantumProgram, ProgramRoundRecord],
     ) -> None:
-        circuits = 0
+        circuits = shots = 0
         runtime = 0.0
         for slot, program in enumerate(programs):
             recovery_state = recovery_state_by_program[program]
             path = self.checkpoint_path_by_program[program]
 
-            restored = False
-            if (path / PROGRAM_COMPLETION_FILE).is_file():
+            completion_file = path / PROGRAM_COMPLETION_FILE
+            if completion_file.is_file():
                 try:
-                    metadata = program._restore_completion(path)
-                    recovered_circuits, recovered_runtime = self._recovered_accounting(
-                        recovery_state, metadata
-                    )
+                    if not _records_budget_stop(program, completion_file):
+                        metadata = program._restore_completion(path)
+                        (
+                            recovered_circuits,
+                            recovered_shots,
+                            recovered_runtime,
+                        ) = self._recovered_accounting(recovery_state, metadata)
+                        self.completed_programs.add(program)
+                        circuits += recovered_circuits
+                        shots += recovered_shots
+                        runtime += recovered_runtime
+                        continue
                 except Exception:
                     logger.warning(
                         "Could not restore completed ensemble child in slot %d; "
@@ -250,22 +296,16 @@ class _RoundCheckpointSession:
                         slot,
                         exc_info=True,
                     )
-                else:
-                    self.completed_programs.add(program)
-                    circuits += recovered_circuits
-                    runtime += recovered_runtime
-                    restored = True
 
             if (
-                restored
-                or not isinstance(program, VariationalQuantumAlgorithm)
+                not isinstance(program, VariationalQuantumAlgorithm)
                 or program not in self.iterative_config_by_program
             ):
                 continue
             try:
                 checkpoint_path, checkpoint = type(program)._load_checkpoint_state(path)
-                recovered_circuits, recovered_runtime = self._recovered_accounting(
-                    recovery_state, checkpoint
+                recovered_circuits, recovered_shots, recovered_runtime = (
+                    self._recovered_accounting(recovery_state, checkpoint)
                 )
                 program._restore_loaded_checkpoint(checkpoint_path, checkpoint)
             except Exception:
@@ -280,24 +320,31 @@ class _RoundCheckpointSession:
                 path.mkdir(parents=True)
             else:
                 circuits += recovered_circuits
+                shots += recovered_shots
                 runtime += recovered_runtime
                 if program._training_finished:
                     self.unfinalised_programs.add(program)
 
         self.recovered_circuit_count = circuits
+        self.recovered_device_shots = shots
         self.recovered_run_time = runtime
 
     @staticmethod
     def _recovered_accounting(
         recovery_state: ProgramRoundRecord, checkpoint: ProgramCheckpoint
-    ) -> tuple[int, float]:
+    ) -> tuple[int, int, float]:
+        """Circuits, device shots and run time a child spent this round before
+        the checkpoint."""
         circuits = (
             checkpoint.total_circuit_count - recovery_state.circuit_count_at_round_start
         )
+        shots = (
+            checkpoint.total_device_shots - recovery_state.device_shots_at_round_start
+        )
         runtime = checkpoint.total_run_time - recovery_state.run_time_at_round_start
-        if circuits < 0 or runtime < 0:
+        if circuits < 0 or shots < 0 or runtime < 0:
             raise ValueError("Recovered child accounting is negative.")
-        return circuits, runtime
+        return circuits, shots, runtime
 
     def child_config(self, program: QuantumProgram) -> CheckpointConfig | None:
         return self.iterative_config_by_program.get(program)
@@ -320,8 +367,9 @@ class ReportingLevel(str, Enum):
 class WorkflowStatus(str, Enum):
     """How a workflow round, or a whole workflow run, ended.
 
-    :attr:`RoundRecord.status` takes ``COMPLETE``, ``FAILED``, or
-    ``CANCELLED``. :attr:`~divi.qprog.ensembles.ProgramEnsemble.stop_reason`
+    :attr:`RoundRecord.status` takes ``COMPLETE``, ``FAILED``, ``CANCELLED``
+    or a ``*_EXHAUSTED`` budget member.
+    :attr:`~divi.qprog.ensembles.ProgramEnsemble.stop_reason`
     takes those plus ``MAX_ROUNDS``, which describes the run rather than any
     single round.
     """
@@ -334,6 +382,10 @@ class WorkflowStatus(str, Enum):
     """The run was cancelled."""
     MAX_ROUNDS = "max_rounds"
     """The ``max_rounds`` limit stopped the run."""
+    WALL_TIME_EXHAUSTED = "wall_time_exhausted"
+    """The run's :class:`~divi.qprog.RunBudget` ``wall_time`` ended it."""
+    DEVICE_SHOTS_EXHAUSTED = "device_shots_exhausted"
+    """The run's :class:`~divi.qprog.RunBudget` ``device_shots`` ended it."""
 
 
 @dataclass(frozen=True)
@@ -580,11 +632,12 @@ class ProgramEnsemble(ABC):
         self._coordinator: _BatchCoordinator | None = None
         # Real backend per program, saved before batching swaps in a proxy.
         self._program_original_backend: dict[QuantumProgram, CircuitRunner] = {}
-        # Per-program counter values captured at the start of each dispatch.
-        self._dispatch_count_baseline: dict[QuantumProgram, tuple[int, float]] = {}
+        # Per-program circuits, device shots and run time at each dispatch start.
+        self._dispatch_count_baseline: dict[QuantumProgram, tuple[int, int, float]] = {}
         self.futures: list[Future] = []
 
         self._total_circuit_count = 0
+        self._total_device_shots = 0
         self._total_run_time = 0.0
         # Normalize so a plain string works wherever the enum does.
         self.reporting_level = ReportingLevel(reporting_level)
@@ -612,6 +665,7 @@ class ProgramEnsemble(ABC):
         self._workflow_registered = False
         self._workflow_message: str | None = None
         self._cancellation_event = Event()
+        self._budget_check: Callable[[], StopReason | None] | None = None
         self._future_to_program: dict[Future, QuantumProgram] = {}
 
     @property
@@ -628,6 +682,11 @@ class ProgramEnsemble(ABC):
             int: Cumulative count of circuits submitted by all programs.
         """
         return self._total_circuit_count
+
+    @property
+    def total_device_shots(self) -> int:
+        """Cumulative device shots submitted by all programs in the ensemble."""
+        return self._total_device_shots
 
     @property
     def total_run_time(self):
@@ -833,8 +892,8 @@ class ProgramEnsemble(ABC):
         """Clear per-workflow state without touching programs or lifetime totals.
 
         Called at the start of every :meth:`run` so a repeated workflow starts
-        from round zero. Cumulative circuit and runtime counters survive, as
-        does any program map the caller materialised itself.
+        from round zero. Cumulative circuit, device-shot and runtime counters
+        survive, as does any program map the caller materialised itself.
         """
         self._workflow_state = None
         self._stop_reason = None
@@ -853,8 +912,8 @@ class ProgramEnsemble(ABC):
         and closes the queued progress session. This allows the
         ensemble to be reused for a new set of programs. Also clears
         :attr:`workflow_state`, :attr:`stop_reason` and
-        :attr:`round_history`; the lifetime :attr:`total_circuit_count` and
-        :attr:`total_run_time` counters survive.
+        :attr:`round_history`; the lifetime :attr:`total_circuit_count`,
+        :attr:`total_device_shots` and :attr:`total_run_time` counters survive.
 
         Note:
             Any running programs will be forcefully stopped. Results from incomplete
@@ -897,21 +956,26 @@ class ProgramEnsemble(ABC):
                 if executor is not None:
                     executor.shutdown(wait=True, cancel_futures=cancel)
             finally:
-                baseline = self._dispatch_count_baseline
-                self._total_circuit_count += sum(
-                    program._total_circuit_count - circuits
-                    for program, (circuits, _) in baseline.items()
-                )
-                self._total_run_time += sum(
-                    program._total_run_time - run_time
-                    for program, (_, run_time) in baseline.items()
-                )
+                circuits, shots, run_time = self._sum_dispatch_usage()
+                self._total_circuit_count += circuits
+                self._total_device_shots += shots
+                self._total_run_time += run_time
                 self._dispatch_count_baseline = {}
                 self.futures.clear()
                 self._future_to_program.clear()
                 self._restore_program_backends()
                 self._teardown_progress_session()
                 _UNJOINED_ENSEMBLES.discard(self)
+
+    def _sum_dispatch_usage(self) -> tuple[int, int, float]:
+        """Circuits, device shots and run time the current dispatch has added."""
+        circuits = shots = 0
+        run_time = 0.0
+        for program, (c0, s0, t0) in self._dispatch_count_baseline.items():
+            circuits += program._total_circuit_count - c0
+            shots += program._total_device_shots - s0
+            run_time += program._total_run_time - t0
+        return circuits, shots, run_time
 
     def _clean_up_unjoined_run(self) -> None:
         """Warn about, and cancel, a non-blocking run never joined before exit."""
@@ -947,7 +1011,9 @@ class ProgramEnsemble(ABC):
         """
         coordinator = self._coordinator
         program_key = program._progress_key
-        scope = RunScope(self._cancellation_event, self._progress_emitter)
+        scope = RunScope(
+            self._cancellation_event, self._progress_emitter, self._budget_check
+        )
 
         def _run_coordinated_task(prog):
             try:
@@ -1092,7 +1158,10 @@ class ProgramEnsemble(ABC):
         self._dispatch(
             task_fn=_train_without_sampling, blocking=True, batch_config=batch_config
         )
-        if self._round_cancelled:
+        if (
+            self._round_cancelled
+            or _find_budget_stop(self._programs.values()) is not None
+        ):
             return self
         resolved = _resolve_sampling_params(
             self._programs, None, suppress_strict_warning=False
@@ -1112,6 +1181,7 @@ class ProgramEnsemble(ABC):
         max_rounds: int | None = None,
         batch_config: BatchConfig = BatchConfig(),
         checkpoint_config: CheckpointConfig | None = None,
+        budget: RunBudget | None = None,
     ) -> Self:
         """Run this ensemble's state-dependent workflow to completion.
 
@@ -1136,6 +1206,18 @@ class ProgramEnsemble(ABC):
                 restored by :meth:`restore_state`, or no checkpointing on a
                 fresh run; an explicit config replaces them, taking the
                 restored directory when it has none.
+            budget: Limits on what this call spends across all programs,
+                checked before each round and after every iteration of each
+                variational program. A program still queued when the budget is
+                spent trains nothing, and a program the budget stops skips its
+                final computation, but programs in flight can overshoot by
+                about one iteration each. A program without iterations, such
+                as a time evolution, finishes its round. A round the budget
+                interrupts is not reduced into the workflow state, and
+                :attr:`stop_reason` names the limit (``WALL_TIME_EXHAUSTED`` or
+                ``DEVICE_SHOTS_EXHAUSTED``); with checkpointing,
+                :meth:`restore_state` resumes that round, its variational
+                programs from their last iteration.
 
         Returns:
             ProgramEnsemble: Returns self for method chaining. The terminal
@@ -1145,7 +1227,8 @@ class ProgramEnsemble(ABC):
         Raises:
             ValueError: If ``max_rounds`` is given and is not an integer of at
                 least 1.
-            TypeError: If ``batch_config`` is not a :class:`BatchConfig`.
+            TypeError: If ``batch_config`` is not a :class:`BatchConfig`, or
+                ``budget`` is not a :class:`~divi.qprog.RunBudget`.
             RuntimeError: If a round's programs fail. :attr:`stop_reason` and
                 :attr:`round_history` are populated before the exception
                 propagates, so catch it and inspect them to see which round
@@ -1168,6 +1251,7 @@ class ProgramEnsemble(ABC):
             raise TypeError(
                 f"batch_config must be a BatchConfig; got {type(batch_config).__name__}."
             )
+        budget = validate_run_budget(budget)
         if self._executor is not None:
             raise RuntimeError("An ensemble is already being run.")
 
@@ -1201,12 +1285,22 @@ class ProgramEnsemble(ABC):
         use_caller_programs = self._programs_pending and bool(self._programs)
         checkpoint_root = checkpoint_config.checkpoint_dir
 
+        budget_check = None
+        if budget is not None:
+            budget_check = budget._track(
+                self.backend,
+                lambda: self._total_device_shots + self._sum_dispatch_usage()[1],
+            )
+
         while True:
             if self.is_complete(state):
                 self._stop_reason = WorkflowStatus.COMPLETE
                 break
             if max_rounds is not None and self._round_index >= max_rounds:
                 self._stop_reason = WorkflowStatus.MAX_ROUNDS
+                break
+            if budget_check is not None and (reason := budget_check()) is not None:
+                self._stop_reason = WorkflowStatus(reason.value)
                 break
 
             # Claim the round number up front so every outcome records the
@@ -1242,8 +1336,22 @@ class ProgramEnsemble(ABC):
                 )
                 interrupted_checkpoint = None
                 self._total_circuit_count += checkpoint_session.recovered_circuit_count
+                self._total_device_shots += checkpoint_session.recovered_device_shots
                 self._total_run_time += checkpoint_session.recovered_run_time
+                self._budget_check = budget_check
                 self._start_round(True, batch_config, checkpoint_session)
+                stopped = _find_budget_stop(self._programs.values())
+                if stopped is not None:
+                    # The budget interrupted the round: don't reduce it into the state.
+                    self._stop_reason = WorkflowStatus(stopped.value)
+                    self._record_round(
+                        program_count,
+                        circuits_before,
+                        runtime_before,
+                        round_started,
+                        status=self._stop_reason,
+                    )
+                    break
                 if self._round_cancelled:
                     # Ctrl-C during the round: don't reduce partial results
                     # into the state, and don't start another round.
@@ -1302,6 +1410,7 @@ class ProgramEnsemble(ABC):
                 raise
             finally:
                 self._round_context = None
+                self._budget_check = None
 
             self._workflow_state = state
             self._round_history.append(completed_record)
@@ -1315,6 +1424,7 @@ class ProgramEnsemble(ABC):
                 program_id=_encode_program_id(program_id),
                 program_type=type(program).__name__,
                 circuit_count_at_round_start=program.total_circuit_count,
+                device_shots_at_round_start=program.total_device_shots,
                 run_time_at_round_start=program.total_run_time,
             )
             for program_id, program in self._programs.items()
@@ -1381,6 +1491,7 @@ class ProgramEnsemble(ABC):
             ensemble_state=ensemble_state_payload,
             round_history=self._serialize_round_history(history),
             total_circuit_count=self.total_circuit_count,
+            total_device_shots=self.total_device_shots,
             total_run_time=self.total_run_time,
         )
         atomic_write(
@@ -1455,6 +1566,7 @@ class ProgramEnsemble(ABC):
         if isinstance(checkpoint, RoundCompletionCheckpoint):
             history = self._deserialize_round_history(checkpoint.round_history)
             total_circuit_count = checkpoint.total_circuit_count
+            total_device_shots = checkpoint.total_device_shots
             total_run_time = checkpoint.total_run_time
             round_index = checkpoint.round_index
             interrupted_checkpoint = None
@@ -1462,6 +1574,7 @@ class ProgramEnsemble(ABC):
             interrupted_checkpoint = checkpoint
             history = []
             total_circuit_count = 0
+            total_device_shots = 0
             total_run_time = 0.0
             for candidate_index in range(interrupted_checkpoint.round_index - 1, 0, -1):
                 completed_checkpoint = _load_round(
@@ -1477,6 +1590,7 @@ class ProgramEnsemble(ABC):
                         completed_checkpoint.round_history
                     )
                     total_circuit_count = completed_checkpoint.total_circuit_count
+                    total_device_shots = completed_checkpoint.total_device_shots
                     total_run_time = completed_checkpoint.total_run_time
                     break
             round_index = interrupted_checkpoint.round_index - 1
@@ -1499,6 +1613,7 @@ class ProgramEnsemble(ABC):
         self._round_history = history
         self._round_index = round_index
         self._total_circuit_count = total_circuit_count
+        self._total_device_shots = total_device_shots
         self._total_run_time = total_run_time
         self._stop_reason = None
         self._programs_pending = False
@@ -1625,7 +1740,11 @@ class ProgramEnsemble(ABC):
         self._future_to_program.clear()
         # Per-program counter values at dispatch start; _end_dispatch adds the delta.
         self._dispatch_count_baseline = {
-            program: (program._total_circuit_count, program._total_run_time)
+            program: (
+                program._total_circuit_count,
+                program._total_device_shots,
+                program._total_run_time,
+            )
             for program in self._programs.values()
         }
 

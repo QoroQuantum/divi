@@ -32,7 +32,14 @@ from divi.pipeline import (
 )
 from divi.pipeline import cost_preprocessor as _default_cost_preprocessor
 from divi.pipeline.abc import PipelineResult
-from divi.qprog._early_stopping import CONVERGENCE_REASONS, EarlyStopping, StopReason
+from divi.qprog._early_stopping import (
+    BUDGET_REASONS,
+    CONVERGENCE_REASONS,
+    EarlyStopping,
+    RunBudget,
+    StopReason,
+    validate_run_budget,
+)
 from divi.qprog._parameter_space import ParameterSpace
 from divi.qprog._program_checkpoint import (
     SubclassState,
@@ -266,8 +273,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         parameter set, ``fun`` its loss; ``nfev`` and ``njev`` count the run's
         evaluations and ``gradient_method`` names its gradients'. ``success`` is
         ``True`` only when a convergence test passed: the optimizer's own, or
-        early stopping on the gradient criterion. Spending the iterations, any
-        other early stop and cancellation give ``False``; the ``message`` field
+        early stopping on the gradient criterion. Spending the iterations or a
+        :class:`~divi.qprog.RunBudget`, any other early stop and cancellation
+        give ``False``; the ``message`` field
         says how the run ended. It carries no ``nit``: ``current_iteration``
         counts the program's iterations.
 
@@ -292,6 +300,7 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         # --- Early Stopping ---
         self._early_stopping = early_stopping
         self._stop_reason: StopReason | None = None
+        self._budget_check: Callable[[], StopReason | None] | None = None
 
         # --- Circuit Factory & Templates ---
         self._cost_circuit = None
@@ -315,8 +324,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         Returns:
             StopReason | None: The :class:`~divi.qprog.StopReason` from early
-                stopping or from the optimizer (an exhausted shot budget, no
-                finite cost) or, for a program that grows its ansatz such as
+                stopping, from a :class:`~divi.qprog.RunBudget`, or from the
+                optimizer (an exhausted shot budget, no finite cost) or, for a
+                program that grows its ansatz such as
                 :class:`~divi.qprog.algorithms.AdaptVQE`, the rule that ended the
                 growth. A set reason means training is finished. ``None`` when
                 the optimizer reported no reason (it spent its iterations, or a
@@ -788,9 +798,10 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
         checkpoint was restored, apply the completion file over it.
 
         The completion file holds the program as ``run()`` left it, including
-        what :meth:`_finalize` computed; the latest iteration checkpoint keeps
-        supplying the optimizer state needed to continue training. A named
-        ``subdirectory`` is an earlier state, so the completion does not apply.
+        what :meth:`_finalize` computed. After a :class:`~divi.qprog.RunBudget`
+        stop the iteration checkpoint applies again, so training resumes from
+        it. A named ``subdirectory`` is an earlier state, so the completion
+        does not apply.
         """
         checkpoint_dir = Path(checkpoint_dir)
         self._checkpoint_config = CheckpointConfig(
@@ -803,6 +814,8 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             and (checkpoint_dir / PROGRAM_COMPLETION_FILE).is_file()
         ):
             self._restore_completion(checkpoint_dir)
+            if self._stop_reason in BUDGET_REASONS:
+                self._apply_checkpoint_state(state)
 
     def _restore_loaded_checkpoint(
         self, checkpoint_path: Path, state: VQAIterationCheckpoint
@@ -1337,14 +1350,17 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 stored directory.
             **kwargs: ``max_iterations`` (int) replaces the program's total
                 iteration budget for this and later runs; a resumed run spends
-                only the iterations left. Subclasses may accept further
-                keywords; any other keyword raises :class:`TypeError`.
+                only the iterations left. ``budget``
+                (:class:`~divi.qprog.RunBudget`) limits what this call spends.
+                Subclasses may accept further keywords; any other keyword
+                raises :class:`TypeError`.
 
         Returns:
             VariationalQuantumAlgorithm: Returns ``self`` for method chaining.
 
         Raises:
-            TypeError: If ``run`` receives an unexpected keyword argument.
+            TypeError: If ``run`` receives an unexpected keyword argument, or
+                ``budget`` is not a :class:`~divi.qprog.RunBudget`.
             ValueError: If ``initial_params`` has the wrong shape or is given
                 while the optimizer holds resume state; if ``checkpoint_config``
                 names a directory that already holds checkpoints past the
@@ -1354,14 +1370,15 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
 
         Note:
             A program whose training has finished (no iterations left, or a
-            :attr:`stop_reason` set) warns and returns without training or
-            finalising.
+            :attr:`stop_reason` set, including by ``budget``) warns and returns
+            without training or finalising.
             ``optimize_result.device_shots_used``,
             ``circuits_used`` and ``backend_jobs_used`` count the optimisation
             only; the final computation is included in ``total_device_shots``,
             ``total_circuit_count`` and ``total_backend_jobs``.
         """
         max_iterations = kwargs.pop("max_iterations", None)
+        budget = validate_run_budget(kwargs.pop("budget", None))
         self._reject_unclaimed_run_kwargs(kwargs)
         checkpoint_config = self._update_checkpoint_config(checkpoint_config)
         if max_iterations is not None:
@@ -1377,11 +1394,42 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             warn(message, UserWarning, stacklevel=find_outside_divi_stacklevel())
             return self
 
+        if (reason := self._check_scope_budget()) is not None:
+            self._stop_reason = reason
+            return self
+
+        self._budget_check = self._start_budget(budget)
         self._train(initial_params, checkpoint_config, max_iterations)
-        self._finalize(perform_final_computation)
+        # An ensemble discards a round its shared budget interrupted.
+        scope = get_current_run_scope()
+        in_budgeted_ensemble = scope is not None and scope.budget_check is not None
+        if self._stop_reason not in BUDGET_REASONS or not in_budgeted_ensemble:
+            self._finalize(perform_final_computation)
         write_program_completion(self, checkpoint_config.checkpoint_dir)
 
         return self
+
+    def _check_scope_budget(self) -> StopReason | None:
+        """The exhausted limit of the budget an ensemble shares, if any."""
+        scope = get_current_run_scope()
+        if scope is None or scope.budget_check is None:
+            return None
+        return scope.budget_check()
+
+    def _start_budget(
+        self, budget: RunBudget | None
+    ) -> Callable[[], StopReason | None] | None:
+        """Start ``budget`` on this program's device shots and return its check."""
+        if budget is None:
+            return None
+        return budget._track(self.backend, lambda: self._total_device_shots)
+
+    def _check_budgets(self) -> StopReason | None:
+        """The exhausted limit of this run's budget or an ensemble's, if any."""
+        if self._budget_check is not None:
+            if (reason := self._budget_check()) is not None:
+                return reason
+        return self._check_scope_budget()
 
     def _train(
         self,
@@ -1667,6 +1715,13 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                     )
                     raise StopIteration
 
+            if (reason := self._check_budgets()) is not None:
+                self._stop_reason = reason
+                self._progress_emitter(
+                    ShowEvent(self._progress_key, f"Budget reached: {reason.value}")
+                )
+                raise StopIteration
+
         self._progress_emitter(ShowEvent(self._progress_key, "Finished Setup"))
 
         resolved_initial_params = self._resolve_initial_param_sets(initial_params)
@@ -1716,9 +1771,14 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
                 self.optimize_result = self.optimizer.optimize(**optimize_kwargs)
             except StopIteration:
                 reason = self._stop_reason.value if self._stop_reason else "Stopped"
+                kind = (
+                    "Budget exhausted"
+                    if self._stop_reason in BUDGET_REASONS
+                    else "Early stopping"
+                )
                 self.optimize_result = OptimizeResult(
                     success=self._stop_reason in CONVERGENCE_REASONS,
-                    message=f"Early stopping: {reason}",
+                    message=f"{kind}: {reason}",
                 )
             except ExecutionCancelledError as exc:
                 # ``KeyboardInterrupt`` is deliberately NOT caught here:

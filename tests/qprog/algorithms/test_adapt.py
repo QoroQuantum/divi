@@ -19,7 +19,7 @@ from scipy.stats import chi2, norm
 
 from divi.backends import MaestroConfig
 from divi.circuits.zne import ZNE
-from divi.qprog import EarlyStopping, StopReason
+from divi.qprog import EarlyStopping, RunBudget, StopReason
 from divi.qprog.algorithms import AdaptAnsatz, AdaptVQE, ElectronCounts
 from divi.qprog.algorithms.adapt import (
     CEOPool,
@@ -39,9 +39,11 @@ from divi.qprog.algorithms.adapt import (
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import RotosolveOptimizer, ScipyMethod, ScipyOptimizer
 from divi.qprog.problems import MolecularProblem
+from divi.reporting._events import discard_progress_event
 from tests._helpers import (
     H2_ATOM,
     NUMERICAL_QEM_VARIANCE_WARNING,
+    bind_test_run_scope,
     equal_up_to_phase,
     exact_match,
     run_mcscf,
@@ -49,6 +51,7 @@ from tests._helpers import (
     unitary,
 )
 from tests.pipeline._helpers import MaxExtrapolator
+from tests.qprog._helpers import build_analytic_budget_warning
 
 LIH_ATOM = "Li 0 0 0; H 0 0 1.6"
 H4_ATOM = "; ".join(f"H 0 0 {3.0 * i}" for i in range(4))
@@ -671,6 +674,51 @@ class TestAdaptVQE:
         assert len(adapt.step_history) == 2
 
     @pytest.mark.e2e
+    def test_a_wall_time_budget_ends_the_growth(self, lih, default_test_simulator):
+        adapt = _build_adapt(lih[0], default_test_simulator)
+
+        adapt.run(perform_final_computation=False, budget=RunBudget(wall_time=1e-9))
+
+        assert adapt.stop_reason is StopReason.WALL_TIME_EXHAUSTED
+        assert len(adapt.step_history) == 1
+        assert adapt.optimize_result.success is False
+        assert adapt.optimize_result.message == "Growth stopped: wall_time_exhausted"
+        circuits = adapt.total_circuit_count
+
+        with pytest.warns(UserWarning, match="has already run"):
+            adapt.run(perform_final_computation=False)
+
+        assert adapt.total_circuit_count == circuits
+
+    def test_a_spent_shared_budget_grows_nothing(self, h2, default_test_simulator):
+        adapt = _build_adapt(h2[0], default_test_simulator)
+
+        with bind_test_run_scope(
+            discard_progress_event,
+            budget_check=lambda: StopReason.DEVICE_SHOTS_EXHAUSTED,
+        ):
+            adapt.run()
+
+        assert adapt.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert adapt.step_history == []
+        assert adapt.total_circuit_count == 0
+
+    @pytest.mark.e2e
+    def test_a_device_shot_budget_warns_on_an_analytic_backend(
+        self, h2, default_test_simulator
+    ):
+        adapt = _build_adapt(h2[0], default_test_simulator, max_steps=1)
+
+        with pytest.warns(
+            UserWarning,
+            match=exact_match(build_analytic_budget_warning("MaestroSimulator")),
+        ):
+            adapt.run(perform_final_computation=False, budget=RunBudget(device_shots=1))
+
+        assert adapt.stop_reason is not StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert adapt.total_device_shots == 0
+
+    @pytest.mark.e2e
     def test_warns_when_the_step_budget_runs_out(self, lih, default_test_simulator):
         message = (
             "AdaptVQE reached max_steps=1 before its gradients fell below "
@@ -907,6 +955,15 @@ class TestAdaptVQEOnASamplingBackend:
             adapt.run(perform_final_computation=False)
 
         assert adapt.stop_reason is StopReason.MAX_STEPS
+        assert len(adapt.step_history) == 1
+
+    @pytest.mark.e2e
+    def test_a_run_budget_ends_the_growth(self, h2, sampling_backend):
+        adapt = _build_sampled(h2[0], sampling_backend, significance=1e-3)
+
+        adapt.run(perform_final_computation=False, budget=RunBudget(device_shots=1))
+
+        assert adapt.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
         assert len(adapt.step_history) == 1
 
     @pytest.mark.e2e

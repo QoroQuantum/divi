@@ -9,6 +9,7 @@ from functools import partial
 import numpy as np
 
 from divi.pipeline import BundleStage, StageOutput, average_values
+from divi.qprog import RunBudget
 from divi.qprog.quantum_program import QuantumProgram
 from divi.reporting._events import ProgressEvent
 from divi.reporting._state import ProgressState
@@ -28,6 +29,26 @@ def build_unknown_frequencies_message(unknown: list[int]) -> str:
         "does not need them, such as SPSA, or adjoint differentiation for "
         "gradients."
     )
+
+
+DEVICE_SHOTS_ENDED_PATTERN = r"training has ended \(stopped: device_shots_exhausted\)"
+
+
+def build_analytic_budget_warning(backend_name: str) -> str:
+    """The warning for a device-shot budget on an analytic backend ``backend_name``."""
+    return (
+        "RunBudget(device_shots=...) is set but backend "
+        f"{backend_name} computes expectation values analytically "
+        "(supports_expval=True), so training submits no device shots. Use a "
+        "sampling backend, e.g. MaestroSimulator(force_sampling=True), to "
+        "budget them."
+    )
+
+
+def measure_shots_per_iteration(run, *args) -> int:
+    """Device shots one iteration submits: what ``run(*args, budget=...)`` spends
+    before a one-shot budget stops it after the first iteration."""
+    return run(*args, budget=RunBudget(device_shots=1)).total_device_shots
 
 
 def _evaluate_losses(program, points) -> np.ndarray:

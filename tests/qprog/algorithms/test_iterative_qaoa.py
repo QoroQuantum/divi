@@ -9,6 +9,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from divi.qprog import RunBudget, StopReason
 from divi.qprog.algorithms import (
     QAOA,
     InterpolationStrategy,
@@ -32,7 +33,11 @@ from divi.qprog.problems import (
 )
 from divi.reporting._events import FinishEvent, ShowEvent, TerminalStatus
 from tests._helpers import bind_test_run_scope, exact_match
-from tests.qprog._helpers import restore_iteration_checkpoint
+from tests.qprog._helpers import (
+    DEVICE_SHOTS_ENDED_PATTERN,
+    measure_shots_per_iteration,
+    restore_iteration_checkpoint,
+)
 from tests.qprog._program_contracts import verify_load_state_rejects_missing_state_key
 from tests.qprog.problems._helpers import QUBO_MATRIX, QUBO_SOLUTION, make_bull_graph
 
@@ -389,6 +394,25 @@ class TestIterativeQAOA:
         assert iterative._completed_iterations == sum(
             entry["n_iterations"] for entry in history
         )
+
+    def test_a_run_budget_ends_the_whole_run_not_just_the_depth(
+        self, sampling_test_simulator
+    ):
+        iterative = _bull_iterative(
+            sampling_test_simulator, max_depth=3, max_iterations_per_depth=3
+        )
+
+        iterative.run(budget=RunBudget(device_shots=1))
+
+        assert iterative.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert iterative.depth_history == []
+        assert iterative.best_depth == 1
+        circuits = iterative.total_circuit_count
+
+        with pytest.warns(UserWarning, match=DEVICE_SHOTS_ENDED_PATTERN):
+            iterative.run()
+
+        assert iterative.total_circuit_count == circuits
 
     def test_best_depth_matches_lowest_loss(self, default_test_simulator):
         graph = make_bull_graph()
@@ -759,11 +783,13 @@ class TestIterativeQAOACheckpointing:
     def _run_without_completion(self, backend, checkpoint_dir):
         """A finished run's checkpoints without its completion file: what a
         crash between the last depth and the completion write leaves."""
-        program = self._run_unsampled(backend, checkpoint_dir)
+        program = self._run_checkpointed(backend, checkpoint_dir)
         (checkpoint_dir / PROGRAM_COMPLETION_FILE).unlink()
         return program
 
-    def _run_unsampled(self, backend, checkpoint_dir):
+    def _run_checkpointed(
+        self, backend, checkpoint_dir, perform_final_computation=False, budget=None
+    ):
         program = IterativeQAOA(
             MaxCutProblem(make_bull_graph()),
             max_depth=self.MAX_DEPTH,
@@ -774,7 +800,8 @@ class TestIterativeQAOACheckpointing:
         )
         program.run(
             checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir),
-            perform_final_computation=False,
+            perform_final_computation=perform_final_computation,
+            budget=budget,
         )
         return program
 
@@ -802,7 +829,7 @@ class TestIterativeQAOACheckpointing:
         self, default_test_simulator, tmp_path, mocker
     ):
         """The new depth warm-starts from the deepest completed one."""
-        self._run_unsampled(default_test_simulator, tmp_path)
+        self._run_checkpointed(default_test_simulator, tmp_path)
         loaded = self._load(
             default_test_simulator, tmp_path, max_depth=self.MAX_DEPTH + 1
         )
@@ -882,7 +909,7 @@ class TestIterativeQAOACheckpointing:
     def test_restored_finished_run_does_nothing(
         self, default_test_simulator, tmp_path, mocker
     ):
-        self._run_unsampled(default_test_simulator, tmp_path)
+        self._run_checkpointed(default_test_simulator, tmp_path)
         loaded = self._load(default_test_simulator, tmp_path)
         sample = mocker.spy(loaded, "sample_solution")
 
@@ -904,7 +931,7 @@ class TestIterativeQAOACheckpointing:
                 for index in range(len(param_sets))
             },
         )
-        program = self._run_unsampled(default_test_simulator, tmp_path)
+        program = self._run_checkpointed(default_test_simulator, tmp_path)
         assert program.best_depth == 2
 
         loaded = self._load(default_test_simulator, tmp_path)
@@ -987,8 +1014,54 @@ class TestIterativeQAOACheckpointing:
         assert deepest_entry["n_iterations"] == self.ITERS_PER_DEPTH
         assert deepest_entry["best_params"].size == 2 * self.MAX_DEPTH
 
+    def test_load_state_finishes_a_depth_a_budget_interrupted(
+        self, sampling_test_simulator, tmp_path
+    ):
+        per_iteration = measure_shots_per_iteration(
+            self._run_checkpointed, sampling_test_simulator, tmp_path / "probe"
+        )
+
+        interrupted = self._run_checkpointed(
+            sampling_test_simulator,
+            tmp_path / "interrupted",
+            perform_final_computation=True,
+            budget=RunBudget(device_shots=(self.ITERS_PER_DEPTH + 1) * per_iteration),
+        )
+
+        assert interrupted.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert [entry["depth"] for entry in interrupted.depth_history] == [1]
+        assert interrupted.best_probs
+        loaded = self._load(sampling_test_simulator, tmp_path / "interrupted")
+        assert loaded.stop_reason is None
+        assert (loaded.n_layers, loaded.current_iteration) == (2, 1)
+
+        loaded.run(perform_final_computation=False)
+
+        assert [
+            (entry["depth"], entry["n_iterations"]) for entry in loaded.depth_history
+        ] == [(depth, self.ITERS_PER_DEPTH) for depth in (1, 2, 3)]
+
+    def test_a_budget_interrupted_first_depth_still_finalises_and_resumes(
+        self, sampling_test_simulator, tmp_path
+    ):
+        interrupted = self._run_checkpointed(
+            sampling_test_simulator,
+            tmp_path,
+            perform_final_computation=True,
+            budget=RunBudget(device_shots=1),
+        )
+
+        assert interrupted.depth_history == []
+        assert interrupted.best_depth == 1
+        assert interrupted.best_probs
+        loaded = self._load(sampling_test_simulator, tmp_path)
+
+        loaded.run(perform_final_computation=False)
+
+        assert [entry["depth"] for entry in loaded.depth_history] == [1, 2, 3]
+
     def test_load_rejects_a_different_problem(self, default_test_simulator, tmp_path):
-        self._run_unsampled(default_test_simulator, tmp_path)
+        self._run_checkpointed(default_test_simulator, tmp_path)
 
         with pytest.raises(ValueError, match="different cost Hamiltonian"):
             IterativeQAOA.load_state(
@@ -1001,10 +1074,10 @@ class TestIterativeQAOACheckpointing:
 
     def test_fresh_run_rejects_a_used_directory(self, default_test_simulator, tmp_path):
         """The refused run leaves the finished run's completion file in place."""
-        self._run_unsampled(default_test_simulator, tmp_path)
+        self._run_checkpointed(default_test_simulator, tmp_path)
 
         with pytest.raises(ValueError, match="already holds checkpoints"):
-            self._run_unsampled(default_test_simulator, tmp_path)
+            self._run_checkpointed(default_test_simulator, tmp_path)
         assert (tmp_path / PROGRAM_COMPLETION_FILE).is_file()
 
 

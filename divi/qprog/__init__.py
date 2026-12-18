@@ -18,7 +18,7 @@ the module that owns it:
 * :mod:`divi.qprog.initial_states`, :mod:`divi.qprog.checkpointing`.
 """
 
-from ._early_stopping import EarlyStopping, StopReason
+from ._early_stopping import EarlyStopping, RunBudget, StopReason
 from ._parameter_space import ParameterSpace
 from .quantum_program import QuantumProgram
 from .variational_quantum_algorithm import (
@@ -31,6 +31,7 @@ __all__ = [
     "ParamHistoryMode",
     "ParameterSpace",
     "QuantumProgram",
+    "RunBudget",
     "StopReason",
     "VariationalQuantumAlgorithm",
 ]

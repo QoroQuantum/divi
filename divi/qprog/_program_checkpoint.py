@@ -26,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-from divi.qprog._early_stopping import StopReason
+from divi.qprog._early_stopping import BUDGET_REASONS, StopReason
 from divi.qprog.checkpointing.errors import CheckpointCorruptedError
 
 if TYPE_CHECKING:
@@ -50,6 +50,9 @@ class ProgramCheckpoint(BaseModel):
         min_length=1, validation_alias=AliasPath("__class__", "__name__")
     )
     total_circuit_count: int = Field(ge=0, validation_alias="_total_circuit_count")
+    total_device_shots: int = Field(
+        default=0, ge=0, validation_alias="_total_device_shots"
+    )
     total_run_time: float = Field(
         ge=0, allow_inf_nan=False, validation_alias="_total_run_time"
     )
@@ -224,8 +227,14 @@ class VQACheckpoint(ProgramCheckpoint):
 
 class VQAIterationCheckpoint(VQACheckpoint):
     """Iteration state for a variational quantum algorithm, with the type of
-    the optimizer whose own state file continues training."""
+    the optimizer whose own state file continues training. It never records a
+    :class:`~divi.qprog.RunBudget` stop, so a loaded program continues."""
 
     optimizer_type: str = Field(validation_alias="_serialized_optimizer_type")
     checkpoint_interval: int = Field(default=1, ge=1)
     keep_last_n: int | None = Field(default=None, ge=1)
+
+    @field_validator("stop_reason")
+    @classmethod
+    def drop_budget_stop_reason(cls, v: str | None) -> str | None:
+        return None if v in BUDGET_REASONS else v

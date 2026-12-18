@@ -8,6 +8,7 @@ import shutil
 import numpy as np
 import pytest
 
+from divi.qprog import RunBudget, StopReason
 from divi.qprog.algorithms import (
     BrickworkAnsatz,
     MultiBasisEncoding,
@@ -24,6 +25,10 @@ from divi.qprog.problems import (
     PortfolioAllocationProblem,
 )
 from tests._helpers import exact_match
+from tests.qprog._helpers import (
+    DEVICE_SHOTS_ENDED_PATTERN,
+    measure_shots_per_iteration,
+)
 from tests.qprog._program_contracts import verify_load_state_rejects_missing_state_key
 from tests.qprog.problems._helpers import PCE_QUBO_MATRIX
 
@@ -170,6 +175,28 @@ class TestProgressivePCE:
         assert program.best_loss == history[-1]["best_loss"]
         with pytest.warns(UserWarning, match="ran all its steps"):
             program.run()
+
+    def test_a_run_budget_ends_the_whole_run_not_just_the_step(
+        self, make_maestro_simulator
+    ):
+        program = _progressive(
+            make_maestro_simulator(force_sampling=True),
+            problem=_BINARISING_QUBO,
+            threshold=0.9999,
+            max_steps=3,
+        )
+
+        program.run(perform_final_computation=False, budget=RunBudget(device_shots=1))
+
+        assert program.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert program.step_history == []
+        assert program.result_step == 1
+        circuits = program.total_circuit_count
+
+        with pytest.warns(UserWarning, match=DEVICE_SHOTS_ENDED_PATTERN):
+            program.run(perform_final_computation=False)
+
+        assert program.total_circuit_count == circuits
 
     def test_each_step_starts_from_the_previous_best_parameters(
         self, make_maestro_simulator, mocker
@@ -321,7 +348,9 @@ class TestProgressivePCECheckpointing:
             **kwargs,
         )
 
-    def _run_unsampled(self, backend, checkpoint_dir):
+    def _run_checkpointed(
+        self, backend, checkpoint_dir, perform_final_computation=False, budget=None
+    ):
         program = ProgressivePCE(
             **self._build(backend),
             backend=backend,
@@ -330,14 +359,15 @@ class TestProgressivePCECheckpointing:
         )
         program.run(
             checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir),
-            perform_final_computation=False,
+            perform_final_computation=perform_final_computation,
+            budget=budget,
         )
         return program
 
     def _run_without_completion(self, backend, checkpoint_dir):
         """A finished run's checkpoints without its completion file: what a
         crash between the last step and the completion write leaves."""
-        program = self._run_unsampled(backend, checkpoint_dir)
+        program = self._run_checkpointed(backend, checkpoint_dir)
         (checkpoint_dir / PROGRAM_COMPLETION_FILE).unlink()
         return program
 
@@ -431,6 +461,85 @@ class TestProgressivePCECheckpointing:
         assert last_entry["step"] == self.MAX_STEPS
         assert last_entry["n_iterations"] == self.ITERS_PER_STEP
 
+    def test_load_state_finishes_a_step_a_budget_interrupted(
+        self, make_maestro_simulator, tmp_path
+    ):
+        backend = make_maestro_simulator(force_sampling=True)
+        per_iteration = measure_shots_per_iteration(
+            self._run_checkpointed, backend, tmp_path / "probe"
+        )
+
+        interrupted = self._run_checkpointed(
+            backend,
+            tmp_path / "interrupted",
+            perform_final_computation=True,
+            budget=RunBudget(device_shots=self.ITERS_PER_STEP * per_iteration),
+        )
+
+        assert interrupted.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert [entry["step"] for entry in interrupted.step_history] == [1]
+        assert interrupted.result_step == 2
+        assert interrupted.get_top_solutions()
+        loaded = self._load(backend, tmp_path / "interrupted")
+        assert loaded.stop_reason is None
+        assert loaded.current_iteration == 1
+
+        loaded.run(perform_final_computation=False)
+
+        assert [
+            (entry["step"], entry["n_iterations"]) for entry in loaded.step_history
+        ] == [(step, self.ITERS_PER_STEP) for step in range(1, self.MAX_STEPS + 1)]
+
+    def test_a_budget_interrupted_first_step_still_finalises_and_resumes(
+        self, make_maestro_simulator, tmp_path
+    ):
+        backend = make_maestro_simulator(force_sampling=True)
+
+        interrupted = self._run_checkpointed(
+            backend,
+            tmp_path,
+            perform_final_computation=True,
+            budget=RunBudget(device_shots=1),
+        )
+
+        assert interrupted.step_history == []
+        assert interrupted.result_step == 1
+        assert interrupted.get_top_solutions()
+        loaded = self._load(backend, tmp_path)
+
+        loaded.run(perform_final_computation=False)
+
+        assert [entry["step"] for entry in loaded.step_history] == [1, 2, 3]
+
+    def test_a_budget_stop_skips_the_alpha_cap_warning(
+        self, make_maestro_simulator, tmp_path, mocker, recwarn
+    ):
+        backend = make_maestro_simulator(force_sampling=True)
+        per_iteration = measure_shots_per_iteration(
+            self._run_checkpointed, backend, tmp_path
+        )
+        program = ProgressivePCE(
+            **self._build(backend),
+            max_restarts=1,
+            backend=backend,
+            optimizer=MonteCarloOptimizer(population_size=4, n_best_sets=2),
+            seed=1997,
+        )
+        mocker.patch(
+            "divi.qprog.algorithms._progressive_pce._next_alpha",
+            return_value=math.inf,
+        )
+        mocker.patch.object(program, "_is_feasible_assignment", return_value=False)
+
+        program.run(
+            perform_final_computation=False,
+            budget=RunBudget(device_shots=(self.ITERS_PER_STEP + 1) * per_iteration),
+        )
+
+        assert program.stop_reason is StopReason.DEVICE_SHOTS_EXHAUSTED
+        assert [entry["step"] for entry in program.step_history] == [1]
+        assert not [w for w in recwarn if "exceeds max_alpha" in str(w.message)]
+
     def test_resume_continues_after_the_completed_steps(
         self, make_maestro_simulator, tmp_path
     ):
@@ -447,7 +556,7 @@ class TestProgressivePCECheckpointing:
     def test_restored_finished_run_does_nothing(
         self, make_maestro_simulator, tmp_path, mocker
     ):
-        self._run_unsampled(make_maestro_simulator(), tmp_path)
+        self._run_checkpointed(make_maestro_simulator(), tmp_path)
         loaded = self._load(make_maestro_simulator(), tmp_path)
         sample = mocker.spy(loaded, "sample_solution")
 
@@ -466,14 +575,14 @@ class TestProgressivePCECheckpointing:
         )
 
     def test_load_rejects_another_initial_alpha(self, make_maestro_simulator, tmp_path):
-        self._run_unsampled(make_maestro_simulator(), tmp_path)
+        self._run_checkpointed(make_maestro_simulator(), tmp_path)
 
         with pytest.raises(ValueError, match="different cost Hamiltonian"):
             self._load(make_maestro_simulator(), tmp_path, initial_alpha=5.0)
 
     def test_fresh_run_rejects_a_used_directory(self, make_maestro_simulator, tmp_path):
-        self._run_unsampled(make_maestro_simulator(), tmp_path)
+        self._run_checkpointed(make_maestro_simulator(), tmp_path)
 
         with pytest.raises(ValueError, match="already holds checkpoints"):
-            self._run_unsampled(make_maestro_simulator(), tmp_path)
+            self._run_checkpointed(make_maestro_simulator(), tmp_path)
         assert (tmp_path / PROGRAM_COMPLETION_FILE).is_file()

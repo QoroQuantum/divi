@@ -164,6 +164,7 @@ class TestStateModels:
                 "program_id": _encode_program_id(("a", 1)),
                 "program_type": "tests.SampleProgram",
                 "circuit_count_at_round_start": 0,
+                "device_shots_at_round_start": 0,
                 "run_time_at_round_start": 0.0,
             }
         ]

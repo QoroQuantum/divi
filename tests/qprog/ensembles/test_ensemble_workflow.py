@@ -19,9 +19,10 @@ from typing import Any
 import pytest
 
 import divi.qprog.ensembles._base as ensemble_module
+from divi.qprog import RunBudget, StopReason
 from divi.qprog._program_checkpoint import ProgramCheckpoint
+from divi.qprog.algorithms import QAOA
 from divi.qprog.checkpointing import CheckpointConfig, CheckpointNotFoundError
-from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.ensembles import (
     BatchConfig,
     BatchMode,
@@ -35,6 +36,8 @@ from divi.qprog.ensembles._checkpoint import (
     RoundStartCheckpoint,
     _encode_program_id,
 )
+from divi.qprog.optimizers import MonteCarloOptimizer
+from divi.qprog.problems import MaxCutProblem
 from divi.qprog.quantum_program import QuantumProgram
 from divi.qprog.variational_quantum_algorithm import VariationalQuantumAlgorithm
 from divi.reporting._events import (
@@ -52,7 +55,10 @@ from tests.qprog._helpers import (
     FailingTestProgram,
     SimpleTestProgram,
     _RecordingSession,
+    build_analytic_budget_warning,
+    measure_shots_per_iteration,
 )
+from tests.qprog.problems._helpers import make_bull_graph
 
 # Each round of _LifecycleEnsemble contributes these totals via
 # SimpleTestProgram(10, 5.5) + SimpleTestProgram(5, 10.0).
@@ -328,6 +334,47 @@ class _StatefulOneShotEnsemble(_OneShotEnsemble):
         return {"round": 0}
 
 
+_TRAINING_ITERATIONS = 5
+
+
+class _ShotProgram(SimpleTestProgram):
+    """A program that reports device shots once run."""
+
+    def run(self):
+        self._total_device_shots = 50
+        return super().run()
+
+
+def _build_training_child(backend):
+    return QAOA(
+        MaxCutProblem(make_bull_graph()),
+        n_layers=1,
+        max_iterations=_TRAINING_ITERATIONS,
+        backend=backend,
+        optimizer=MonteCarloOptimizer(population_size=4, n_best_sets=2),
+    )
+
+
+class _ChildEnsemble(_LifecycleEnsemble):
+    """Builds each round's children with ``child_factory(backend)``, by default
+    real QAOA programs for budget limits to act on."""
+
+    child_factory = staticmethod(_build_training_child)
+
+    def create_programs(self, state=None):
+        super().create_programs(state)
+        self.programs = {
+            program_id: self.child_factory(self.backend) for program_id in self.programs
+        }
+
+
+class _ShotSpendingEnsemble(_ChildEnsemble):
+    """Children report device shots but have no iterations to check a budget
+    against."""
+
+    child_factory = staticmethod(lambda backend: _ShotProgram(1, 0.1, backend=backend))
+
+
 class _FailingMaterialisationEnsemble(_LifecycleEnsemble):
     """Raises from ``create_programs`` on ``fail_on_round``, before building any."""
 
@@ -449,6 +496,171 @@ class TestLifecycleHookContract:
         assert ensemble.workflow_state is None
 
 
+class TestRunBudget:
+    def test_a_shared_budget_stops_every_child_and_leaves_the_round_unreduced(
+        self, lifecycle_ensemble, mocker
+    ):
+        ensemble = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=3)
+        update_state = mocker.spy(ensemble, "update_state")
+
+        ensemble.run(budget=RunBudget(device_shots=1))
+
+        assert ensemble.stop_reason is WorkflowStatus.DEVICE_SHOTS_EXHAUSTED
+        assert [
+            (program.stop_reason, program.current_iteration)
+            for program in ensemble.programs.values()
+        ] == [(StopReason.DEVICE_SHOTS_EXHAUSTED, 1)] * 2
+        update_state.assert_not_called()
+        assert ensemble.workflow_state == 0
+        assert [record.status for record in ensemble.round_history] == [
+            WorkflowStatus.DEVICE_SHOTS_EXHAUSTED
+        ]
+        assert ensemble.states_seen == [0]
+
+    def test_a_budget_spent_by_a_finished_round_stops_before_the_next(
+        self, lifecycle_ensemble
+    ):
+        ensemble = lifecycle_ensemble(cls=_ShotSpendingEnsemble, n_rounds=3)
+
+        ensemble.run(budget=RunBudget(device_shots=1))
+
+        assert ensemble.stop_reason is WorkflowStatus.DEVICE_SHOTS_EXHAUSTED
+        assert [record.status for record in ensemble.round_history] == [
+            WorkflowStatus.COMPLETE
+        ]
+        assert ensemble.workflow_state == 1
+
+    def test_a_device_shot_budget_warns_on_an_analytic_backend(
+        self, dummy_expval_backend
+    ):
+        ensemble = _LifecycleEnsemble(
+            backend=dummy_expval_backend,
+            n_rounds=1,
+            reporting_level=ReportingLevel.OFF,
+        )
+
+        with pytest.warns(
+            UserWarning,
+            match=exact_match(build_analytic_budget_warning("DummyExpvalBackend")),
+        ):
+            ensemble.run(budget=RunBudget(device_shots=1))
+
+        assert ensemble.stop_reason is WorkflowStatus.COMPLETE
+
+    def test_an_unspent_budget_leaves_the_workflow_unchanged(self, lifecycle_ensemble):
+        ensemble = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1)
+
+        ensemble.run(budget=RunBudget(device_shots=10**9))
+
+        assert ensemble.stop_reason is WorkflowStatus.COMPLETE
+        assert [record.status for record in ensemble.round_history] == [
+            WorkflowStatus.COMPLETE
+        ]
+
+    def test_rejects_a_budget_that_is_not_a_run_budget(self, lifecycle_ensemble):
+        ensemble = lifecycle_ensemble(n_rounds=1)
+
+        with pytest.raises(
+            TypeError, match=exact_match("budget must be a RunBudget; got int.")
+        ):
+            ensemble.run(budget=5)
+
+    def test_a_budget_spent_before_the_first_round_runs_no_round(
+        self, lifecycle_ensemble
+    ):
+        ensemble = lifecycle_ensemble(n_rounds=2)
+
+        ensemble.run(budget=RunBudget(wall_time=1e-9))
+
+        assert ensemble.stop_reason is WorkflowStatus.WALL_TIME_EXHAUSTED
+        assert ensemble.round_history == ()
+        assert not any(call.startswith("create_programs") for call in ensemble.calls)
+
+    def test_the_budget_is_shared_by_all_children(self, lifecycle_ensemble):
+        one_iteration_each = measure_shots_per_iteration(
+            lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1).run
+        )
+        ensemble = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1)
+
+        ensemble.run(budget=RunBudget(device_shots=one_iteration_each))
+
+        assert ensemble.stop_reason is WorkflowStatus.DEVICE_SHOTS_EXHAUSTED
+        assert sum(p.current_iteration for p in ensemble.programs.values()) < 4
+
+    def test_children_still_queued_when_the_budget_is_spent_train_nothing(
+        self, lifecycle_ensemble
+    ):
+        ensemble = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1)
+
+        ensemble.run(
+            budget=RunBudget(device_shots=1),
+            batch_config=BatchConfig(max_concurrent_programs=1),
+        )
+
+        assert [
+            (program.stop_reason, program.current_iteration)
+            for program in ensemble.programs.values()
+        ] == [
+            (StopReason.DEVICE_SHOTS_EXHAUSTED, 1),
+            (StopReason.DEVICE_SHOTS_EXHAUSTED, 0),
+        ]
+
+    def test_children_the_budget_stops_skip_the_final_computation(
+        self, lifecycle_ensemble, dummy_simulator, mocker
+    ):
+        sample = mocker.spy(QAOA, "sample_solution")
+        lifecycle_ensemble(
+            cls=_ChildEnsemble, n_rounds=1, sampling_backend=dummy_simulator
+        ).run(budget=RunBudget(device_shots=1))
+
+        sample.assert_not_called()
+
+        lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1).run()
+
+        assert sample.call_count == 2
+
+    def test_restore_state_resumes_the_children_a_budget_interrupted(
+        self, lifecycle_ensemble, tmp_path
+    ):
+        interrupted = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1)
+        interrupted.run(
+            budget=RunBudget(device_shots=1),
+            checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path),
+        )
+        assert interrupted.stop_reason is WorkflowStatus.DEVICE_SHOTS_EXHAUSTED
+        shots_at_stop = interrupted.total_device_shots
+
+        resumed = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=1)
+        resumed.restore_state(tmp_path)
+        resumed.run()
+
+        assert resumed.stop_reason is WorkflowStatus.COMPLETE
+        assert [p.current_iteration for p in resumed.programs.values()] == (
+            [_TRAINING_ITERATIONS] * 2
+        )
+        assert resumed.states_seen == [0]
+        assert resumed.workflow_state == 1
+        assert resumed.total_device_shots > shots_at_stop
+        assert resumed.total_device_shots == sum(
+            program.total_device_shots for program in resumed.programs.values()
+        )
+
+    def test_total_device_shots_survive_restore_state(
+        self, lifecycle_ensemble, tmp_path
+    ):
+        ensemble = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=2)
+        ensemble.run(
+            max_rounds=1, checkpoint_config=CheckpointConfig(checkpoint_dir=tmp_path)
+        )
+
+        restored = lifecycle_ensemble(cls=_ChildEnsemble, n_rounds=2).restore_state(
+            tmp_path
+        )
+
+        assert ensemble.total_device_shots > 0
+        assert restored.total_device_shots == ensemble.total_device_shots
+
+
 def _prepare_round(
     program, checkpoint_dir, interrupted_checkpoint=None, program_id="first"
 ):
@@ -484,7 +696,9 @@ def _iterative_child(mocker, path, totals, at_round_start):
     path.mkdir(parents=True)
     program = mocker.MagicMock(spec=VariationalQuantumAlgorithm)
     program._training_finished = False
-    checkpoint = mocker.Mock(total_circuit_count=totals[0], total_run_time=totals[1])
+    checkpoint = mocker.Mock(
+        total_circuit_count=totals[0], total_device_shots=0, total_run_time=totals[1]
+    )
     mocker.patch.object(
         type(program),
         "_load_checkpoint_state",
@@ -498,6 +712,13 @@ def _iterative_child(mocker, path, totals, at_round_start):
         run_time_at_round_start=at_round_start[1],
     )
     return _IterativeChild(program, path, record, checkpoint)
+
+
+def _write_completion(backend, child, budget=None):
+    """Train a real QAOA into ``child.path`` so it leaves a completion file."""
+    _build_training_child(backend).run(
+        budget=budget, checkpoint_config=CheckpointConfig(checkpoint_dir=child.path)
+    )
 
 
 def _iterative_session(children):
@@ -1106,15 +1327,17 @@ class TestEnsembleCheckpointing:
         assert session.recovered_run_time == pytest.approx(6.0)
         assert not session.unfinalised_programs
 
-    def test_completed_children_sum_their_recovered_accounting(self, tmp_path, mocker):
+    def test_completed_children_sum_their_recovered_accounting(
+        self, tmp_path, mocker, dummy_simulator
+    ):
         children = [
             _iterative_child(mocker, tmp_path / name, (1, 1.0), (0, 0.0))
             for name in ("a", "b")
         ]
         for child in children:
-            (child.path / PROGRAM_COMPLETION_FILE).write_text("{}")
+            _write_completion(dummy_simulator, child)
             child.program._restore_completion.return_value = mocker.Mock(
-                total_circuit_count=1, total_run_time=1.0
+                total_circuit_count=1, total_device_shots=0, total_run_time=1.0
             )
         session = _iterative_session(children)
 
@@ -1126,6 +1349,23 @@ class TestEnsembleCheckpointing:
         assert session.completed_programs == {child.program for child in children}
         assert session.recovered_circuit_count == 2
         assert session.recovered_run_time == 2.0
+
+    def test_a_completion_a_budget_interrupted_resumes_from_the_iteration_checkpoint(
+        self, tmp_path, mocker, dummy_simulator
+    ):
+        child = _iterative_child(mocker, tmp_path / "child", (4, 2.0), (1, 0.5))
+        _write_completion(dummy_simulator, child, RunBudget(device_shots=1))
+        session = _iterative_session([child])
+
+        session._recover([child.program], {child.program: child.record})
+
+        assert not session.completed_programs
+        child.program._restore_completion.assert_not_called()
+        child.program._restore_loaded_checkpoint.assert_called_once_with(
+            child.path, child.checkpoint
+        )
+        assert session.recovered_circuit_count == 3
+        assert session.recovered_run_time == pytest.approx(1.5)
 
     def test_vqa_child_without_iterative_support_is_not_recovered(
         self, tmp_path, mocker

@@ -29,6 +29,7 @@ class ProgramRoundRecord(BaseModel):
     program_id: dict[str, Any]
     program_type: str = Field(min_length=1)
     circuit_count_at_round_start: int = Field(ge=0)
+    device_shots_at_round_start: int = Field(default=0, ge=0)
     run_time_at_round_start: float = Field(ge=0, allow_inf_nan=False)
 
 
@@ -54,6 +55,7 @@ class RoundCompletionCheckpoint(_RoundCheckpoint):
 
     round_history: list[dict[str, Any]]
     total_circuit_count: int = Field(ge=0)
+    total_device_shots: int = Field(default=0, ge=0)
     total_run_time: float = Field(ge=0, allow_inf_nan=False)
 
 

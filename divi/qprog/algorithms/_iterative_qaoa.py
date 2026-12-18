@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from divi.qprog._early_stopping import BUDGET_REASONS
 from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
@@ -419,6 +420,7 @@ class IterativeQAOA(QAOA):
             else None
         )
 
+        interrupted = None
         for depth in range(start_depth, self._max_depth + 1):
             self._progress_emitter(
                 ShowEvent(self._progress_key, f"Depth {depth}/{self._max_depth}")
@@ -459,12 +461,19 @@ class IterativeQAOA(QAOA):
                     "n_iterations": self.current_iteration,
                 }
             )
+            # A depth the budget interrupted is not history: a reload finishes it.
+            if self._stop_reason in BUDGET_REASONS:
+                interrupted = self._depth_history.pop()
+                break
             prev_best_params = self._best_params.copy()
 
             if self._converged:
                 break
 
-        best_entry = min(self._depth_history, key=lambda d: d["best_loss"])
+        best_entry = min(
+            self._depth_history + ([interrupted] if interrupted else []),
+            key=lambda d: d["best_loss"],
+        )
         self._best_depth = best_entry["depth"]
 
         # Restore the instance to the best depth
@@ -488,8 +497,10 @@ class IterativeQAOA(QAOA):
 
     @property
     def _training_end(self) -> str | None:
-        # Per-depth iteration limits do not end the run; only the last depth
-        # or convergence does.
+        # Per-depth iteration limits do not end the run; only the last depth,
+        # convergence or a budget does.
+        if self._stop_reason in BUDGET_REASONS:
+            return f"stopped: {self._stop_reason.value}"
         if not self._depth_history:
             return None
         if self._converged:
@@ -508,6 +519,8 @@ class IterativeQAOA(QAOA):
         """Per-depth optimisation results.
 
         Each entry is a dict with keys:
-        ``depth``, ``best_loss``, ``best_params``, ``n_iterations``.
+        ``depth``, ``best_loss``, ``best_params``, ``n_iterations``. A depth a
+        :class:`~divi.qprog.RunBudget` interrupted is not listed, though
+        :attr:`best_depth` can name it.
         """
         return self._depth_history.copy()

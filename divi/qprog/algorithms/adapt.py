@@ -38,7 +38,12 @@ from divi._warnings import find_outside_divi_stacklevel
 from divi.pipeline import CircuitPreprocessor
 from divi.pipeline._grouping import _compute_measurement_groups
 from divi.pipeline._shot_distribution import _weighted_distribution
-from divi.qprog._early_stopping import CONVERGENCE_REASONS, EarlyStopping, StopReason
+from divi.qprog._early_stopping import (
+    CONVERGENCE_REASONS,
+    EarlyStopping,
+    StopReason,
+    validate_run_budget,
+)
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
 from divi.reporting._events import ShowEvent
@@ -1066,7 +1071,9 @@ class AdaptVQE(VQE):
                 optimum.
             perform_final_computation: Whether to sample the final state.
             checkpoint_config: Not supported.
-            **kwargs: Any keyword raises ``TypeError``.
+            **kwargs: ``budget`` (:class:`~divi.qprog.RunBudget`), checked
+                after every optimizer iteration and growth step; any other
+                keyword raises ``TypeError``.
 
         Returns:
             AdaptVQE: ``self``.
@@ -1081,6 +1088,7 @@ class AdaptVQE(VQE):
             )
         if checkpoint_config is not None and checkpoint_config.checkpoint_dir:
             raise ValueError("AdaptVQE does not support checkpointing.")
+        budget = validate_run_budget(kwargs.pop("budget", None))
         self._reject_unclaimed_run_kwargs(kwargs)
         if self._stop_reason is not None:
             warn(
@@ -1091,6 +1099,11 @@ class AdaptVQE(VQE):
             )
             return self
 
+        if (reason := self._check_scope_budget()) is not None:
+            self._stop_reason = reason
+            return self
+
+        self._budget_check = self._start_budget(budget)
         if self._is_sampling:
             self._grow_sampled()
         else:
@@ -1145,6 +1158,9 @@ class AdaptVQE(VQE):
                     "n_iterations": self.current_iteration,
                 }
             )
+            if (stopped := self._check_budgets()) is not None:
+                reason = stopped
+                break
             _, gradients = self._measure_gradients(params)
             if stopping is not None and (
                 stopped := stopping.check(self._step_history[-1]["energy"])
@@ -1215,6 +1231,9 @@ class AdaptVQE(VQE):
                 }
             )
             if stopping is not None and (stopped := stopping.check(energy)):
+                reason = stopped
+                break
+            if (stopped := self._check_budgets()) is not None:
                 reason = stopped
                 break
 

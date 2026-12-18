@@ -143,6 +143,37 @@ Pass an ``EarlyStopping`` instance to any variational algorithm:
 :class:`~divi.qprog.EarlyStopping` documents the three criteria (patience,
 gradient norm and cost variance); the first one that triggers stops the loop.
 
+Run Budgets
+^^^^^^^^^^^
+
+A :class:`~divi.qprog.RunBudget` passed as ``run(budget=...)`` fits a run, or an
+ensemble's, into a fixed slot such as an HPC job or a hardware reservation;
+reloading a checkpointed run continues it:
+
+.. skip: next
+
+.. code-block:: python
+
+   from divi.qprog import RunBudget
+   from divi.qprog.checkpointing import CheckpointConfig
+   from divi.qprog.optimizers import MonteCarloOptimizer
+
+   vqe = VQE(
+       problem,
+       backend=backend,
+       optimizer=MonteCarloOptimizer(),
+       max_iterations=200,
+   )
+   vqe.run(
+       budget=RunBudget(wall_time=3600),
+       checkpoint_config=CheckpointConfig(checkpoint_dir="budgeted_run"),
+   )
+   print(f"Reason: {vqe.stop_reason}")  # e.g. StopReason.WALL_TIME_EXHAUSTED
+
+   # Later, in a new job:
+   resumed = VQE.load_state("budgeted_run", backend=backend, problem=problem)
+   resumed.run(budget=RunBudget(wall_time=3600))
+
 Inspecting Optimizer Results
 ----------------------------
 
@@ -162,8 +193,8 @@ is the raw result object returned by the underlying optimizer:
   run ended
 
 These counts cover the latest ``run()`` alone. ``success`` is ``True`` only when
-a convergence test passed. Exhausting the iterations or the shot budget leaves
-it ``False``, as does an early stop on patience or
+a convergence test passed. Exhausting the iterations, the shot budget or a run
+budget leaves it ``False``, as does an early stop on patience or
 ``COST_VARIANCE_SETTLED``, which shows the loss stopped moving.
 
 Next Steps

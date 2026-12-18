@@ -232,10 +232,12 @@ def exact_match(message: str) -> str:
     return f"^{re.escape(message)}$"
 
 
-def bind_test_run_scope(emit, event: Event | None = None):
+def bind_test_run_scope(emit, event: Event | None = None, budget_check=None):
     """Bind a run scope that reports through ``emit`` for the block, sharing
-    ``event`` as its cancellation event when given."""
-    return bind_run_scope(RunScope(Event() if event is None else event, emit))
+    ``event`` as its cancellation event and ``budget_check`` when given."""
+    return bind_run_scope(
+        RunScope(Event() if event is None else event, emit, budget_check)
+    )
 
 
 def bind_cancelled_run_scope(emit=discard_progress_event):

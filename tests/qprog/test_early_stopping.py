@@ -4,7 +4,8 @@
 
 import pytest
 
-from divi.qprog import EarlyStopping, StopReason
+from divi.qprog import EarlyStopping, RunBudget, StopReason
+from tests._helpers import exact_match
 
 # ======================================================================
 #  Construction & validation
@@ -357,3 +358,57 @@ class TestReset:
         result = es.check(1.0)
         assert result == StopReason.COST_VARIANCE_SETTLED
         assert len(es._loss_history) == 3
+
+
+# ======================================================================
+#  Run budget
+# ======================================================================
+
+
+class TestRunBudget:
+    """Tests for RunBudget validation and its tracked check."""
+
+    @pytest.mark.parametrize(
+        "kwargs, message",
+        [
+            (
+                {"wall_time": True},
+                "wall_time must be a positive finite number; got True.",
+            ),
+            ({"wall_time": 0}, "wall_time must be a positive finite number; got 0."),
+            (
+                {"wall_time": float("inf")},
+                "wall_time must be a positive finite number; got inf.",
+            ),
+            (
+                {"device_shots": True},
+                "device_shots must be an integer of at least 1; got True.",
+            ),
+            (
+                {"device_shots": 0},
+                "device_shots must be an integer of at least 1; got 0.",
+            ),
+            (
+                {"device_shots": 1.5},
+                "device_shots must be an integer of at least 1; got 1.5.",
+            ),
+        ],
+    )
+    def test_rejects_invalid_limit(self, kwargs, message):
+        with pytest.raises(ValueError, match=exact_match(message)):
+            RunBudget(**kwargs)
+
+    def test_wall_time_limit(self, mocker):
+        clock = mocker.patch("divi.qprog._early_stopping.time")
+        clock.perf_counter.side_effect = [100.0, 109.0, 110.0]
+        check = RunBudget(wall_time=10)._track(mocker.Mock(), lambda: 0)
+        assert check() is None
+        assert check() is StopReason.WALL_TIME_EXHAUSTED
+
+    def test_wall_time_reported_before_device_shots(self, mocker):
+        clock = mocker.patch("divi.qprog._early_stopping.time")
+        clock.perf_counter.side_effect = [0.0, 5.0]
+        check = RunBudget(wall_time=1, device_shots=1)._track(
+            mocker.Mock(supports_expval=False), mocker.Mock(side_effect=[0, 9])
+        )
+        assert check() is StopReason.WALL_TIME_EXHAUSTED

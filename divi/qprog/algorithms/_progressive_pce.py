@@ -22,6 +22,7 @@ import numpy as np
 import numpy.typing as npt
 
 from divi._warnings import find_outside_divi_stacklevel
+from divi.qprog._early_stopping import BUDGET_REASONS
 from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
@@ -192,6 +193,7 @@ class ProgressivePCE(PCE):
         self._step = 1
         self._attempt = 0
         self._step_history: list[dict[str, Any]] = []
+        self._interrupted_step: dict[str, Any] | None = None
 
         super().__init__(
             problem,
@@ -261,6 +263,7 @@ class ProgressivePCE(PCE):
             {**entry, "best_params": np.asarray(entry["best_params"], dtype=np.float64)}
             for entry in state["step_history"]
         ]
+        self._interrupted_step = None
 
     @classmethod
     def _resolve_checkpoint_path(
@@ -323,6 +326,7 @@ class ProgressivePCE(PCE):
         elif self._step_history:
             warm_start = self._step_history[-1]["best_params"].copy()
 
+        self._interrupted_step = None
         while True:
             alpha = self._alpha
             position = self._attempt_steps + 1
@@ -375,6 +379,10 @@ class ProgressivePCE(PCE):
                     "energy": float(self.problem.relaxed_energy(assignment)),
                 }
             )
+            # A step the budget interrupted is not history: a reload finishes it.
+            if self._stop_reason in BUDGET_REASONS:
+                self._interrupted_step = self._step_history.pop()
+                break
             step += 1
             if not self._attempt_ended:
                 self._set_alpha(following)
@@ -385,7 +393,7 @@ class ProgressivePCE(PCE):
             self._begin_attempt(self._attempt + 1)
             warm_start = None
 
-        if self._alpha_capped:
+        if self._alpha_capped and self._interrupted_step is None:
             last = self._step_history[-1]
             warn(
                 f"ProgressivePCE stopped at step {last['step']}: the next alpha, "
@@ -445,8 +453,10 @@ class ProgressivePCE(PCE):
 
     @property
     def _training_end(self) -> str | None:
-        """Why the run is over: the last attempt ended with a feasible step
-        found or no restart left."""
+        """Why the run is over: a budget, or the last attempt ended with a
+        feasible step found or no restart left."""
+        if self._stop_reason in BUDGET_REASONS:
+            return f"stopped: {self._stop_reason.value}"
         if not self._attempt_ended or not (
             any(entry["feasible"] for entry in self._step_history)
             or self._attempt >= self._max_restarts
@@ -463,8 +473,11 @@ class ProgressivePCE(PCE):
     def _result_entry(self) -> dict[str, Any]:
         """The last step, or the lowest-energy feasible step when the last
         step's assignment is infeasible."""
-        last = self._step_history[-1]
-        feasible = [entry for entry in self._step_history if entry["feasible"]]
+        steps = self._step_history + (
+            [self._interrupted_step] if self._interrupted_step else []
+        )
+        last = steps[-1]
+        feasible = [entry for entry in steps if entry["feasible"]]
         if last["feasible"] or not feasible:
             return last
         return min(feasible, key=lambda entry: entry["energy"])
@@ -477,7 +490,9 @@ class ProgressivePCE(PCE):
     @property
     def result_step(self) -> int | None:
         """The step the solution is read out from, or ``None`` before a run."""
-        return self._result_entry["step"] if self._step_history else None
+        if not (self._step_history or self._interrupted_step):
+            return None
+        return self._result_entry["step"]
 
     @property
     def step_history(self) -> list[dict[str, Any]]:
@@ -491,6 +506,7 @@ class ProgressivePCE(PCE):
         above ``threshold``), ``min_binarisation`` (smallest
         ``|tanh(alpha * <P_i>)|``), ``feasible`` (whether the sign-rounded
         assignment meets every constraint and zeroes the penalty) and ``energy`` (its penalised
-        energy).
+        energy). A step a :class:`~divi.qprog.RunBudget` interrupted is not
+        listed, though :attr:`result_step` can name it.
         """
         return self._step_history.copy()

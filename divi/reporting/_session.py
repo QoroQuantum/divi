@@ -254,6 +254,7 @@ class RunScope:
 
     cancellation_event: Event
     emit: ProgressEmitter
+    budget_check: Callable[[], Any] | None = None
 
 
 _CURRENT_RUN_SCOPE: ContextVar[RunScope] = ContextVar("divi_run_scope")

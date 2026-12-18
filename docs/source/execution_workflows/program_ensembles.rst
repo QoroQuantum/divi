@@ -126,6 +126,8 @@ stand in for your own code; only the four hooks matter here:
    ensemble = SelfRefiningSweep(backend).run(max_rounds=8)
 
 ``max_rounds`` caps the loop even when ``is_complete`` never returns ``True``.
+A :class:`~divi.qprog.RunBudget` passed as ``budget`` caps the whole run across
+its programs; ``stop_reason`` names the limit that fired.
 
 Cancellation
 ~~~~~~~~~~~~
