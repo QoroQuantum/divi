@@ -1635,6 +1635,8 @@ class SQDState:
             Hamiltonian, ``H + lambda (S^2 - S(S+1))^2``, plus the solve's
             ``constant``; not ``<H>``, and not a variational bound. LASSQD
             reports energies from the RDMs instead.
+        bare_energy: ``<H>`` of the state plus the solve's ``constant``,
+            without the penalty.
         spin_square: ``<S^2>`` of the state, without the penalty.
         amplitudes: Coefficients, ``amplitudes[i, j]`` belonging to the
             determinant pairing the result's ``strings_alpha[i]`` with its
@@ -1644,6 +1646,7 @@ class SQDState:
     multiplicity: int
     index: int
     penalised_energy: float
+    bare_energy: float
     spin_square: float
     amplitudes: np.ndarray
 
@@ -2157,6 +2160,7 @@ class SQDSolver:
                         multiplicity=multiplicity,
                         index=index,
                         penalised_energy=float(values[index] + constant),
+                        bare_energy=float(vector @ (h_proj @ vector) + constant),
                         spin_square=float(vector @ (s2_proj @ vector)),
                         amplitudes=vector.reshape(
                             len(strings_alpha), len(strings_beta)

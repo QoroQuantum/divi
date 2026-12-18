@@ -974,6 +974,7 @@ def collapsed_round(exact_sampler_lassqd, mocker):
                     multiplicity=abs(spec.n_alpha - spec.n_beta) + 1,
                     index=0,
                     penalised_energy=0.0,
+                    bare_energy=0.0,
                     spin_square=0.0,
                     amplitudes=np.array([[1.0]]),
                 ),

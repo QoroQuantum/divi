@@ -285,6 +285,7 @@ def unresolved_state_warnings(dummy_expval_backend, mocker):
                     multiplicity=1,
                     index=index,
                     penalised_energy=0.0,
+                    bare_energy=0.0,
                     spin_square=spin_square,
                     amplitudes=np.array([[1.0]]),
                 )

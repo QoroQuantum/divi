@@ -1971,6 +1971,29 @@ def test_symmetrize_spin_pools_the_sectors_together():
     assert set(merged.subspace) == {"1001", "1010", "0101", "0110"}
 
 
+def test_bare_energy_leaves_out_the_spin_penalty():
+    """The lone open-shell determinant "1001" is half singlet, half triplet
+    (``<S^2> = 1``), so the singlet penalty adds ``lambda`` on top of its
+    ``<H> = -1.5``; the bare energy is ``<H>`` alone."""
+    n_orb = 2
+    result = _solver(
+        n_orb,
+        1,
+        1,
+        n_batches=1,
+        batch_size=4,
+        n_recovery_iterations=1,
+        lambda_penalty=0.5,
+        include_reference=False,
+        symmetrize_spin=False,
+    ).solve({"1001": 1.0}, np.diag([-1.0, -0.5]), np.zeros((n_orb,) * 4))
+
+    (state,) = result.states
+    assert state.spin_square == pytest.approx(1.0)
+    assert state.bare_energy == pytest.approx(-1.5)
+    assert state.penalised_energy == pytest.approx(-1.0)
+
+
 def test_symmetrize_spin_is_inactive_on_a_polarized_fragment():
     """Exchanging the sectors is not a symmetry at unequal electron counts, so the
     flag must be ignored rather than merge pools."""
@@ -2049,7 +2072,7 @@ def test_spin_closure_pools_the_sectors_under_symmetrize_spin():
         spin_closure=True,
     )
     result = SQDResult(
-        states=(SQDState(1, 0, 0.0, 0.0, np.ones((1, 1))),),
+        states=(SQDState(1, 0, 0.0, 0.0, 0.0, np.ones((1, 1))),),
         strings_alpha=("1100",),
         strings_beta=("0011",),
     )
@@ -2206,6 +2229,7 @@ def test_batch_occupancy_is_the_eigenvector_weighted_occupation():
     np.testing.assert_allclose(occupancy, expected, atol=1e-12)
 
 
+@pytest.mark.parametrize("energy", ["penalised_energy", "bare_energy"])
 @pytest.mark.parametrize(
     "n_alpha, n_beta, states",
     [
@@ -2214,10 +2238,11 @@ def test_batch_occupancy_is_the_eigenvector_weighted_occupation():
     ],
 )
 def test_requested_states_reproduce_fci_per_multiplicity_on_a_complete_subspace(
-    n_alpha, n_beta, states
+    n_alpha, n_beta, states, energy
 ):
     """With every determinant in the subspace, each multiplicity's roots are the
-    exact FCI roots of that spin, in one solve over one subspace."""
+    exact FCI roots of that spin, in one solve over one subspace; their spin is
+    exact, so the penalty vanishes and both energies match FCI."""
     one_body, two_body, n_orb, constant = _h4_integrals()
     expected = fci_roots_by_multiplicity(one_body, two_body, n_alpha, n_beta, constant)
 
@@ -2237,9 +2262,7 @@ def test_requested_states_reproduce_fci_per_multiplicity_on_a_complete_subspace(
         constant=constant,
     )
 
-    assert_roots_match(
-        result.states, expected, states, energy=attrgetter("penalised_energy")
-    )
+    assert_roots_match(result.states, expected, states, energy=attrgetter(energy))
 
 
 @pytest.mark.parametrize(
@@ -2482,7 +2505,7 @@ def test_batches_are_ranked_on_the_sum_over_states(mocker):
         return (
             SQDResult(
                 states=tuple(
-                    SQDState(1, index, energy, 0.0, np.array([[1.0]]))
+                    SQDState(1, index, energy, energy, 0.0, np.array([[1.0]]))
                     for index, energy in enumerate(energies)
                 ),
                 strings_alpha=("10",),
