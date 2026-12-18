@@ -16,7 +16,7 @@ import requests
 from divi.exceptions import ExecutionCancelledError
 
 from ._base import AsyncJobBackend, CircuitRunner, ExecutionResult
-from ._job_status import QoroJobError
+from ._job_status import QoroJobError, UnknownJobStatusError
 
 logger = logging.getLogger(__name__)
 
@@ -104,10 +104,11 @@ def _cancel_job_best_effort(
 def _cancel_job_on_abort(
     backend: CircuitRunner, execution_result: ExecutionResult | None
 ):
-    """Cancel the job if the block raises anything except a terminal ``QoroJobError``."""
+    """Cancel the job if the block raises anything except a terminal ``QoroJobError``
+    or an ``UnknownJobStatusError``."""
     try:
         yield
-    except QoroJobError:
+    except (QoroJobError, UnknownJobStatusError):
         raise
     except BaseException:
         _cancel_job_best_effort(backend, execution_result)

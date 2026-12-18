@@ -44,6 +44,7 @@ from divi.backends._job_status import (
     JobFailedError,
     JobStatus,
     JobTimedOutError,
+    UnknownJobStatusError,
 )
 from divi.backends._pauli_serde import compress_ham_ops, compress_text, pad_ham_ops
 from divi.backends._results_processing import (
@@ -252,6 +253,17 @@ class MaxRetriesReachedError(Exception):
             f"Maximum retries reached: {retries} retries attempted for job {job_id}"
         )
         super().__init__(self.message)
+
+
+def _read_job_status(job_id: str, body: dict) -> JobStatus:
+    """The status in a job-status response ``body``.
+
+    Raises:
+        UnknownJobStatusError: If this version of Divi does not know it.
+    """
+    if (status := JobStatus.coerce(body["status"])) is None:
+        raise UnknownJobStatusError(job_id, body["status"])
+    return status
 
 
 _DEFAULT_SIMULATOR_CLUSTER = SimulatorCluster(name="qoro_maestro")
@@ -1272,7 +1284,8 @@ class QoroService(AsyncJobBackend):
         the first Ctrl+C ends the wait with
         :class:`~divi.exceptions.ExecutionCancelledError`. With
         ``cancel_on_abort`` the remote job is also cancelled if the wait ends
-        for any reason except the job itself finishing. The terminal-status
+        for any reason except the job itself finishing or reporting a status
+        Divi does not know. The terminal-status
         errors carry the service's reason, when it gives one, as ``detail``
         and ``code``.
 
@@ -1307,6 +1320,8 @@ class QoroService(AsyncJobBackend):
             JobCancelledError: If the scheduler reports ``CANCELLED``.
             InsufficientCreditsError: If the job lacks execution credits.
             JobTimedOutError: If the server-side execution deadline expires.
+            UnknownJobStatusError: If the service reports a status this
+                version of Divi does not know; the job is not cancelled.
             MaxRetriesReachedError: If the service's ``max_retries`` polling
                 attempts pass without a terminal status.
         """
@@ -1314,7 +1329,7 @@ class QoroService(AsyncJobBackend):
 
         if not loop_until_complete:
             response = self._make_request("get", f"job/{job_id}/status/", timeout=200)
-            return JobStatus(response.json()["status"])
+            return _read_job_status(job_id, response.json())
 
         owns_event = cancellation_event is None
         event = Event() if owns_event else cancellation_event
@@ -1368,7 +1383,7 @@ class QoroService(AsyncJobBackend):
                         "get", f"job/{job_id}/status/", timeout=200
                     )
                     body = response.json()
-                    status = JobStatus(body["status"])
+                    status = _read_job_status(job_id, body)
 
                     if status is JobStatus.COMPLETED:
                         return status

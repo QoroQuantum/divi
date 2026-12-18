@@ -12,7 +12,12 @@ from http import HTTPStatus
 import pytest
 import requests
 
-from divi.backends import AsyncJobBackend, ExecutionResult, JobFailedError
+from divi.backends import (
+    AsyncJobBackend,
+    ExecutionResult,
+    JobFailedError,
+    UnknownJobStatusError,
+)
 from divi.backends._cancellation import (
     _cancel_job_best_effort,
     _cancel_job_on_abort,
@@ -138,12 +143,19 @@ class TestCancelJobOnAbort:
 
         backend.cancel_job.assert_called_once_with(result)
 
-    def test_leaves_a_terminal_job_error_alone(self, mocker):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(JobFailedError("job_x"), id="terminal"),
+            pytest.param(UnknownJobStatusError("job_x", "NEWER_STATE"), id="unknown"),
+        ],
+    )
+    def test_leaves_a_job_that_was_not_aborted_alone(self, mocker, error):
         backend = mocker.Mock(spec=AsyncJobBackend)
 
-        with pytest.raises(JobFailedError):
+        with pytest.raises(type(error)):
             with _cancel_job_on_abort(backend, ExecutionResult(job_id="job_x")):
-                raise JobFailedError("job_x")
+                raise error
 
         backend.cancel_job.assert_not_called()
 

@@ -13,6 +13,7 @@ __all__ = [
     "JobStatus",
     "JobTimedOutError",
     "QoroJobError",
+    "UnknownJobStatusError",
 ]
 
 
@@ -139,3 +140,22 @@ class JobTimedOutError(QoroJobError):
 
     status = JobStatus.TIMED_OUT
     reason = "timed out during execution"
+
+
+class UnknownJobStatusError(Exception):
+    """The Qoro Service reported a job status this version of Divi does not know."""
+
+    job_id: str
+    """Identifier of the polled job."""
+
+    status: object
+    """The status as the Qoro Service reported it."""
+
+    def __init__(self, job_id: str, status: object):
+        self.job_id = job_id
+        self.status = status
+        super().__init__(
+            f"Qoro job {job_id} reported status {status!r}, which this version of "
+            "Divi does not know: the Qoro Service is newer than it. The job was not "
+            "cancelled. Upgrade with `pip install --upgrade qoro-divi`."
+        )

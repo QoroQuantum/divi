@@ -19,6 +19,7 @@ from ._job_status import (
     JobStatus,
     JobTimedOutError,
     QoroJobError,
+    UnknownJobStatusError,
 )
 from ._results_processing import convert_counts_to_probs
 from ._systems import QPU, QPUSystem, SimulatorCluster
@@ -57,6 +58,7 @@ __all__ = [
     "QoroService",
     "QoroJobError",
     "SimulatorCluster",
+    "UnknownJobStatusError",
     "convert_counts_to_probs",
     "create_backend_from_properties",
     "normalise_circuit_batch",

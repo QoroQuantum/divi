@@ -41,6 +41,7 @@ from divi.backends import (
     QoroService,
     QPUSystem,
     SimulatorCluster,
+    UnknownJobStatusError,
 )
 from divi.backends._pauli_serde import compress_ham_ops, compress_text
 from divi.backends._saved_defaults import save_defaults
@@ -238,6 +239,36 @@ class TestQoroJobStatusAPI:
 
         assert exc_info.value.job_id == "failed-job"
         assert exc_info.value.status == JobStatus(status)
+
+    @pytest.mark.parametrize("loop_until_complete", [False, True])
+    def test_a_status_divi_does_not_know_raises_and_leaves_the_job_running(
+        self, mocker, qoro_service_factory, loop_until_complete
+    ):
+        service = qoro_service_factory(auth_token="test_token")
+        response = mocker.Mock()
+        response.json.return_value = {"status": "NEWER_STATE"}
+        mocker.patch.object(service, "_make_request", return_value=response)
+        cancel_spy = mocker.patch.object(service, "cancel_job")
+
+        with pytest.raises(
+            UnknownJobStatusError,
+            match=exact_match(
+                "Qoro job new-job reported status 'NEWER_STATE', which this version "
+                "of Divi does not know: the Qoro Service is newer than it. The job "
+                "was not cancelled. Upgrade with `pip install --upgrade qoro-divi`."
+            ),
+        ) as exc_info:
+            service.poll_job_status(
+                make_execution_result(job_id="new-job"),
+                loop_until_complete=loop_until_complete,
+                verbose=False,
+            )
+
+        assert (exc_info.value.job_id, exc_info.value.status) == (
+            "new-job",
+            "NEWER_STATE",
+        )
+        cancel_spy.assert_not_called()
 
     @pytest.mark.parametrize(
         ("error", "code", "message"),
