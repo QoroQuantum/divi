@@ -9,20 +9,8 @@ subclasses and work with the same ``QAOA`` constructor described in
 ``encoding="one_hot"``, they implement the
 **Constraint-Enhanced QAOA** (CE-QAOA) protocol [#onah2025]_, which uses
 block one-hot encoding with W-state initialisation and an XY mixer, which keep
-the state inside the block one-hot subspace.
-
-CE-QAOA Components
-------------------
-
-CE-QAOA co-designs the encoding, initial state, and mixer:
-
-- **W-state initialisation**: starts each qubit block in a uniform
-  superposition over one-hot basis states (exactly one excitation per block).
-- **XY mixer**: all-to-all XY coupling within each block swaps
-  excitations without creating or destroying them, preserving the
-  one-hot constraint of every block.
-- **Reduced phase operator**: the constraint a block enforces is not
-  penalised; the remaining constraints are.
+the state inside the block one-hot subspace. The phase operator is reduced: it
+penalises only the constraints a block does not enforce.
 
 Travelling Salesman Problem (TSP)
 ---------------------------------

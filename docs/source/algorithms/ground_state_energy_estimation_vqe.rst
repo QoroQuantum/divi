@@ -50,7 +50,9 @@ Divi accepts the problem in the ecosystem where it already lives:
 
 Both classes live in ``divi.qprog.problems``. Install PennyLane
 integrations with ``pip install "qoro-divi[pennylane]"`` or PySCF/OpenFermion
-integrations with ``pip install "qoro-divi[chem]"``.
+integrations with ``pip install "qoro-divi[chem]"``. To place an OpenFermion
+operator on a wider register, convert it with
+:func:`~divi.hamiltonians.qubit_operator_to_spo`.
 
 This page covers single-instance ground-state energy estimation with
 :class:`~divi.qprog.algorithms.VQE`, ansätze grown by
@@ -107,31 +109,6 @@ Qubit ``2p`` is the alpha spin-orbital of spatial orbital ``p`` and qubit
 molecule, the total energy. On a sampling backend it is the lowest of many noisy
 estimates, so it can sit below the true energy at ``best_params``; see
 :ref:`analytic-vs-sampling`.
-
-PySCF and OpenFermion Inputs
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Divi does not require converting between PennyLane, PySCF and OpenFermion
-inputs before building a problem for :class:`~divi.qprog.algorithms.VQE`; PySCF
-molecules go straight to
-:meth:`~divi.qprog.problems.MolecularProblem.from_molecule`. Open-shell
-molecules go through
-:meth:`~divi.qprog.problems.MolecularProblem.from_casci` (below), or through
-:doc:`localized_active_space_sqd`, whose constructor accepts them directly.
-
-An OpenFermion ``QubitOperator`` is converted explicitly and wrapped in a
-:class:`~divi.qprog.problems.HamiltonianProblem`:
-
-.. skip: next
-
-.. code-block:: python
-
-   from openfermion import QubitOperator
-   from divi.hamiltonians import qubit_operator_to_spo
-   from divi.qprog.problems import HamiltonianProblem
-   qop = QubitOperator("Z0 Z1", 1.0) + QubitOperator("X0", 0.5)
-   ham = qubit_operator_to_spo(qop, n_qubits=4)
-   problem = HamiltonianProblem(ham)
 
 Open-Shell Molecules
 ^^^^^^^^^^^^^^^^^^^^
@@ -198,11 +175,8 @@ non-chemistry ansatz such as
 Initial Parameters
 ^^^^^^^^^^^^^^^^^^
 
-An ansatz whose ``starts_at_reference_state`` attribute is ``True``, such as
-:class:`~divi.qprog.algorithms.HartreeFockAnsatz`, starts at its reference
-state, so the energy starts at the Hartree-Fock energy; every other ansatz
-starts from random parameters. Pass ``initial_params`` to ``run()`` to
-warm-start; see :doc:`../execution_workflows/core_concepts`.
+Chemistry ansätze start at their reference state; see
+:ref:`variational-run-controls`.
 
 Initial State
 ^^^^^^^^^^^^^
@@ -259,9 +233,8 @@ PySCF Active-Space Solver
    casscf.kernel()
    print(f"CASSCF energy: {casscf.e_tot:.6f} Ha")
 
-The solver finds one state, needs restricted integrals, and cannot serve
-methods that read the CI vector directly, such as NEVPT2; single-fragment
-:doc:`localized_active_space_sqd` provides NEVPT2.
+The solver targets one state on restricted integrals. For NEVPT2, which reads
+the CI vector directly, use single-fragment :doc:`localized_active_space_sqd`.
 
 Custom Ansätze
 --------------
@@ -458,34 +431,8 @@ against the bond-modifier axis.
 
 .. tip::
 
-   On a sampling backend, ``grouping_strategy`` controls how a multi-term
-   Hamiltonian is measured. See :ref:`measuring-observables` for every option.
-
-Spending Shots Where They Matter
---------------------------------
-
-Continuing from the sweep setup above, ``shot_distribution="weighted"``
-allocates the total budget by group weight:
-
-.. code-block:: python
-
-   from divi.qprog.algorithms import VQE
-   from divi.qprog.problems import MolecularProblem
-   from divi.backends import MaestroSimulator
-
-   problem = MolecularProblem.from_molecule(mol)
-   vqe = VQE(
-       problem,
-       ansatz=UCCSDAnsatz(),
-       optimizer=mc_optimizer,
-       backend=MaestroSimulator(force_sampling=True, shots=2000),
-       grouping_strategy="qwc",
-       shot_distribution="weighted",  # allocate shots by group weight
-   )
-
-``shot_distribution`` only takes effect on a sampling backend, which is why the
-example sets ``force_sampling=True``; see :ref:`analytic-vs-sampling`.
-:ref:`adaptive-shot-allocation` lists every strategy.
+   ``grouping_strategy`` and ``shot_distribution`` control measurement on a
+   sampling backend; see :ref:`measuring-observables`.
 
 Next Steps
 ----------

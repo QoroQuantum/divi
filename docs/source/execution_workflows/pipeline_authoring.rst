@@ -353,7 +353,7 @@ from these pieces.
 
 .. _custom-program-dry-run:
 
-``dry_run()`` reports only the routines a program *registers* through
+``dry_run()`` reports the routines a program *registers* through
 ``_preprocessors()``. Calling :meth:`~divi.qprog.QuantumProgram.evaluate` with an
 ad-hoc preprocessor registers nothing, so a custom program that only does that
 returns ``{}``. To make a routine previewable, add it to ``_preprocessors()``:

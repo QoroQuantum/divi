@@ -7,20 +7,8 @@ interruptions, inspect intermediate progress, or raise ``max_iterations`` after
 a reload. It covers both individual
 :class:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm`
 runs and complete :class:`~divi.qprog.ensembles.ProgramEnsemble` workflows.
-
-Overview
---------
-
-On each checkpoint, Divi writes **program** state and **optimizer** state. That enables you to:
-
-- **Resume interrupted runs** — continue from the last saved iteration
-- **Debug** — inspect intermediate parameters and losses on disk
-- **Chunk long jobs** — stop and restart without re-running from scratch
-- **Raise iteration caps** — increase ``max_iterations`` after :meth:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm.load_state`
-- **Resume ensemble rounds** — restore workflow state, accounting, and eligible
-  child optimizers without repeating completed rounds
-
-Checkpointing needs an optimizer that can restore its state, that is, a
+Each checkpoint writes program and optimizer state, so checkpointing needs an
+optimizer that can restore its state, that is, a
 :class:`~divi.qprog.optimizers.CheckpointableOptimizer` subclass.
 
 Basic Usage
@@ -116,32 +104,8 @@ The limit applies to each checkpoint folder separately: per depth for ``Iterativ
 Auto-Generated Checkpoint Directories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-To have Divi pick a timestamped checkpoint directory:
-
-.. invisible-code-block: python
-
-   vqe = VQE(problem, ansatz=HartreeFockAnsatz(), n_layers=2,
-             max_iterations=10, optimizer=MonteCarloOptimizer(), backend=MaestroSimulator())
-
-.. code-block:: python
-
-   # Creates a directory like "checkpoint_20250115_143022_123456"
-   config = CheckpointConfig.with_timestamped_dir()
-   vqe.run(checkpoint_config=config)
-
-Or with a checkpoint interval:
-
-.. invisible-code-block: python
-
-   # Both examples can start within the same second, i.e. in the same directory.
-   shutil.rmtree(config.checkpoint_dir)
-   vqe = VQE(problem, ansatz=HartreeFockAnsatz(), n_layers=2,
-             max_iterations=10, optimizer=MonteCarloOptimizer(), backend=MaestroSimulator())
-
-.. code-block:: python
-
-   config = CheckpointConfig.with_timestamped_dir(checkpoint_interval=5)
-   vqe.run(checkpoint_config=config)
+``CheckpointConfig.with_timestamped_dir()`` picks a timestamped directory under
+the working directory.
 
 Loading and Resuming
 --------------------
@@ -165,7 +129,12 @@ To resume from a checkpoint, use :meth:`~divi.qprog.variational_quantum_algorith
    vqe_resumed.max_iterations = 20  # Set new target
    vqe_resumed.run()
 
-**Important**: Checkpoints store **runtime state**, not the problem configuration, so you must provide the original constructor arguments (problem, ansatz, etc.). A QAOA run with a ``cost_scale_fn`` resumes only with the same function. A resumed run keeps checkpointing into the original directory.
+.. important::
+
+   Checkpoints store **runtime state**. Pass the original constructor arguments
+   (problem definition, ansatz, etc.) to ``load_state``. A QAOA run with a
+   ``cost_scale_fn`` resumes only with the same function. A resumed run keeps
+   checkpointing into the original directory.
 
 Loading Specific Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -198,103 +167,13 @@ constructor defines the workflow and problem configuration. See
 eligibility, custom workflow-state hooks, and safety constraints, and
 :ref:`ensemble-checkpoint-layout` for the on-disk layout.
 
-Complete Example: :class:`~divi.qprog.algorithms.QAOA` with Checkpointing
---------------------------------------------------------------------------
-
-Here's a complete example showing checkpointing with :class:`~divi.qprog.algorithms.QAOA`:
-
-.. code-block:: python
-
-   import networkx as nx
-   from pathlib import Path
-   from divi.qprog.algorithms import QAOA
-   from divi.qprog.problems import MaxCliqueProblem
-   from divi.qprog.checkpointing import CheckpointConfig
-   from divi.qprog.optimizers import PymooOptimizer, PymooMethod
-   from divi.backends import MaestroSimulator
-
-   # Create problem
-   G = nx.bull_graph()
-   checkpoint_dir = Path("qaoa_checkpoints")
-
-   # Initial run - first half
-   qaoa1 = QAOA(
-       MaxCliqueProblem(G),
-       n_layers=2,
-       optimizer=PymooOptimizer(method=PymooMethod.CMAES, population_size=10),
-       max_iterations=10,
-       backend=MaestroSimulator(),
-   )
-
-   # Run with checkpointing
-   qaoa1.run(checkpoint_config=CheckpointConfig(checkpoint_dir=checkpoint_dir))
-
-   # Later: Resume from checkpoint
-   qaoa2 = QAOA.load_state(
-       checkpoint_dir=checkpoint_dir,
-       backend=MaestroSimulator(),
-       problem=MaxCliqueProblem(G),  # Must provide original problem
-       n_layers=2,
-   )
-
-   # Continue optimization
-   qaoa2.max_iterations = 20  # Raise the cumulative target beyond the saved run
-   qaoa2.run()
-
-   # Access results
-   print(f"Best loss: {qaoa2.best_loss}")
-   best = qaoa2.get_top_solutions(n=1, include_decoded=True)[0]
-   print(f"Solution: {best.decoded}")
-
 Managing Checkpoints
 --------------------
 
-Listing Checkpoints
-^^^^^^^^^^^^^^^^^^^
-
-List the checkpoints in a directory, sorted by iteration:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.checkpointing import list_checkpoints
-
-   checkpoints = list_checkpoints(Path("my_checkpoints"))
-   for checkpoint in checkpoints:
-       print(f"Iteration {checkpoint.iteration}: {checkpoint.path}")
-       print(f"  Saved: {checkpoint.timestamp}")
-       print(f"  Size: {checkpoint.size_bytes / 1024:.2f} KB")
-       print(f"  Valid: {checkpoint.is_valid}")
-
-Finding the Latest Checkpoint
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Get the path to the latest valid checkpoint:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.checkpointing import get_latest_checkpoint
-
-   latest = get_latest_checkpoint(Path("my_checkpoints"))
-   if latest:
-       print(f"Latest checkpoint: {latest}")
-
-Cleaning Up Old Checkpoints
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Remove old checkpoints, keeping only the most recent N complete ones:
-
-.. skip: next
-
-.. code-block:: python
-
-   from divi.qprog.checkpointing import cleanup_old_checkpoints
-
-   # Keep only the 5 most recent checkpoints
-   cleanup_old_checkpoints(Path("my_checkpoints"), keep_last_n=5)
+:func:`~divi.qprog.checkpointing.list_checkpoints`,
+:func:`~divi.qprog.checkpointing.get_latest_checkpoint` and
+:func:`~divi.qprog.checkpointing.cleanup_old_checkpoints` inspect and prune a
+checkpoint directory.
 
 Checkpoint Structure
 --------------------
@@ -348,40 +227,14 @@ has the standalone layout. ``round_completion.json`` marks a completed round.
 Error Handling
 --------------
 
-Missing and damaged checkpoints raise
-:class:`~divi.qprog.checkpointing.CheckpointNotFoundError` and
-:class:`~divi.qprog.checkpointing.CheckpointCorruptedError`:
+A missing or damaged checkpoint raises
+:class:`~divi.qprog.checkpointing.CheckpointNotFoundError` or
+:class:`~divi.qprog.checkpointing.CheckpointCorruptedError`.
 
-.. skip: next
+Compatibility
+-------------
 
-.. code-block:: python
-
-   from pathlib import Path
-
-   from divi.qprog.algorithms import VQE, HartreeFockAnsatz
-   from divi.qprog.checkpointing import (
-       CheckpointCorruptedError,
-       CheckpointNotFoundError,
-   )
-   from divi.backends import MaestroSimulator
-
-   try:
-       vqe = VQE.load_state(
-           Path("my_checkpoints"),
-           backend=MaestroSimulator(),
-           problem=problem,
-           ansatz=HartreeFockAnsatz(),
-           n_layers=2,
-       )
-   except CheckpointNotFoundError as e:
-       print(f"Checkpoint not found: {e}")
-   except CheckpointCorruptedError as e:
-       print(f"Checkpoint corrupted: {e}")
-
-Limitations
------------
-
-- Checkpoints are **not portable** across different Python versions or library versions
+Load a checkpoint with the Python and library versions that wrote it.
 
 Next Steps
 ----------

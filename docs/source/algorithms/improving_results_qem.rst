@@ -26,9 +26,11 @@ subclass :class:`~divi.circuits.qem.QEMProtocol` for custom mitigation; see
    * - QuEPP
      - Path count × twirls, plus the target circuit
 
-:meth:`~divi.qprog.QuantumProgram.dry_run` shows structural circuit expansion;
-it cannot predict the number of shots needed to reach a particular statistical
-error bar.
+:meth:`~divi.qprog.QuantumProgram.dry_run` shows structural circuit expansion,
+including QEM paths, Clifford simulations and twirl fan-out, and the configured
+shots; :attr:`~divi.pipeline.DryRunReport.total_shots` gives the full shot cost.
+The shots a target error bar needs depend on the run. See :ref:`dry-run` for the
+report contract and its limits.
 
 Zero Noise Extrapolation (ZNE)
 ------------------------------
@@ -142,17 +144,9 @@ ZNE vs QuEPP
      - No
      - Yes (used for classical simulation)
 
-**Readout error.** Divi has no dedicated readout-error correction. ZNE scales
-noise by folding gates and leaves the final measurement unchanged. A custom
-:class:`~divi.circuits.qem.QEMProtocol` can add a readout step in its
-``expand`` and ``reduce``.
-
-Estimating Circuit Cost with Dry Run
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``format_dry_run(program.dry_run())`` shows QEM paths, Clifford simulations,
-and twirl fan-out; use :attr:`~divi.pipeline.DryRunReport.total_shots` for the
-full shot cost. See :ref:`dry-run` for the report contract and its limits.
+**Readout error.** ZNE scales noise by folding gates and leaves the final
+measurement unchanged. A custom :class:`~divi.circuits.qem.QEMProtocol` can add
+a readout-correction step in its ``expand`` and ``reduce``.
 
 Signal Destruction and Automatic Fallback
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -230,13 +224,6 @@ says why.
 A sampled noise model whose shots share noise realisations makes the
 counts-based variance optimistic; see
 :attr:`~divi.backends.MaestroConfig.noise_realizations`.
-
-Performance Considerations
---------------------------
-
-- **QuEPP**: Cost grows with path count (Monte Carlo budget or exhaustive
-  enumeration), twirls, and circuit size.
-- **Budget**: Mitigation increases total shots or circuit evaluations.
 
 .. _qem-multi-observable:
 

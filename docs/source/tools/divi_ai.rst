@@ -25,15 +25,6 @@ Installation
 If installation fails due to ``llama-cpp-python``, see
 :ref:`Troubleshooting <divi-ai-troubleshooting>` below.
 
-.. _choosing-a-model:
-
-Choosing a Model
-----------------
-
-On first launch, an interactive selector lists the available models with their
-download size and estimated RAM use, and marks the ones that fit your system.
-Run ``divi-ai --reselect-model`` to see the current list again.
-
 First Launch
 ------------
 
@@ -43,8 +34,9 @@ First Launch
 
 On the first run:
 
-1. The interactive model selector opens (arrow keys to navigate, Enter to
-   confirm).
+1. The interactive model selector opens, listing each model's download size and
+   estimated RAM use and marking those that fit your system (arrow keys to
+   navigate, Enter to confirm).
 2. The selected generation model and the retrieval embedding model are cached.
    The first question may also download the relevance model. Keep the machine
    online until the first question completes successfully.

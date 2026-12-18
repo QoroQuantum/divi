@@ -19,7 +19,7 @@ messages are unaffected.
 
 .. _reporting-without-a-terminal:
 
-The live progress view renders only in a terminal or Jupyter. In batch jobs and
+The live progress view renders in a terminal or Jupyter. In batch jobs and
 CI, ``enable_logging()`` writes run output to the log instead. Start and finish
 log at ``INFO``; per-iteration progress, and in ensembles every update between,
 at ``DEBUG``.

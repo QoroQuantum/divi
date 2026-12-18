@@ -30,8 +30,7 @@ Or from source:
 The core install covers local simulation with
 :class:`~divi.backends.MaestroSimulator`, cloud execution via
 :class:`~divi.backends.QoroService`, VQE and QAOA, program ensembles, circuit
-pipelines, and every optimiser except
-:class:`~divi.qprog.optimizers.PymooOptimizer`.
+pipelines, and every optimiser.
 
 .. _optional-extras:
 
@@ -117,9 +116,8 @@ Working from a source checkout with uv, the equivalents are:
 Missing an Extra
 ----------------
 
-A missing dependency surfaces when you first reach for the feature rather than
-at ``import divi``. The ``ImportError`` names the feature and the command that
-fixes it.
+Divi checks an optional dependency when you first use its feature. The
+``ImportError`` names the feature and the command that installs it.
 
 Nightly Builds
 --------------

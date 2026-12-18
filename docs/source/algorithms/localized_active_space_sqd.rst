@@ -19,8 +19,8 @@ The cycle repeats until the total energy converges.
 
 LASSQD requires the ``chem`` extra: ``pip install qoro-divi[chem]``. Build its
 input with :meth:`~divi.qprog.problems.MolecularProblem.from_molecule`, passed
-a PySCF ``gto.Mole`` or restricted mean-field object. Unlike
-:class:`~divi.qprog.algorithms.VQE`, LASSQD also takes open-shell molecules.
+a PySCF ``gto.Mole`` or restricted mean-field object. LASSQD also takes
+open-shell molecules.
 
 :class:`~divi.qprog.ensembles.lassqd.LASSQD` subclasses
 :class:`~divi.qprog.ensembles.ProgramEnsemble`; multi-round execution, progress

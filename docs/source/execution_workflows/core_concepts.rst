@@ -16,7 +16,7 @@ they execute:
      - This page and the algorithm guides
    * - Pipeline
      - Expands specifications into circuit work, executes it, and reduces raw
-       results.
+       results. :class:`~divi.circuits.MetaCircuit` is Divi's logical circuit IR.
      - :doc:`pipelines`
    * - Backend runner
      - Submits circuit batches to a local simulator, cloud simulator, or
@@ -24,7 +24,7 @@ they execute:
      - :doc:`backends`
 
 This page covers the shared program lifecycle and result model. Specialist
-configuration belongs in the linked guides rather than being repeated here.
+configuration lives in the linked guides.
 
 .. note::
    For complete API documentation of all properties and methods, see :doc:`../api_reference/qprog/index`.
@@ -65,8 +65,8 @@ Every variational quantum program in Divi follows a consistent lifecycle:
 
 .. note::
    Internally, steps 2–5 are orchestrated by a **circuit pipeline** that uses an
-   *expand → execute → reduce* pattern. Built-in algorithms do not require
-   direct interaction with the pipeline. See :doc:`pipelines`.
+   *expand → execute → reduce* pattern. Built-in algorithms build and drive the
+   pipeline for you; see :doc:`pipelines`.
 
 ``run()`` owns expansion through optimisation; see
 :meth:`~divi.qprog.VariationalQuantumAlgorithm.run`. Algorithm pages provide
@@ -212,29 +212,6 @@ Sampled runs draw randomness in three places, each seeded separately:
 
 A reproducible sampled run therefore sets both the program seed and the backend
 seed.
-
-Circuit Architecture
---------------------
-
-A :class:`~divi.circuits.MetaCircuit` is Divi’s logical circuit representation.
-PennyLane, Qiskit, Hamiltonian, and existing-circuit specification stages
-produce MetaCircuit batches; the pipeline binds parameters, expands measurement
-or mitigation variants, and lowers the final batch to executable OpenQASM.
-
-Bring an existing PennyLane or Qiskit circuit through
-:class:`~divi.qprog.algorithms.CustomVQA`; see :doc:`framework_integration`.
-For standalone pipelines, custom specification stages, or other extension work,
-see :doc:`pipeline_authoring`.
-
-Backend Abstraction
--------------------
-
-Every execution target implements :class:`~divi.backends.CircuitRunner`.
-Programs communicate with that interface through their pipelines, so changing
-from a local simulator to a cloud runner does not change algorithm logic. See
-:doc:`backends` for backend selection, direct submission, noise, and job
-configuration.
-
 
 Next Steps
 ----------

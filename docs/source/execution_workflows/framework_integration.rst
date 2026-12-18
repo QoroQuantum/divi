@@ -8,10 +8,6 @@ covers how external circuits enter Divi and how to wrap your own circuit as an
 optimisable program — including QML-style data binding for quantum neural
 networks.
 
-.. note::
-   For the logical circuit IR these inputs are converted into, see the
-   :class:`~divi.circuits.MetaCircuit` discussion in :doc:`core_concepts`.
-
 .. tip::
    **Two ways to do QML in Divi.** :class:`~divi.qprog.algorithms.QNN`
    (:doc:`../algorithms/quantum_neural_networks`) composes a feature map and
@@ -21,19 +17,10 @@ networks.
 How External Circuits Enter Divi
 --------------------------------
 
-Every pipeline begins with a :class:`~divi.pipeline.SpecStage` that converts a
-circuit spec into a :class:`~divi.circuits.MetaCircuit` batch. Two of these
-stages bridge directly from the major quantum frameworks:
-
-- :class:`~divi.pipeline.stages.PennyLaneSpecStage` — converts a PennyLane
-  ``QuantumScript`` or ``QNode`` into a MetaCircuit.
-- :class:`~divi.pipeline.stages.QiskitSpecStage` — converts a Qiskit
-  ``QuantumCircuit`` into a MetaCircuit.
-
-:class:`~divi.qprog.algorithms.CustomVQA`
-selects the right one based on the object you pass it, then drives the resulting
-circuit through binding, execution, and reduction — the same machinery used
-throughout Divi. For manual construction, see :doc:`pipeline_authoring`.
+``CustomVQA`` converts the circuit with
+:class:`~divi.pipeline.stages.PennyLaneSpecStage` or
+:class:`~divi.pipeline.stages.QiskitSpecStage`; see :doc:`pipeline_authoring` for
+manual pipelines.
 
 Bring Your Own Circuit with CustomVQA
 -------------------------------------

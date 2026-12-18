@@ -11,15 +11,14 @@ with Divi, and shows how to inspect a program before execution. Advanced
 extension examples are collected in :doc:`pipeline_authoring`.
 
 .. note::
-   If you are using built-in algorithms like :class:`~divi.qprog.algorithms.VQE`, :class:`~divi.qprog.algorithms.QAOA`, or :class:`~divi.qprog.algorithms.TimeEvolution` you
-   **don't need to interact with the pipeline directly** — each algorithm
-   constructs its own pipeline internally. Most of this guide is for users who
-   want to understand or inspect those internals. For extensions, continue to
+   Built-in algorithms like :class:`~divi.qprog.algorithms.VQE`,
+   :class:`~divi.qprog.algorithms.QAOA` and
+   :class:`~divi.qprog.algorithms.TimeEvolution` **build and run their own
+   pipeline**. This guide explains and inspects it; for extensions, continue to
    :doc:`pipeline_authoring`.
 
-   One section is for everyone: :ref:`dry-run` previews what any program would
-   submit before it executes a single circuit.  You do not need to understand
-   anything below to use it.
+   :ref:`dry-run` previews what any program would submit before it executes a
+   single circuit.
 
 
 How the Pipeline Works
@@ -259,13 +258,13 @@ natural-gradient optimizer, add their own pipelines to the report; see
 
 .. _what-a-dry-run-does-not-tell-you:
 
-What a Dry Run Does Not Tell You
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Scope of a Dry Run
+~~~~~~~~~~~~~~~~~~
 
-A dry run describes **pipelines**, not complete runs: it does not multiply by
-``max_iterations`` or model an optimizer's call pattern, its shot totals are
-configured budgets rather than consumption, and it checks structure, not
-numerical quality. Pass ``force_circuit_generation=True`` to
+A dry run describes one pass of each **pipeline**, with shot totals as
+configured budgets rather than consumption. It does not multiply by
+``max_iterations`` or model an optimizer's call pattern, and it checks
+structure, not numerical quality. Pass ``force_circuit_generation=True`` to
 :meth:`~divi.qprog.QuantumProgram.dry_run` for post-rewrite depth and gate
 counts under QEM or twirling.
 
@@ -280,10 +279,8 @@ the preview run the real ``expand`` and emit a
 Dry Running an Ensemble
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-A :class:`~divi.qprog.ensembles.ProgramEnsemble` previews all sub-programs after
-``create_programs()``. :func:`~divi.pipeline.format_dry_run` picks a layout by
-ensemble size, or takes ``style=``. See :ref:`ensemble-dry-run` for a runnable
-example.
+An ensemble previews every sub-program once ``create_programs()`` has built them;
+see :ref:`ensemble-dry-run`.
 
 How Existing Algorithms Build Pipelines
 ---------------------------------------
@@ -305,15 +302,6 @@ For the hooks that define these pieces, see
 ``ParameterBindingStage`` runs last by default, so structural stages process the
 symbolic circuit once. :class:`~divi.circuits.quepp.QuEPP` with
 ``sampling="exhaustive"`` binds first instead.
-
-
-Extending Pipelines
--------------------
-
-To build custom algorithms, standalone pipelines, or stages, continue to
-:doc:`pipeline_authoring`. That guide owns the extension contracts and complete
-authoring examples; this page stays focused on understanding and inspecting
-execution.
 
 
 .. _measuring-observables:

@@ -19,12 +19,11 @@ The parity encodings decode each sampled bitstring to an assignment, so
 candidates. A multi-basis encoding reads each variable as the sign of its
 expectation value instead and returns that single assignment.
 
-The parity encodings do not suit problems whose solutions set only a few
-variables to 1, such as picking :math:`K` assets out of many: each sample sets
-about half its variables whatever the parameters, so
-``feasibility="repair"`` supplies the cardinality, not the circuit. Use
-:class:`~divi.qprog.algorithms.ProgressivePCE` with its default multi-basis
-encoding instead.
+For problems whose solutions set few variables to 1, such as picking :math:`K`
+assets out of many, use :class:`~divi.qprog.algorithms.ProgressivePCE` with its
+default multi-basis encoding. A parity encoding's samples set about half their
+variables whatever the parameters, so ``feasibility="repair"`` supplies the
+cardinality, not the circuit.
 
 ``objective`` selects what is minimised:
 

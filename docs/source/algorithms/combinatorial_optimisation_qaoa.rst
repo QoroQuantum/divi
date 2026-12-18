@@ -27,11 +27,11 @@ Every problem solved with QAOA in Divi is represented as a
 interface, not on graphs, QUBOs, or routes directly.
 
 Divi ships several concrete subclasses — graph problems,
-:class:`~divi.qprog.problems.BinaryOptimizationProblem` (QUBO/HUBO), routing
-problems (:class:`~divi.qprog.problems.TSPProblem`,
-:class:`~divi.qprog.problems.CVRPProblem`), and
-:class:`~divi.qprog.problems.MaxWeightMatchingProblem` — all described in the
-sections below.
+:class:`~divi.qprog.problems.BinaryOptimizationProblem` (QUBO/HUBO), and
+:class:`~divi.qprog.problems.MaxWeightMatchingProblem` — described in the
+sections below, and routing problems
+(:class:`~divi.qprog.problems.TSPProblem`,
+:class:`~divi.qprog.problems.CVRPProblem`), described in :doc:`routing`.
 
 Custom problems provide a ``cost_hamiltonian`` (a
 :class:`~qiskit.quantum_info.SparsePauliOp`) and a ``decode_fn``; optional hooks
@@ -403,9 +403,6 @@ runs directly with QAOA:
    qaoa.run()
    best = qaoa.get_top_solutions(n=1, include_decoded=True, feasibility="filter")[0]
    print(f"Matching: {best.decoded}")
-
-By default ``get_top_solutions`` ranks samples by probability, which need not
-match energy; ``feasibility="filter"`` keeps feasible samples ranked by energy.
 
 Edge-based partitioning is enabled with ``max_edges_per_partition``:
 

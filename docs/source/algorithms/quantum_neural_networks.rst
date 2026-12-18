@@ -6,12 +6,14 @@ quantum machine learning. It trains the weights of a parameterised circuit over
 a batch of classical feature vectors. By default it minimises the expectation
 value of a chosen observable averaged across the batch (unsupervised); pass
 ``labels`` to train a **supervised** loss instead. The quick start uses this
-supervised path; unsupervised reduction is described under
-`The Observable and the Loss`_.
+supervised path. ``observable`` (default all-qubit parity), ``loss_fn`` and
+``loss_reduction`` are described on :class:`~divi.qprog.algorithms.QNN`;
+:class:`~divi.qprog.algorithms.CustomVQA`'s data-binding path takes the same
+``labels`` / ``loss_fn`` pair.
 
-Unlike :doc:`../execution_workflows/framework_integration` (where you bring your own circuit via
-:class:`~divi.qprog.algorithms.CustomVQA`), ``QNN`` **builds the circuit for
-you** from two composable pieces:
+``QNN`` **builds the circuit for you** from two composable pieces (to bring your
+own circuit, use :class:`~divi.qprog.algorithms.CustomVQA`; see
+:doc:`../execution_workflows/framework_integration`):
 
 - a :class:`~divi.qprog.algorithms.FeatureMap` — the *data* layer. It encodes
   each feature vector into circuit parameters that are bound from data, never
@@ -107,6 +109,10 @@ or your own threshold):
 The same method is available on :class:`~divi.qprog.algorithms.CustomVQA` when
 it has a data axis.
 
+For multi-class problems, train one QNN per class on ``+1`` (this class) versus
+``-1`` (all others) labels, score a batch with each via
+``predict(X, return_scores=True)``, and take the class with the highest score.
+
 Feature Maps
 ------------
 
@@ -118,67 +124,9 @@ A feature map encodes a feature vector into a parametric circuit. Built-in maps:
   Havlíček et al.; needs at least two qubits.
 
 To write your own encoding, subclass
-:class:`~divi.qprog.algorithms.FeatureMap`. Feature maps are not layered, so
-data re-uploading (interleaving encoding with trainable layers) needs your own
-circuit: use ``CustomVQA`` with data binding
-(:doc:`../execution_workflows/framework_integration`).
-
-The Observable and the Loss
----------------------------
-
-``observable`` produces one prediction per sample. It defaults to the all-qubit
-parity ``Z ⊗ Z ⊗ … ⊗ Z``, a single readout in ``[-1, 1]``; pass a
-:class:`~qiskit.quantum_info.SparsePauliOp` such as
-``SparsePauliOp.from_list([("ZI", 1.0)])`` to read a single qubit instead.
-Unsupervised mode minimises this expectation directly; supervised mode compares
-it with each label through ``loss_fn``, and ``loss_reduction`` aggregates the
-per-sample values.
-
-Supervised Loss and Readout
----------------------------
-
-With ``labels``, each sample's prediction is compared to its label by
-``loss_fn``. The default squared error with the default ``"mean"`` reduction is
-mean-squared error:
-
-.. code-block:: python
-
-   import numpy as np
-   from qiskit.circuit.library import CXGate, RYGate, RZGate
-
-   from divi.qprog.algorithms import QNN, AngleEmbedding, GenericLayerAnsatz
-   from divi.qprog.optimizers import ScipyMethod, ScipyOptimizer
-   from divi.backends import MaestroSimulator
-
-   X_train = np.array([[0.1, 0.2], [0.3, 0.5], [2.0, 2.1], [2.3, 2.4]])
-   y_train = np.array([-1.0, -1.0, 1.0, 1.0])  # one label per sample
-
-   clf = QNN(
-       n_qubits=2,
-       feature_map=AngleEmbedding(rotation="Y"),
-       ansatz=GenericLayerAnsatz(
-           gate_sequence=[RYGate, RZGate],
-           entangler=CXGate,
-           entangling_layout="linear",
-       ),
-       feature_batch=X_train,
-       labels=y_train,
-       loss_fn="squared_error",  # default; or a callable (pred, label) -> float
-       n_layers=2,
-       optimizer=ScipyOptimizer(method=ScipyMethod.COBYLA),
-       max_iterations=5,
-       backend=MaestroSimulator(),
-       seed=1997,
-   )
-   clf.run(perform_final_computation=False)
-
-For multi-class problems, train one QNN per class on ``+1`` (this class) versus
-``-1`` (all others) labels, score a batch with each via
-``predict(X, return_scores=True)``, and take the class with the highest score.
-
-:class:`~divi.qprog.algorithms.CustomVQA`'s data-binding path
-(:doc:`../execution_workflows/framework_integration`) takes the same ``labels`` /
-``loss_fn`` pair when you bring your own circuit.
+:class:`~divi.qprog.algorithms.FeatureMap`. For data re-uploading (interleaving
+encoding with trainable layers), build your own circuit with ``CustomVQA`` data
+binding (:doc:`../execution_workflows/framework_integration`).
 
 Fitted Bias
 -----------

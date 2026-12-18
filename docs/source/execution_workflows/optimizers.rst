@@ -77,21 +77,6 @@ also depends only on the ansatz, accepts any invertible ansatz, and costs a
 constant number of evaluations per step, at the price of a noisy estimate.
 Each optimizer's class documentation names its default.
 
-Program-Specific Constraints
-----------------------------
-
-- A parameter in an unsupported gate or a non-linear angle, or with
-  incommensurate frequencies, has no known frequencies and so no
-  parameter-shift rule; its program needs adjoint differentiation, SPSA or a
-  gradient-free method. QAOA's cost angles have known frequencies only under
-  exact trotterisation. Such a program raises
-  :class:`~divi.pipeline.ContractViolation`.
-- A loss computed from raw measurement counts has no gradient, so it needs a
-  gradient-free optimizer.
-- Checkpointing requires a
-  :class:`~divi.qprog.optimizers.CheckpointableOptimizer`. See
-  :doc:`resuming_long_runs`.
-
 .. _rosalin-optimizer:
 
 ROSALIN Compatibility
@@ -158,24 +143,15 @@ Pass an ``EarlyStopping`` instance to any variational algorithm:
 :class:`~divi.qprog.EarlyStopping` documents the three criteria (patience,
 gradient norm and cost variance); the first one that triggers stops the loop.
 
-After the Run
-^^^^^^^^^^^^^
+Inspecting Optimizer Results
+----------------------------
 
 After ``run()`` completes,
 :attr:`~divi.qprog.VariationalQuantumAlgorithm.stop_reason` holds the
 :class:`~divi.qprog.StopReason` that ended training, and ``optimize_result``
-records how the run ended. ``optimize_result.success`` is ``True`` only when a
-convergence test passed; spending the iterations or the shot budget, or an early
-stop on patience or ``COST_VARIANCE_SETTLED``, is not convergence, since both
-only show the loss stopped moving.
-
-Inspecting Optimizer Results
-----------------------------
-
-The loss history is described under
-:ref:`reading results <reading-results>` in core concepts. The raw result object
-returned by the underlying optimizer is available as ``optimize_result``, which
-exposes diagnostics such as:
+records how the run ended. The loss history is described under
+:ref:`reading results <reading-results>` in core concepts. ``optimize_result``
+is the raw result object returned by the underlying optimizer:
 
 - ``x`` and ``fun`` – the best parameter set and its loss
 - ``nfev`` – parameter sets whose loss was evaluated
@@ -185,18 +161,10 @@ exposes diagnostics such as:
 - ``success`` and ``message`` – whether a convergence test passed, and why the
   run ended
 
-These counts cover the latest ``run()`` alone.
-
-.. skip: next
-
-.. code-block:: python
-
-   program.run()
-
-   result = program.optimize_result
-   if result is not None:
-       print(f"Function evaluations: {result.nfev}")
-       print(f"Converged: {result.success}")
+These counts cover the latest ``run()`` alone. ``success`` is ``True`` only when
+a convergence test passed. Exhausting the iterations or the shot budget leaves
+it ``False``, as does an early stop on patience or
+``COST_VARIANCE_SETTLED``, which shows the loss stopped moving.
 
 Next Steps
 ----------

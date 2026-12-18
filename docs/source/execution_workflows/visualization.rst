@@ -6,11 +6,11 @@ variational programs. It scans the local geometry of an objective around a
 chosen parameter vector, interpolates between minima, computes curvature, and
 finds minimum-energy paths between solutions.
 
-Divi's scan API is inspired by `orqviz <https://github.com/zapata-engineering/orqviz>`_
+Divi's scan API follows the scan geometry and conventions of
+`orqviz <https://github.com/zapata-engineering/orqviz>`_
 (Zapata Engineering, Apache-2.0; see also `arXiv:2111.04695
-<https://arxiv.org/abs/2111.04695>`_), but the implementation is specific to
-Divi's program model, batching, and pipeline execution. Its scan geometry
-follows orqviz's conventions. ``divi.viz`` provides 1D, 2D, PCA and
+<https://arxiv.org/abs/2111.04695>`_) and runs on Divi's program model,
+batching and pipeline execution. ``divi.viz`` provides 1D, 2D, PCA and
 interpolation scans, Hessian eigenvalue analysis, Fourier power spectra,
 gradient overlays, 3D rendering, trajectory overlays on PCA scans, and the
 Nudged Elastic Band algorithm — all evaluated through Divi's batched cost
@@ -46,9 +46,10 @@ Scan Types
      - :class:`~divi.viz.NEBResult`
 
 Every scan function returns a result object with a ``.plot()`` method for
-quick visualisation. Two-dimensional results also have ``.plot_3d()`` for
-surface rendering. The exception is :class:`~divi.viz.HessianResult`, which
-has no ``.plot()``.
+quick visualisation. :class:`~divi.viz.Scan2DResult` and
+:class:`~divi.viz.PCAScanResult` also have ``.plot_3d()`` for matplotlib surface
+rendering and take ``show_gradients=True`` in ``.plot()`` to overlay the grid
+gradient; :class:`~divi.viz.HessianResult` has no ``.plot()``.
 
 Basic Scans
 -----------
@@ -274,33 +275,6 @@ Set ``convergence_tol`` to stop early:
 .. code-block:: python
 
    result = run_neb(program, theta_1, theta_2, convergence_tol=1e-4)
-
-3D Surface Plots
-----------------
-
-Both :class:`~divi.viz.Scan2DResult` and :class:`~divi.viz.PCAScanResult` have
-a ``plot_3d()`` method for matplotlib 3D surface rendering:
-
-.. code-block:: python
-
-   plane.plot_3d(show=True)
-
-Gradient Overlay
-----------------
-
-Pass ``show_gradients=True`` to any 2D ``.plot()`` call to overlay the gradient
-of the scanned grid:
-
-.. code-block:: python
-
-   plane.plot(show=True, show_gradients=True)
-
-Batching Behaviour
-------------------
-
-Scans evaluate all grid points in a single batched call through the program's
-existing cost pipeline, reusing the same backend, batching, and
-circuit-compilation behaviour as normal optimisation.
 
 Supported Programs
 ------------------

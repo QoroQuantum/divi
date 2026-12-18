@@ -73,8 +73,10 @@ next round can use. The loop runs in this order:
 5. ``update_state(state)`` — fold the results into the next state.
 6. Back to step 2.
 
-``create_programs`` is the only required hook; the others default to a
-single round, so a one-shot ensemble implements ``create_programs`` alone. See
+``create_programs`` and ``aggregate_results`` are required; the round hooks
+default to a single round. A one-round subclass sets ``self.programs`` in
+``create_programs`` (after calling ``super().create_programs()``) and returns the
+workflow result from ``aggregate_results``. See
 :class:`~divi.qprog.ensembles.ProgramEnsemble` for each hook.
 
 .. important::
@@ -409,8 +411,8 @@ progress is rendered:
 The ``DIVI_DISABLE_PROGRESS`` environment variable suppresses progress output
 regardless of the level.
 
-The live view renders only in a terminal or Jupyter; see
-:ref:`logging in batch jobs <reporting-without-a-terminal>` otherwise.
+The live view renders in a terminal or Jupyter; in batch jobs see
+:ref:`logging in batch jobs <reporting-without-a-terminal>`.
 
 .. _ensemble-dry-run:
 
@@ -419,7 +421,8 @@ Inspecting an Ensemble Before Running It
 
 :meth:`~divi.qprog.ensembles.ProgramEnsemble.dry_run` traverses every
 sub-program without execution, once ``create_programs()`` has built them. Render
-the nested report with :func:`~divi.pipeline.format_dry_run`:
+the nested report with :func:`~divi.pipeline.format_dry_run`, which picks a
+layout by ensemble size or takes ``style=``:
 
 .. skip: next
 
@@ -432,25 +435,6 @@ the nested report with :func:`~divi.pipeline.format_dry_run`:
    format_dry_run(reports)
 
 See :ref:`dry-run` for the layouts and report semantics.
-
-Custom Ensemble Workflows
--------------------------
-
-Subclass :class:`~divi.qprog.ensembles.ProgramEnsemble` and implement
-``create_programs`` and ``aggregate_results``. A one-round subclass:
-
-.. skip: next
-
-.. code-block:: python
-
-   class MyEnsemble(ProgramEnsemble):
-       def create_programs(self, state=None):
-           super().create_programs()
-           self.programs = {"job": make_program(self.backend)}
-
-       def aggregate_results(self):
-           super().aggregate_results()
-           return self.programs["job"].best_loss
 
 Aggregation Strategies
 ----------------------
@@ -602,11 +586,11 @@ before sampling any of them. A one-call ``backend=...`` passed to
 
 .. note::
 
-   A sub-program's own ``sampling_backend`` is ignored while it runs inside an
-   ensemble — only the ensemble's applies. It matters only when that
-   sub-program's ``sample_solution`` is called directly, outside an ensemble.
+   Inside an ensemble, the ensemble's ``sampling_backend`` applies. A
+   sub-program's own takes effect when you call its ``sample_solution``
+   directly, outside an ensemble.
 
-A one-off re-sampling job can use a third backend:
+Pass ``backend=`` to re-sample once on a third backend:
 
 .. skip: next
 

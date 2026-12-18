@@ -61,13 +61,9 @@ since its variables are edges.
 Aggregation Strategies
 ^^^^^^^^^^^^^^^^^^^^^^
 
-``aggregate_results`` and ``get_top_solutions`` combine each partition's
-candidate solutions through a ``strategy``, for every partitioned problem:
-
-- :class:`~divi.qprog.ensembles.BeamSearchStrategy` (the default) extends
-  partial solutions one partition at a time and keeps the best ``beam_width``.
-- :class:`~divi.qprog.ensembles.HierarchicalStrategy` solves groups of
-  partitions independently, then merges the groups pairwise.
+Pass a ``strategy`` (:class:`~divi.qprog.ensembles.BeamSearchStrategy` by
+default, or :class:`~divi.qprog.ensembles.HierarchicalStrategy`); see
+:doc:`../execution_workflows/program_ensembles`.
 
 .. code-block:: python
 
@@ -77,8 +73,6 @@ candidate solutions through a ``strategy``, for every partitioned problem:
    merged = ensemble.aggregate_results(
        strategy=HierarchicalStrategy(group_size=2, k_per_partition=5)
    )
-
-See :doc:`../execution_workflows/program_ensembles` for all parameters.
 
 QUBO Partitioning (QAOA or PCE)
 -------------------------------

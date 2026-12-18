@@ -6,7 +6,8 @@ letting a quantum circuit choose which determinants to keep. It samples
 bitstrings from one or more quantum programs, keeps the most frequent as a seed
 subspace, grows the subspace with the determinants the Hamiltonian couples to it
 most strongly, and diagonalises the Hamiltonian projected onto it on a
-classical computer. The quantum programs only supply samples.
+classical computer. The quantum programs supply the samples; a classical
+diagonalisation gives the energy.
 
 QSCI takes a qubit Hamiltonian as a Qiskit ``SparsePauliOp``, such as the
 ``hamiltonian`` of a :class:`~divi.qprog.problems.MolecularProblem`. Chemistry

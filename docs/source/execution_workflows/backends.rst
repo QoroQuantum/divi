@@ -5,13 +5,10 @@ Divi's execution layer is built around :class:`~divi.backends.CircuitRunner`:
 every backend exposes the same submission API, so programs can change execution
 targets without changing algorithm logic.
 
-The next section is for callers using ``submit_circuits`` without a
-:class:`~divi.qprog.QuantumProgram`.
+Direct Submission and ``ExecutionResult``
+-----------------------------------------
 
-Backend Architecture
---------------------
-
-All backends in Divi implement the :class:`~divi.backends.CircuitRunner` interface, providing a consistent API regardless of the underlying execution environment.
+All backend :meth:`~divi.backends.CircuitRunner.submit_circuits` methods return an :class:`~divi.backends.ExecutionResult` object, which provides a unified interface for handling both synchronous and asynchronous execution. :meth:`ExecutionResult.is_async() <divi.backends.ExecutionResult.is_async>` tells a job handle from finished results.
 
 Remote-job backends such as :class:`~divi.backends.QoroService` implement
 :class:`~divi.backends.AsyncJobBackend`, a subclass of
@@ -20,11 +17,6 @@ handle, which you pass to
 :meth:`~divi.backends.AsyncJobBackend.poll_job_status`,
 :meth:`~divi.backends.AsyncJobBackend.get_job_results` and
 :meth:`~divi.backends.AsyncJobBackend.cancel_job`.
-
-Direct Submission and ``ExecutionResult``
------------------------------------------
-
-All backend :meth:`~divi.backends.CircuitRunner.submit_circuits` methods return an :class:`~divi.backends.ExecutionResult` object, which provides a unified interface for handling both synchronous and asynchronous execution. :meth:`ExecutionResult.is_async() <divi.backends.ExecutionResult.is_async>` tells a job handle from finished results.
 
 **Accepted Input:**
    Pass circuits as a label → circuit mapping or a bare sequence. Each circuit
@@ -88,15 +80,15 @@ All backend :meth:`~divi.backends.CircuitRunner.submit_circuits` methods return 
           counts = circuit_result["results"]
           print(f"{label}: {counts}")
 
-**Note:** When using high-level algorithms such as :class:`~divi.qprog.algorithms.VQE` or :class:`~divi.qprog.algorithms.QAOA`, you do not handle :class:`~divi.backends.ExecutionResult` yourself; the :doc:`circuit pipeline <pipelines>` submits circuits and collects results. The examples above are for direct :meth:`~divi.backends.CircuitRunner.submit_circuits` use.
+**Note:** High-level algorithms such as :class:`~divi.qprog.algorithms.VQE` or :class:`~divi.qprog.algorithms.QAOA` handle :class:`~divi.backends.ExecutionResult` for you.
 
 Available Backends
 ------------------
 
 Divi ships four :class:`~divi.backends.CircuitRunner` implementations:
 
-* :class:`~divi.backends.MaestroSimulator` — A local simulator.  Supports noise via ``maestro.NoiseModel`` (see :ref:`noisy-simulation-maestro`).
-* :class:`~divi.backends.QiskitSimulator` — A convenience wrapper around Qiskit's ``AerSimulator`` with thread-count control.  Supports device-calibrated noise from a Qiskit fake backend or an arbitrary ``qiskit_aer.noise.NoiseModel``.
+* :class:`~divi.backends.MaestroSimulator` — A local simulator.
+* :class:`~divi.backends.QiskitSimulator` — A convenience wrapper around Qiskit's ``AerSimulator`` with thread-count control.
 * :class:`~divi.backends.QRMIBackend` — The quantum resources QRMI manages, for instance on an HPC cluster: the same Maestro simulator run by a Maestro server, or an IBM quantum computer (see :ref:`qrmi-backend`).
 * :class:`~divi.backends.QoroService` — A cloud-based quantum computing service for accessing simulators and real quantum hardware.
 
@@ -247,9 +239,9 @@ or an IBM quantum computer (see :ref:`qrmi-ibm`).
 On a Maestro server, divi runs on the server's node and reaches it over a Unix
 socket. It is the same simulator, :class:`~divi.backends.MaestroConfig` and
 results as :class:`~divi.backends.MaestroSimulator`, so only the backend line
-changes. It adds no throughput, since the server runs one circuit at a time;
-use it when your scheduler provides the server, and
-:class:`~divi.backends.MaestroSimulator` otherwise.
+changes. Use it when your scheduler provides the server, and
+:class:`~divi.backends.MaestroSimulator` otherwise; the server runs one circuit
+at a time.
 
 Install
 ^^^^^^^
@@ -504,8 +496,7 @@ Inspecting Vendor Configuration Blueprints
 Each QPU vendor that Qoro can route to accepts its own configuration keys, such
 as a transpilation level or an error mitigation toggle.
 :meth:`~divi.backends.QoroService.fetch_vendor_blueprints` lists them per vendor,
-with each key's kind, choices and default. It describes *shape only*: no stored
-values and never a credential.
+with each key's kind, choices and default, never stored values or credentials.
 
 .. code-block:: python
 
@@ -612,8 +603,6 @@ with :meth:`~divi.backends.CircuitRunner.average_depth` and its siblings on
 
 Operational notes
 -----------------
-
-* **MaestroSimulator and many qubits**: Maestro's default method is statevector, whose memory doubles with every qubit.  For wide circuits set ``simulation_type="MatrixProductState"`` and a ``max_bond_dimension`` (see :ref:`Configuring MaestroSimulator <configuring-maestrosimulator>` above).
 
 .. _operational-notes-shot-reproducibility:
 
