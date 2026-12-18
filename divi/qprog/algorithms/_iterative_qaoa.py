@@ -22,19 +22,15 @@ from dataclasses import replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
-from warnings import warn
 
 import numpy as np
 import numpy.typing as npt
 
-from divi._warnings import find_outside_divi_stacklevel
 from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
-from divi.qprog.checkpointing.write import write_program_completion
 from divi.reporting._events import ShowEvent
-from divi.reporting._session import run_in_scope
 
 from ._qaoa import QAOA
 
@@ -216,13 +212,19 @@ class IterativeQAOA(QAOA):
     parameters from depth p as a warm-start for depth p+1 via an
     interpolation strategy.
 
-    After :meth:`run` completes, the instance represents the depth that
+    After ``run()`` completes, the instance represents the depth that
     achieved the best loss. All standard QAOA members (``best_params``,
-    ``best_loss``, ``get_top_solutions``) work as usual.
+    ``best_loss``, ``get_top_solutions``) work as usual. A program that has run
+    all its depths, or converged, warns on ``run()`` and returns; build a new
+    program to run them again.
 
-    Checkpoints are written per depth, so the ``subdirectory`` passed to
-    ``load_state()`` names the depth as well, e.g.
-    ``"depth_02/checkpoint_003"``.
+    In ``run()``, ``initial_params`` starts depth 1, and later depths start
+    from the previous depth's best parameters, interpolated; ``max_iterations``
+    overrides every depth's iteration budget. Checkpoints are written per depth
+    under ``depth_NN`` subdirectories, so
+    :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state` resumes at the
+    depth where the run stopped, and its ``subdirectory`` names the depth as well,
+    e.g. ``"depth_02/checkpoint_003"``.
 
     Example::
 
@@ -255,6 +257,7 @@ class IterativeQAOA(QAOA):
     """
 
     _supports_fixed_param_scans = False
+    _progress_label = "Iterative QAOA"
 
     def __init__(
         self,
@@ -384,63 +387,16 @@ class IterativeQAOA(QAOA):
             / f"{DEPTH_SUBDIR_PREFIX}{depth:02d}",
         )
 
-    @run_in_scope(
-        "Iterative QAOA",
-        total=lambda program, kwargs: program._expected_total_iterations,
-    )
-    def run(
+    def _count_progress_iterations(self, kwargs: Mapping[str, Any]) -> int:
+        return self._expected_total_iterations
+
+    def _train(
         self,
-        initial_params=None,
-        perform_final_computation=True,
-        checkpoint_config=None,
-        **kwargs,
-    ):
-        """Run the iterative QAOA procedure across increasing depths.
-
-        At each depth from 1 to ``max_depth``, the algorithm optimises the
-        QAOA parameters, then interpolates the best parameters to warm-start
-        the next depth. After all depths are explored, the instance is
-        restored to the depth that achieved the best overall loss. A program
-        that has run all its depths, or converged, warns and returns without
-        training or finalising; build a new program to run them again.
-
-        Args:
-            initial_params: Starting parameters of depth 1; later depths
-                start from the previous depth's best parameters, interpolated.
-                Unused when the run resumes past the start of depth 1.
-            perform_final_computation: Whether to sample the best depth's
-                parameters once the last depth finishes. Defaults to True.
-            checkpoint_config: Each depth is checkpointed under its own
-                ``depth_NN`` subdirectory of ``checkpoint_dir``, so depths do
-                not overwrite one another and
-                :meth:`~divi.qprog.variational_quantum_algorithm.VariationalQuantumAlgorithm.load_state`
-                can resume at the depth where the run stopped.
-            **kwargs: ``max_iterations`` overrides every depth's iteration
-                budget (the ``max_iterations`` attribute is reset per depth);
-                any other keyword raises ``TypeError``.
-
-        Returns:
-            IterativeQAOA: Returns ``self`` for method chaining.
-        """
-        checkpoint_config = self._update_checkpoint_config(checkpoint_config)
-        max_iterations = kwargs.pop("max_iterations", None)
-        self._reject_unclaimed_run_kwargs(kwargs)
-
-        if self._training_finished:
-            ended = (
-                f"converged at depth {self._depth_history[-1]['depth']}"
-                if self._converged
-                else f"already run all its depths (1 to max_depth={self._max_depth})"
-            )
-            warn(
-                f"This IterativeQAOA has {ended}, so run() neither trains nor "
-                "finalises. To sample the best depth's parameters, call "
-                "sample_solution().",
-                UserWarning,
-                stacklevel=find_outside_divi_stacklevel(),
-            )
-            return self
-
+        initial_params: npt.NDArray[np.float64] | None,
+        checkpoint_config: CheckpointConfig,
+        max_iterations: int | None,
+    ) -> None:
+        """Optimise each depth in turn, then settle on the best one."""
         # Depths already in the history are done; a restored or interrupted
         # run continues after them. Mid-depth checkpoints read the history.
         start_depth = len(self._depth_history) + 1
@@ -517,11 +473,6 @@ class IterativeQAOA(QAOA):
         self._final_params = self._best_params.copy()
         self._best_loss = best_entry["best_loss"]
 
-        self._finalize(perform_final_computation)
-        write_program_completion(self, checkpoint_config.checkpoint_dir)
-
-        return self
-
     @property
     def _converged(self) -> bool:
         """Whether the last depth improved the loss, by less than the
@@ -536,12 +487,16 @@ class IterativeQAOA(QAOA):
         )
 
     @property
-    def _training_finished(self) -> bool:
+    def _training_end(self) -> str | None:
         # Per-depth iteration limits do not end the run; only the last depth
         # or convergence does.
-        return bool(self._depth_history) and (
-            self._depth_history[-1]["depth"] == self._max_depth or self._converged
-        )
+        if not self._depth_history:
+            return None
+        if self._converged:
+            return f"converged at depth {self._depth_history[-1]['depth']}"
+        if self._depth_history[-1]["depth"] == self._max_depth:
+            return f"ran all its depths (1 to max_depth={self._max_depth})"
+        return None
 
     @property
     def best_depth(self) -> int:

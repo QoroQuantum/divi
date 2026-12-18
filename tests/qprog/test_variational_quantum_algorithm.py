@@ -2751,7 +2751,7 @@ class TestCheckpointing:
         # Should warn and not run additional iterations since already completed
         with pytest.warns(
             UserWarning,
-            match="already run 3 of max_iterations=2",
+            match="ran 3 of max_iterations=2",
         ):
             loaded_program.run()
 
@@ -3398,7 +3398,7 @@ class TestEarlyStoppingIntegration(BaseVariationalQuantumAlgorithmTest):
         program.run(perform_final_computation=False)
         iterations = program.current_iteration
 
-        with pytest.warns(UserWarning, match="training ended"):
+        with pytest.warns(UserWarning, match="training has ended"):
             program.run(perform_final_computation=False)
 
         assert program.current_iteration == iterations
@@ -4195,7 +4195,7 @@ def test_an_optimizer_reason_ends_training(mocker, mock_backend):
     program.run(perform_final_computation=False)
 
     assert program.stop_reason is StopReason.SHOT_BUDGET_EXHAUSTED
-    with pytest.warns(UserWarning, match="training ended \\(shot_budget_exhausted\\)"):
+    with pytest.warns(UserWarning, match="stopped: shot_budget_exhausted"):
         program.run(max_iterations=10, perform_final_computation=False)
     assert program.current_iteration == 1
 

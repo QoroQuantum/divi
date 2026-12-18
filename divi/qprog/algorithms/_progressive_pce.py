@@ -26,10 +26,8 @@ from divi.qprog._program_checkpoint import require_state_keys
 from divi.qprog.checkpointing import CheckpointConfig
 from divi.qprog.checkpointing.names import PROGRAM_COMPLETION_FILE
 from divi.qprog.checkpointing.read import get_latest_checkpoint
-from divi.qprog.checkpointing.write import write_program_completion
 from divi.qprog.problems import BinaryOptimizationProblem
 from divi.reporting._events import ShowEvent
-from divi.reporting._session import run_in_scope
 
 from ._pce import (
     PCE,
@@ -107,13 +105,21 @@ class ProgressivePCE(PCE):
     step with the lowest-energy feasible assignment. With ``max_restarts``, a
     run with no feasible step restarts from ``initial_alpha`` and fresh
     parameters. Neither rule is in the paper's Algorithm 1.
-    :attr:`step_history` records every step.
+    :attr:`step_history` records every step. A program that has run all its
+    steps, or binarised every variable, warns on ``run()`` and returns; build
+    a new program to run it again.
 
-    Checkpoints are written per step, so the ``subdirectory`` passed to
-    ``load_state()`` names the step as well, e.g. ``"step_03/checkpoint_005"``.
+    In ``run()``, ``initial_params`` starts the first step, and later steps
+    start from the previous step's best parameters; ``max_iterations``
+    overrides every step's iteration budget. Checkpoints are written per step
+    under ``step_NN`` subdirectories, so
+    :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state` resumes at the
+    step where the run stopped, and its ``subdirectory`` names the step as well,
+    e.g. ``"step_03/checkpoint_005"``.
     """
 
     _supports_fixed_param_scans: ClassVar[bool] = False
+    _progress_label: ClassVar[str] = "Progressive PCE"
 
     def __init__(
         self,
@@ -291,59 +297,16 @@ class ProgressivePCE(PCE):
             / f"{STEP_SUBDIR_PREFIX}{step:02d}",
         )
 
-    @run_in_scope(
-        "Progressive PCE",
-        total=lambda program, kwargs: program._expected_total_iterations,
-    )
-    def run(
+    def _count_progress_iterations(self, kwargs: Mapping[str, Any]) -> int:
+        return self._expected_total_iterations
+
+    def _train(
         self,
-        initial_params=None,
-        perform_final_computation=True,
-        checkpoint_config=None,
-        **kwargs,
-    ):
-        """Run PCE at a growing ``alpha`` until every variable is binarised.
-
-        A program that has run all its steps, or binarised every variable,
-        warns and returns without training or finalising; build a new
-        program to run it again.
-
-        Args:
-            initial_params: Starting parameters of the first step; later
-                steps start from the previous step's best parameters.
-            perform_final_computation: Whether to read out the solution at
-                the last step's best parameters. Defaults to True.
-            checkpoint_config: Each step is checkpointed under its own
-                ``step_NN`` subdirectory of ``checkpoint_dir``, so
-                :meth:`~divi.qprog.VariationalQuantumAlgorithm.load_state`
-                can resume at the step where the run stopped.
-            **kwargs: ``max_iterations`` overrides every step's iteration
-                budget; any other keyword raises ``TypeError``.
-
-        Returns:
-            ProgressivePCE: ``self``, for method chaining.
-        """
-        checkpoint_config = self._update_checkpoint_config(checkpoint_config)
-        max_iterations = kwargs.pop("max_iterations", None)
-        self._reject_unclaimed_run_kwargs(kwargs)
-
-        if self._training_finished:
-            last = self._step_history[-1]
-            if self._converged:
-                ended = f"binarised every variable at step {last['step']}"
-            elif self._alpha_capped:
-                ended = f"reached max_alpha={self._max_alpha:g} at step {last['step']}"
-            else:
-                ended = f"already run all its steps (max_steps={self._max_steps})"
-            warn(
-                f"This ProgressivePCE has {ended}, so run() neither trains nor "
-                "finalises. To read out the result step's solution, call "
-                "sample_solution().",
-                UserWarning,
-                stacklevel=find_outside_divi_stacklevel(),
-            )
-            return self
-
+        initial_params: npt.NDArray[np.float64] | None,
+        checkpoint_config: CheckpointConfig,
+        max_iterations: int | None,
+    ) -> None:
+        """Run steps at a growing ``alpha``, then settle on the result step."""
         step = len(self._step_history) + 1
         resumes_mid_step = self._step == step and self.current_iteration > 0
         if checkpoint_config.checkpoint_dir is not None:
@@ -437,9 +400,6 @@ class ProgressivePCE(PCE):
         self._set_alpha(result["alpha"])
         self._best_params = result["best_params"].copy()
         self._best_loss = result["best_loss"]
-        self._finalize(perform_final_computation)
-        write_program_completion(self, checkpoint_config.checkpoint_dir)
-        return self
 
     def _begin_attempt(self, attempt: int) -> None:
         """Start ``attempt`` from ``initial_alpha``."""
@@ -484,13 +444,20 @@ class ProgressivePCE(PCE):
         )
 
     @property
-    def _training_finished(self) -> bool:
-        """Whether the last attempt ended with a feasible step found or no
-        restart left."""
-        return self._attempt_ended and (
+    def _training_end(self) -> str | None:
+        """Why the run is over: the last attempt ended with a feasible step
+        found or no restart left."""
+        if not self._attempt_ended or not (
             any(entry["feasible"] for entry in self._step_history)
             or self._attempt >= self._max_restarts
-        )
+        ):
+            return None
+        last = self._step_history[-1]
+        if self._converged:
+            return f"binarised every variable at step {last['step']}"
+        if self._alpha_capped:
+            return f"reached max_alpha={self._max_alpha:g} at step {last['step']}"
+        return f"ran all its steps (max_steps={self._max_steps})"
 
     @property
     def _result_entry(self) -> dict[str, Any]:

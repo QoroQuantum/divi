@@ -70,14 +70,6 @@ _RUN_INSTRUCTION = "Call run() to execute the optimisation."
 ParamHistoryMode: TypeAlias = Literal["all_evaluated", "best_per_iteration"]
 
 
-def _count_remaining_iterations(
-    program: "VariationalQuantumAlgorithm", kwargs: Mapping[str, Any]
-) -> int:
-    """Iterations a ``run`` call with ``kwargs`` has left to spend."""
-    max_iterations = kwargs.get("max_iterations", program.max_iterations)
-    return max(0, max_iterations - program.current_iteration)
-
-
 def _warn_non_finite_iterations(
     source: str, indices: Sequence[int], fallback: str
 ) -> None:
@@ -126,8 +118,9 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
     # schedules) so ``divi.viz`` fixed-parameter scans reject them. The rest
     # have no default — each concrete VQA must assign them during ``__init__``
     # (or override as a property) or the corresponding methods will raise
-    # AttributeError.
+    # AttributeError. ``_progress_label`` names :meth:`run` in progress output.
     _supports_fixed_param_scans: ClassVar[bool] = True
+    _progress_label: ClassVar[str] = "Optimising"
     current_iteration: int
     max_iterations: int
     n_layers: int
@@ -1308,7 +1301,10 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             )
         return params_arr
 
-    @run_in_scope("Optimising", total=_count_remaining_iterations)
+    @run_in_scope(
+        lambda program: program._progress_label,
+        total=lambda program, kwargs: program._count_progress_iterations(kwargs),
+    )
     def run(
         self,
         initial_params: npt.NDArray[np.float64] | None = None,
@@ -1365,44 +1361,62 @@ class VariationalQuantumAlgorithm(ObservableMeasuringMixin, QuantumProgram):
             only; the final computation is included in ``total_device_shots``,
             ``total_circuit_count`` and ``total_backend_jobs``.
         """
-        self.max_iterations = kwargs.pop("max_iterations", self.max_iterations)
+        max_iterations = kwargs.pop("max_iterations", None)
         self._reject_unclaimed_run_kwargs(kwargs)
         checkpoint_config = self._update_checkpoint_config(checkpoint_config)
+        if max_iterations is not None:
+            self.max_iterations = max_iterations
 
-        # ``max_iterations`` is a total: a resumed run spends only what is left,
-        # and a program at the limit spends nothing.
-        if self._training_finished:
-            if self._stop_reason is None:
-                message = (
-                    f"This program has already run {self.current_iteration} of "
-                    f"max_iterations={self.max_iterations} iterations, so run() "
-                    "neither trains nor finalises. Raise max_iterations to "
-                    "continue training."
-                )
-            else:
-                message = (
-                    f"This program's training ended ({self._stop_reason.value}), "
-                    "so run() neither trains nor finalises."
-                )
+        if (end := self._training_end) is not None:
+            message = (
+                f"{type(self).__name__} training has ended ({end}), so run() "
+                "neither trains nor finalises."
+            )
             if isinstance(self, SolutionSamplingMixin):
                 message += " To sample the trained parameters, call sample_solution()."
             warn(message, UserWarning, stacklevel=find_outside_divi_stacklevel())
             return self
 
-        self._optimize(initial_params, checkpoint_config)
+        self._train(initial_params, checkpoint_config, max_iterations)
         self._finalize(perform_final_computation)
         write_program_completion(self, checkpoint_config.checkpoint_dir)
 
         return self
 
+    def _train(
+        self,
+        initial_params: npt.NDArray[np.float64] | None,
+        checkpoint_config: CheckpointConfig,
+        max_iterations: int | None,
+    ) -> None:
+        """Train for :meth:`run`, settling ``best_params``; one optimisation by
+        default. ``max_iterations`` is the value passed to ``run()``, if any."""
+        self._optimize(initial_params, checkpoint_config)
+
+    def _count_progress_iterations(self, kwargs: Mapping[str, Any]) -> int | None:
+        """The progress total of a ``run`` call with ``kwargs``: by default the
+        iterations it has left."""
+        max_iterations = kwargs.get("max_iterations", self.max_iterations)
+        return max(0, max_iterations - self.current_iteration)
+
+    @property
+    def _training_end(self) -> str | None:
+        """Why training has ended, so ``run()`` has nothing left to do, or
+        ``None`` while it has not."""
+        if self._stop_reason is not None:
+            return f"stopped: {self._stop_reason.value}"
+        if self.current_iteration >= self.max_iterations:
+            return (
+                f"ran {self.current_iteration} of max_iterations="
+                f"{self.max_iterations} iterations; raise max_iterations to "
+                "continue"
+            )
+        return None
+
     @property
     def _training_finished(self) -> bool:
-        """Whether ``run()`` has no optimisation left to do: the iteration limit
-        is reached or a stop reason ended training."""
-        return (
-            self.current_iteration >= self.max_iterations
-            or self._stop_reason is not None
-        )
+        """Whether training has ended; see :attr:`_training_end`."""
+        return self._training_end is not None
 
     @staticmethod
     def _reject_used_checkpoint_dir(

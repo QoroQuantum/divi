@@ -352,14 +352,14 @@ def open_run_scope(
 
 
 def run_in_scope(
-    label: str,
+    label: str | Callable[[Any], str],
     total: int | None | Callable[[Any, Mapping[str, Any]], int | None] = None,
     finished: str = DEFAULT_FINISHED_DETAIL,
 ) -> Callable[[Callable[Concatenate[_S, _P], _R]], Callable[Concatenate[_S, _P], _R]]:
     """Decorate a program's public method to run in its own scope.
 
-    ``total`` may be a callable of ``(self, kwargs)``, where ``kwargs`` are the
-    call's keyword arguments.
+    ``label`` may be a callable of ``self``, and ``total`` a callable of
+    ``(self, kwargs)``, where ``kwargs`` are the call's keyword arguments.
     """
 
     def decorate(
@@ -369,7 +369,7 @@ def run_in_scope(
         def wrapped(self: _S, *args: _P.args, **kwargs: _P.kwargs) -> _R:
             with open_run_scope(
                 self._progress_key,
-                label,
+                label(self) if callable(label) else label,
                 total(self, kwargs) if callable(total) else total,
                 finished,
             ):

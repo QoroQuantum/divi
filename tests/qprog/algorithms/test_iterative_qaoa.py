@@ -371,14 +371,14 @@ class TestIterativeQAOA:
         ended = (
             f"converged at depth {history[-1]['depth']}"
             if convergence_threshold is not None
-            else f"already run all its depths (1 to max_depth={max_depth})"
+            else f"ran all its depths (1 to max_depth={max_depth})"
         )
 
         with pytest.warns(
             UserWarning,
             match=exact_match(
-                f"This IterativeQAOA has {ended}, so run() neither trains nor "
-                "finalises. To sample the best depth's parameters, call "
+                f"IterativeQAOA training has ended ({ended}), so run() neither "
+                "trains nor finalises. To sample the trained parameters, call "
                 "sample_solution()."
             ),
         ):

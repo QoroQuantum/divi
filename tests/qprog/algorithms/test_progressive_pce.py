@@ -168,7 +168,7 @@ class TestProgressivePCE:
         assert program.alpha == history[-1]["alpha"]
         assert program.objective == SoftObjective(alpha=history[-1]["alpha"])
         assert program.best_loss == history[-1]["best_loss"]
-        with pytest.warns(UserWarning, match="already run all its steps"):
+        with pytest.warns(UserWarning, match="ran all its steps"):
             program.run()
 
     def test_each_step_starts_from_the_previous_best_parameters(
