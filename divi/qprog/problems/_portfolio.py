@@ -311,6 +311,32 @@ class _PortfolioBase(BinaryOptimizationProblem):
         energy = self.compute_energy(repaired) if self.is_feasible(repaired) else None
         return repaired, self.decode_fn(repaired), energy
 
+    def improve_bitstring(self, bitstring: str) -> tuple[str, Any, float | None]:
+        """Improve a portfolio by one-unit transfers between assets.
+
+        Repairs ``bitstring`` first if it is infeasible, then repeats the
+        transfer of one unit from one asset to another that most lowers the
+        objective while every constraint still holds, until no transfer
+        lowers it. This is the local search that
+        :meth:`~divi.qprog.ensembles.PartitioningProgramEnsemble.aggregate_results`
+        applies to combined solutions; here it applies to any sample, for
+        example each entry from ``get_top_solutions(feasibility="repair")``.
+
+        Returns:
+            ``(bitstring, decoded, energy)``, as from
+            :meth:`repair_infeasible_bitstring`. ``energy`` is ``None``, and the
+            repair is returned unchanged, when the repair does not reach
+            feasibility.
+        """
+        if not self.is_feasible(bitstring):
+            bitstring, decoded, energy = self.repair_infeasible_bitstring(bitstring)
+            if energy is None:
+                return bitstring, decoded, None
+        improved = self._encode_assignment(
+            self._improve_by_transfers(self._units(bitstring))
+        )
+        return improved, self.decode_fn(improved), self.compute_energy(improved)
+
     def _fill_budget(self, units: np.ndarray) -> np.ndarray:
         while (gap := self._total - units.sum()) != 0:
             step = 1 if gap > 0 else -1
