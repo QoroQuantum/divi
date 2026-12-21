@@ -95,7 +95,7 @@ chem = [
     "threadpoolctl>=3.1,<4",
 ]
 qrmi = [
-    "qrmi[ibm]>=0.27,<0.28; sys_platform == 'linux'",
+    "qrmi[ibm]>=0.27,<0.30; sys_platform == 'linux'",
 ]
 all = [
     "qoro-divi[aer,chem,jupyter,pennylane,qrmi,qubo-decompose]",

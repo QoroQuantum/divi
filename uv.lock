@@ -4291,7 +4291,7 @@ requires-dist = [
     { name = "qiskit-nature", marker = "extra == 'chem'", specifier = ">=0.8.0,<0.9.0" },
     { name = "qoro-divi", extras = ["aer", "chem", "jupyter", "pennylane", "qrmi", "qubo-decompose"], marker = "extra == 'all'" },
     { name = "qoro-maestro", specifier = "==0.3.20" },
-    { name = "qrmi", extras = ["ibm"], marker = "sys_platform == 'linux' and extra == 'qrmi'", specifier = ">=0.27,<0.28" },
+    { name = "qrmi", extras = ["ibm"], marker = "sys_platform == 'linux' and extra == 'qrmi'", specifier = ">=0.27,<0.30" },
     { name = "requests", specifier = ">=2.32,<3.0" },
     { name = "rich", specifier = ">=15.0" },
     { name = "rustworkx", specifier = ">=0.18" },
@@ -4354,18 +4354,18 @@ wheels = [
 
 [[package]]
 name = "qrmi"
-version = "0.27.0"
+version = "0.29.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "python-dateutil" },
     { name = "python-dotenv" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/54/68/32617cb1e9ac759badbbc84af59c943f02aaceb418dda732436c6bb04681/qrmi-0.27.0.tar.gz", hash = "sha256:8b10582b6ea589307f8fe8c1b91a0b6c65d25343d4234d28774f45078608f505", size = 1077271, upload-time = "2026-11-10T23:24:31.117Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/d6/3958e5cc62845cc572fba6617f045b3247ffe01e002cc32cff897321b2a8/qrmi-0.29.2.tar.gz", hash = "sha256:5bf2c9882cc19f0e03f04881945e5bd3781c7983e5600401fa17aec349fb47c7", size = 1088264, upload-time = "2026-12-19T08:56:44.905Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/63/28562b93c899d0db7433e1b9f5ae8603a44fdafd2e9e5b8d6226d88ed6a1/qrmi-0.27.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:edea590ed960fbca3401726cafb38b8fffaa40a181d8890e591913f288a39ec9", size = 8645943, upload-time = "2026-11-10T23:24:23.311Z" },
-    { url = "https://files.pythonhosted.org/packages/1c/79/8a83f8f1fe6502cb265370c2833733729841b5fc20b98276f8a7551c0a91/qrmi-0.27.0-cp311-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:fe228b89b574557eb8db081eda470fe18b3a2b02ca956cfe56a990dd74810bb6", size = 11197200, upload-time = "2026-11-10T23:24:26.176Z" },
-    { url = "https://files.pythonhosted.org/packages/03/58/b80c09b19c81ee879c340bae46d091bea0aea9b0d04d371bb5e4cfbe7e55/qrmi-0.27.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:3eb02236df6f26fb17064c12d86a19bd7740ca7a00f2262ea05115e9436a28d4", size = 8778557, upload-time = "2026-11-10T23:24:28.845Z" },
+    { url = "https://files.pythonhosted.org/packages/28/e1/c6f28e83cc502e579a894f745effa9fb0742ea574b6aefeb08165b640655/qrmi-0.29.2-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:b99556229553f08f6388b3b85484eed483ab5d66a54661b56647d55fb84ec266", size = 8577097, upload-time = "2026-12-19T08:56:36.566Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/50/a23e3360c8769f8cd97489cadde1ad8a4f4e0b882034c9e8fef1902ec74b/qrmi-0.29.2-cp311-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:6cf6851d3d2e6d1e859aed926c3e273f98a384e99a408ba3982c1cd3d17ed4dc", size = 11103506, upload-time = "2026-12-19T08:56:38.953Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/7c/b6c2eb94634db1877596c6f7f606056e3e1b788b1dbe971dcbc54a875cba/qrmi-0.29.2-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:b0ab22938aff68a3d67d4d9c74a1bab33a1fa1ecd4ec5dbe047baf4e903cefb7", size = 8698228, upload-time = "2026-12-19T08:56:41.234Z" },
 ]
 
 [package.optional-dependencies]
