@@ -57,6 +57,13 @@ _REAL_IMPORT_QRMI = qrmi_module._import_qrmi
 
 _IBM = FakeResourceType.IBMQuantumSystem
 
+_CANDIDATES = MaestroConfig(
+    optimization_candidates=[
+        (maestro.SimulatorType.QCSim, maestro.SimulationType.Statevector),
+        (maestro.SimulatorType.QCSim, maestro.SimulationType.Stabilizer),
+    ]
+)
+
 
 def _depolarizing(*, readout: bool = False):
     noise_model = maestro.NoiseModel()
@@ -411,13 +418,16 @@ class TestExpectationValues:
 
 
 class TestMaestroConfig:
-    def test_defaults_to_maestros_defaults(self, resource, backend):
-        backend.submit_circuits({"c0": _BELL_QASM})
+    @pytest.mark.parametrize("ham_ops", [None, "ZZ"], ids=["execute", "estimate"])
+    def test_defaults_to_maestros_defaults(self, resource, backend, ham_ops):
+        """An unfixed backend lets the server select, as maestro does locally."""
+        backend.submit_circuits({"c0": _BELL_QASM}, ham_ops=ham_ops)
 
         assert resource.last_request["simulator"] == {
             "backend": "qcsim",
             "method": "statevector",
             "options": {},
+            "selection": "automatic",
         }
 
     def test_names_the_backend_and_method_natively(self, resource, make_qrmi_backend):
@@ -452,13 +462,7 @@ class TestMaestroConfig:
     def test_candidates_become_the_servers_automatic_selection(
         self, resource, make_qrmi_backend
     ):
-        candidates = [
-            (maestro.SimulatorType.QCSim, maestro.SimulationType.Statevector),
-            (maestro.SimulatorType.QCSim, maestro.SimulationType.Stabilizer),
-        ]
-        config = MaestroConfig(optimization_candidates=candidates)
-
-        make_qrmi_backend(resource, maestro_config=config).submit_circuits(
+        make_qrmi_backend(resource, maestro_config=_CANDIDATES).submit_circuits(
             {"c0": _BELL_QASM}
         )
 
@@ -490,6 +494,29 @@ class TestMaestroConfig:
             "method": "statevector",
             "options": {},
         }
+
+    @pytest.mark.parametrize("simulator_type", ["DistributedGpu", "DistributedMpiGpu"])
+    def test_a_distributed_backend_stays_fixed(
+        self, resource, make_qrmi_backend, simulator_type
+    ):
+        """The server runs distributed backends only under fixed selection."""
+        config = MaestroConfig(simulator_type=simulator_type)
+
+        make_qrmi_backend(resource, maestro_config=config).submit_circuits(
+            {"c0": _BELL_QASM}
+        )
+
+        assert "selection" not in resource.last_request["simulator"]
+
+    def test_refuses_candidates_on_a_distributed_backend(
+        self, resource, make_qrmi_backend
+    ):
+        config = _CANDIDATES.override(simulator_type="DistributedGpu")
+        backend = make_qrmi_backend(resource, maestro_config=config)
+
+        with pytest.raises(ValueError, match="for a distributed backend"):
+            backend.submit_circuits({"c0": _BELL_QASM})
+        assert resource.payloads == []
 
     def test_derives_each_circuits_seed_as_maestro_simulator_does(
         self, resource, make_qrmi_backend
@@ -566,6 +593,12 @@ class TestNoise:
             },
         ]
 
+    def test_keeps_the_backend_fixed(self, resource, make_noisy_backend):
+        """The server applies noise only under fixed selection."""
+        make_noisy_backend(_depolarizing()).submit_circuits({"c0": _BELL_QASM})
+
+        assert "selection" not in resource.last_request["simulator"]
+
     @pytest.mark.parametrize("ham_ops", [None, "ZZ"], ids=["execute", "estimate"])
     def test_unset_realizations_are_left_to_maestro(
         self, resource, make_noisy_backend, ham_ops
@@ -616,6 +649,7 @@ class TestNoise:
     def test_a_model_left_empty_by_the_circuit_runs_noiseless(
         self, resource, make_noisy_backend
     ):
+        """With no noise block the server may select, as for a noiseless config."""
         noise_model = maestro.NoiseModel()
         noise_model.set_readout_error(0, 0.02, 0.05)
         backend = make_noisy_backend(noise_model)
@@ -624,6 +658,17 @@ class TestNoise:
             backend.submit_circuits({"c0": _BELL_QASM}, ham_ops="ZZ")
 
         assert "noise" not in resource.last_request
+        assert resource.last_request["simulator"]["selection"] == "automatic"
+
+    def test_refuses_candidates_before_sending(self, resource, make_noisy_backend):
+        backend = make_noisy_backend(
+            _depolarizing(),
+            optimization_candidates=_CANDIDATES.optimization_candidates,
+        )
+
+        with pytest.raises(ValueError, match="for noisy requests"):
+            backend.submit_circuits({"c0": _BELL_QASM})
+        assert resource.payloads == []
 
     def test_identity_gates_carry_noise(self, resource, make_noisy_backend):
         make_noisy_backend(_depolarizing(readout=True)).submit_circuits(
@@ -690,6 +735,19 @@ class TestStatevector:
 
         with pytest.raises(ValueError, match=exact_match(message)):
             backend.statevector(_BELL_QASM)
+
+    def test_keeps_the_backend_fixed(self, resource, backend):
+        """The server reads statevectors only under fixed selection."""
+        backend.statevector(_BELL_QASM)
+
+        assert "selection" not in resource.last_request["simulator"]
+
+    def test_refuses_candidates(self, resource, make_qrmi_backend):
+        backend = make_qrmi_backend(resource, maestro_config=_CANDIDATES)
+
+        with pytest.raises(ValueError, match="for statevector requests"):
+            backend.statevector(_BELL_QASM)
+        assert resource.payloads == []
 
 
 class TestSession:
@@ -1043,6 +1101,27 @@ class TestVectorJacobianProducts:
         assert request["cotangents"] == [[1.0, 0.5], [-0.3, 2.0]]
         assert request["simulator"]["backend"] == "qcsim"
         assert "execution" not in request
+
+    def test_keeps_the_backend_fixed(self, resource, backend):
+        """The server differentiates only under fixed selection."""
+        self._submit(backend)
+
+        assert "selection" not in resource.last_request["simulator"]
+
+    def test_candidates_rule_out_vjps(self, resource, make_qrmi_backend):
+        """Candidates need automatic selection, under which the server cannot
+        differentiate."""
+        backend = make_qrmi_backend(resource, maestro_config=_CANDIDATES)
+
+        assert backend.supports_vjp is False
+        with pytest.raises(VJPUnavailableError):
+            self._submit(backend)
+        assert resource.payloads == []
+
+    def test_fixed_candidates_allow_vjps(self, resource, make_qrmi_backend):
+        config = _CANDIDATES.override(fixed_backend=True)
+
+        assert make_qrmi_backend(resource, maestro_config=config).supports_vjp is True
 
     def test_returns_each_rows_values_and_gradient(self, backend):
         results = self._submit(backend).results

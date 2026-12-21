@@ -478,6 +478,14 @@ def test_an_unset_maestro_option_reads_as_maestros_default():
 
 
 def test_maestro_accepts_what_every_options_spec_offers():
+    # Tensor and GPU tuning options apply only to their own methods.
+    methods = [
+        {},
+        {"simulation_type": "MatrixProductState"},
+        {"simulation_type": "MatrixProductOperator"},
+        {"simulator_type": "Gpu", "simulation_type": "Statevector"},
+        {"simulator_type": "Gpu", "simulation_type": "MatrixProductState"},
+    ]
     for name, spec in _maestro_specs().items():
         offered = {
             "toggle": [True, False],
@@ -487,7 +495,17 @@ def test_maestro_accepts_what_every_options_spec_offers():
             "text": [],
         }[spec["kind"]]
         for value in offered:
-            _maestro_value({}, name, value)
+            refusals = []
+            for method in methods:
+                try:
+                    _maestro_value(method, name, value)
+                    break
+                except ValueError as exc:
+                    refusals.append(str(exc))
+            else:
+                pytest.fail(
+                    f"maestro refuses {name}={value!r} on every method: {refusals}"
+                )
 
 
 def test_every_maestro_option_is_described_by_maestros_own_docstring():

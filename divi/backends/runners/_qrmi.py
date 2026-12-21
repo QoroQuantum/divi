@@ -61,6 +61,9 @@ _NATIVE_BACKENDS = {
     "QuestSim": "quest",
 }
 
+# Backends the server runs only under fixed selection.
+_DISTRIBUTED_BACKENDS = frozenset({"DistributedGpu", "DistributedMpiGpu"})
+
 # What the server reports for a session it no longer has, or QRMI for a
 # resource holding none.
 _LOST_SESSION_MARKERS = ("session_not_found", "No session")
@@ -209,14 +212,18 @@ def _native_pair(simulator_type: Any, simulation_type: Any) -> dict[str, str]:
     return {"backend": backend, "method": method}
 
 
-def _simulator_block(config: MaestroConfig) -> dict[str, Any]:
+def _simulator_block(
+    config: MaestroConfig, *, fixed_for: str | None = None
+) -> dict[str, Any]:
     """The request's ``simulator`` object for ``config``.
 
-    ``optimization_candidates`` become the server's automatic selection among
-    those candidates, unless ``fixed_backend`` is set.
+    Unless ``fixed_backend`` is set, the server selects the backend, among
+    ``optimization_candidates`` when given. ``fixed_for`` names a request the
+    server runs only under fixed selection, as it runs a distributed backend.
 
     Raises:
-        ValueError: If the server has no native name for a simulator type.
+        ValueError: If the server has no native name for a simulator type, or
+            ``optimization_candidates`` need a selection the server refuses.
     """
     simulator = config._simulator_config()
     options = config._simulator_options()
@@ -232,8 +239,20 @@ def _simulator_block(config: MaestroConfig) -> dict[str, Any]:
         **_native_pair(simulator.simulator_type, simulator.simulation_type),
         "options": options,
     }
-    if simulator.optimization_candidates and not simulator.fixed_backend:
-        block["selection"] = "automatic"
+    if simulator.fixed_backend:
+        return block
+    if fixed_for is None and simulator.simulator_type.name in _DISTRIBUTED_BACKENDS:
+        fixed_for = "a distributed backend"
+    if fixed_for is not None:
+        if simulator.optimization_candidates:
+            raise ValueError(
+                "optimization_candidates need automatic backend selection, which "
+                f"a Maestro server refuses for {fixed_for}; remove them or set "
+                "fixed_backend=True."
+            )
+        return block
+    block["selection"] = "automatic"
+    if simulator.optimization_candidates:
         block["candidates"] = [
             _native_pair(*pair) for pair in simulator.optimization_candidates
         ]
@@ -465,14 +484,18 @@ class QRMIBackend(CircuitRunner):
 
     @property
     def supports_vjp(self) -> bool:
-        """Whether estimation is native and noiseless, as adjoint differentiation needs.
+        """Whether estimation is native and noiseless, and needs no candidate
+        selection, as adjoint differentiation requires.
 
         The server itself refuses simulators it cannot differentiate on.
         """
         config = self._maestro_config
-        return (
+        if not (
             self.supports_expval and config is not None and config.noise_model is None
-        )
+        ):
+            return False
+        simulator = config._simulator_config()
+        return simulator.fixed_backend or not simulator.optimization_candidates
 
     @property
     def _is_maestro(self) -> bool:
@@ -539,8 +562,10 @@ class QRMIBackend(CircuitRunner):
         Raises:
             ValueError: If no circuit is given, ``ham_ops`` is given for an IBM
                 resource or together with ``shot_groups``, ``ham_ops`` or
-                ``circuit_ham_map`` is malformed, or a sampled circuit has no
-                classical bits.
+                ``circuit_ham_map`` is malformed, a sampled circuit has no
+                classical bits, or ``optimization_candidates`` without
+                ``fixed_backend`` meet a noise model or a distributed backend,
+                which the server runs only under fixed selection.
             QRMITaskFailedError: If the resource runs a task to a failure.
         """
         self._reject_unknown_options(kwargs)
@@ -604,7 +629,7 @@ class QRMIBackend(CircuitRunner):
                 "QRMIBackend computes vector-Jacobian products only on "
                 "maestro-local resources, with native, noiseless estimation."
             )
-        simulator = _simulator_block(config)
+        simulator = _simulator_block(config, fixed_for="adjoint differentiation")
         raise_if_cancelled(
             cancellation_event,
             "QRMI batch cancelled before any circuit was dispatched",
@@ -667,8 +692,9 @@ class QRMIBackend(CircuitRunner):
                 vector is ``2**n_active`` long.
 
         Raises:
-            ValueError: On an IBM resource, or with a noise model, which a
-                state vector cannot carry.
+            ValueError: On an IBM resource, with a noise model, which a state
+                vector cannot carry, or with ``optimization_candidates`` and
+                no ``fixed_backend``, which the server refuses here.
         """
         config = self._maestro_config
         if config is None:
@@ -677,7 +703,12 @@ class QRMIBackend(CircuitRunner):
             config, circuit, include_idle_qubits
         )
         raw = self._run_request(
-            _request("statevector", qasm, _simulator_block(config)), None
+            _request(
+                "statevector",
+                qasm,
+                _simulator_block(config, fixed_for="statevector requests"),
+            ),
+            None,
         )
         amplitudes = np.asarray(raw["amplitudes"], dtype=float) @ np.array([1, 1j])
         if not include_idle_qubits:
@@ -711,7 +742,12 @@ class QRMIBackend(CircuitRunner):
         cancellation_event: Event | None,
     ) -> ExecutionResult:
         """Run each circuit as its own Maestro task, in order."""
-        simulator = _simulator_block(config)
+        noiseless = _simulator_block(config)
+        noisy = (
+            noiseless
+            if config.noise_model is None
+            else _simulator_block(config, fixed_for="noisy requests")
+        )
         results: list[dict] = []
         for label, qasm, count, circuit_terms in zip(
             labels, qasm_strings, shots, terms or repeat(None)
@@ -719,15 +755,16 @@ class QRMIBackend(CircuitRunner):
             raise_if_cancelled(
                 cancellation_event, "QRMI batch cancelled after partial completion"
             )
+            noise = _noise_block(
+                config, label, qasm, estimating=circuit_terms is not None
+            )
             request = _circuit_request(
                 qasm,
-                simulator,
+                noiseless if noise is None else noisy,
                 seed=_circuit_seed(config.seed, label, qasm),
                 shots=count,
                 terms=circuit_terms,
-                noise=_noise_block(
-                    config, label, qasm, estimating=circuit_terms is not None
-                ),
+                noise=noise,
             )
             raw = self._run_request(request, cancellation_event)
             if circuit_terms is None:
