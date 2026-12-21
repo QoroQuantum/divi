@@ -527,8 +527,10 @@ class QAOA(SolutionSamplingMixin, VariationalQuantumAlgorithm):
                   objective, not the penalty Hamiltonian), and the feasible
                   ones are returned from lowest energy up.
                 - ``"repair"``: repair infeasible solutions via the Problem's
-                  ``repair_infeasible_bitstring`` method, rank by energy.
-                  Repairs that stay infeasible are dropped.
+                  ``repair_infeasible_bitstring`` method, improve every
+                  solution with the Problem's local search, if it has one,
+                  and rank by energy. Repairs that stay infeasible are
+                  dropped.
 
         Returns:
             List of :class:`~divi.qprog.mixins.SolutionEntry`.

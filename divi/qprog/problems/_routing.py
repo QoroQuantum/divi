@@ -200,12 +200,7 @@ def _orient_route(route: Sequence[int], symmetric: bool) -> tuple[int, ...]:
     return min(tuple(route), tuple(reversed(route))) if symmetric else tuple(route)
 
 
-def repair_tsp_solution(
-    bitstring: str,
-    n_cities: int,
-    start_city: int,
-    cost_matrix: npt.NDArray[np.floating],
-) -> tuple[str, list[int], float]:
+def repair_tsp_solution(bitstring: str, n_cities: int) -> str:
     """Repair an infeasible bitstring to the nearest valid permutation.
 
     Uses the Hungarian algorithm (``scipy.optimize.linear_sum_assignment``)
@@ -217,14 +212,11 @@ def repair_tsp_solution(
     Args:
         bitstring: Binary string of length ``(n_cities - 1)²``.
         n_cities: Total number of cities.
-        start_city: Index of the fixed start/end city.
-        cost_matrix: Distance/cost matrix (used for cost evaluation).
 
     Returns:
-        Tuple of (repaired_bitstring, tour, cost).
+        The repaired bitstring.
     """
     m = n_cities - 1
-    cities = [c for c in range(n_cities) if c != start_city]
 
     # Parse the bitstring into a (soft) assignment matrix
     mat = np.array([int(b) for b in bitstring], dtype=np.float64).reshape(m, m)
@@ -238,18 +230,7 @@ def repair_tsp_solution(
     repaired = np.zeros((m, m), dtype=int)
     repaired[row_ind, col_ind] = 1
 
-    repaired_bitstring = "".join(str(x) for x in repaired.flatten())
-
-    # Decode tour
-    tour = [start_city]
-    for t in range(m):
-        city_idx = int(np.argmax(repaired[:, t]))
-        tour.append(cities[city_idx])
-    tour.append(start_city)
-
-    cost = compute_tour_cost(tour, cost_matrix)
-
-    return repaired_bitstring, tour, cost
+    return "".join(str(x) for x in repaired.flatten())
 
 
 # --- CVRP utilities (one-hot) ---
@@ -648,7 +629,7 @@ def repair_cvrp_solution(
     demands: npt.NDArray[np.floating],
     capacity: float,
     depot: int = 0,
-) -> tuple[str, list[list[int]], float]:
+) -> str:
     """Repair an infeasible CVRP bitstring.
 
     1. Parse the soft assignment matrix.
@@ -672,11 +653,10 @@ def repair_cvrp_solution(
         depot: Depot index.
 
     Returns:
-        Tuple of (repaired_bitstring, routes, total_cost).
+        The repaired bitstring.
     """
     max_steps = n_customers
-    n_nodes = len(demands)
-    customers = [c for c in range(n_nodes) if c != depot]
+    customers = [c for c in range(len(demands)) if c != depot]
 
     bits = (
         np.array([int(b) for b in bitstring], dtype=np.float64)
@@ -749,19 +729,7 @@ def repair_cvrp_solution(
         if packed is not None:
             repaired = packed
 
-    repaired_bitstring = "".join(str(x) for x in repaired.transpose(2, 0, 1).flatten())
-    routes = decode_cvrp_solution(
-        repaired_bitstring, n_customers, n_vehicles, depot, n_nodes
-    )
-
-    # Compute total cost
-    total_cost = 0.0
-    if routes is not None:
-        for route in routes:
-            for i in range(len(route) - 1):
-                total_cost += cost_matrix[route[i], route[i + 1]]
-
-    return repaired_bitstring, routes or [], float(total_cost)
+    return "".join(str(x) for x in repaired.transpose(2, 0, 1).flatten())
 
 
 # --- CVRP utilities (binary encoding) ---
@@ -2011,11 +1979,8 @@ class TSPProblem(BinaryOptimizationProblem):
             )
         return is_valid_tsp_tour(bitstring, self._n_cities)
 
-    def repair_infeasible_bitstring(self, bitstring: str) -> tuple[str, Any, float]:
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
         """Repair ``bitstring`` to the nearest valid tour, by Hamming distance.
-
-        Returns:
-            ``(repaired_bitstring, tour, cost)``.
 
         Raises:
             NotImplementedError: For the ``"binary"`` encoding.
@@ -2024,9 +1989,7 @@ class TSPProblem(BinaryOptimizationProblem):
             raise NotImplementedError(
                 "repair_infeasible_bitstring is not implemented for binary TSP."
             )
-        return repair_tsp_solution(
-            bitstring, self._n_cities, self._start_city, self._cost_matrix
-        )
+        return repair_tsp_solution(bitstring, self._n_cities)
 
     def compute_energy(self, bitstring: str) -> float:
         """Cost of the tour ``bitstring`` encodes.
@@ -2173,11 +2136,11 @@ class _PartitionTSPProblem(TSPProblem):
             return super().decode_fn
         return self._decode_repaired_tour
 
-    def _decode_repaired_tour(self, bitstring: str) -> list[int]:
+    def _decode_repaired_tour(self, bitstring: str) -> list[int] | None:
         tour = self._decode_tour(bitstring)
-        if tour is not None:
-            return tour
-        return self.repair_infeasible_bitstring(bitstring)[1]
+        if tour is None:
+            tour = self._decode_tour(self.repair_infeasible_bitstring(bitstring))
+        return tour
 
 
 # --- CVRPProblem ---
@@ -2355,17 +2318,14 @@ class CVRPProblem(_RoutingProblemBase):
             depot=self._depot,
         )
 
-    def repair_infeasible_bitstring(
-        self, bitstring: str
-    ) -> tuple[str, Any, float | None]:
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
         """Repair ``bitstring`` to valid, capacity-respecting routes.
 
-        Returns:
-            ``(repaired_bitstring, routes, cost)``. The ``"binary"`` encoding
-            returns ``(bitstring, None, None)`` unchanged.
+        The result stays over capacity when no such routes are found. The
+        ``"binary"`` encoding returns ``bitstring`` unchanged.
         """
         if self._encoding == "binary":
-            return bitstring, None, None
+            return bitstring
         return repair_cvrp_solution(
             bitstring,
             n_customers=self._n_cities - 1,

@@ -35,7 +35,7 @@ sections below, and routing problems
 
 Custom problems provide a ``cost_hamiltonian`` (a
 :class:`~qiskit.quantum_info.SparsePauliOp`) and a ``decode_fn``; optional hooks
-customise the mixer, initial state, feasibility and repair. See
+customise the mixer, initial state, feasibility, repair and energy. See
 :class:`~divi.qprog.problems.QAOAProblem` for the full contract. Two helpers
 build the cost Hamiltonian from common inputs:
 
@@ -163,7 +163,9 @@ Built-in graph problems include:
 ``use_constrained_mixer`` (default ``True``); ``False`` uses the X mixer with
 penalty terms instead. Each problem takes a ``networkx`` or ``rustworkx``
 graph, and ``get_top_solutions(feasibility="filter")`` ranks samples by the
-problem's energy.
+problem's energy. For cliques, independent sets, vertex covers and matchings,
+``feasibility="repair"`` repairs the infeasible samples as well, then improves
+every sample with a classical local search.
 
 Example: Finding the max-clique of a graph:
 

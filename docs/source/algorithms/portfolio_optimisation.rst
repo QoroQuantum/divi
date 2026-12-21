@@ -30,13 +30,11 @@ repaired; the default ranks by probability, feasible or not.
 ``metrics(assignment)`` gives the expected return, volatility and Sharpe ratio
 of a feasible assignment, such as an entry's ``bitstring``.
 
-Repair stops as soon as every constraint holds, so a repaired portfolio is
-often not locally optimal. ``improve_bitstring(entry.bitstring)`` makes the
-best feasible one-unit transfer between assets until none lowers the objective.
-Apply it to every repaired entry and keep the lowest energy, since the best
-entry before the search is often not the best after it. Compare against
-random bitstrings improved the same way, since this search alone often finds
-good portfolios.
+``"repair"`` also improves every sample, feasible or repaired, by moving one
+unit at a time between assets while that lowers the objective. This classical
+search often finds good portfolios from random bitstrings too, so a low
+objective says little about the samples themselves; use
+``feasibility="filter"`` to rank the feasible samples as measured.
 
 To run PCE when :math:`K` is well below half the assets, use
 :class:`~divi.qprog.algorithms.ProgressivePCE`; samples of

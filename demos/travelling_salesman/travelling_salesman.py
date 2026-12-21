@@ -408,11 +408,11 @@ def solve_with_pce(
         f"   Found {n_feasible} exactly feasible solutions out of {len(top_solutions)}"
     )
 
-    _, tour, distance = min(
+    best = min(
         (tsp.repair_infeasible_bitstring(sol.bitstring) for sol in top_solutions),
-        key=lambda repaired: repaired[2],
+        key=tsp.compute_energy,
     )
-    return tour, distance, n_qubits
+    return tsp.decode_fn(best), tsp.compute_energy(best), n_qubits
 
 
 if __name__ == "__main__":

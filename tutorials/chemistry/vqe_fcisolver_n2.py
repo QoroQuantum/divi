@@ -88,7 +88,8 @@ if __name__ == "__main__":
 
     try:
         converged = cc.CCSD(results[2.5][0]).run(verbose=0).converged
-    except np.linalg.LinAlgError:
+    # On recent NumPy, PySCF's handler for a singular matrix raises AttributeError.
+    except (np.linalg.LinAlgError, AttributeError):
         converged = False
     print(f"\nRHF-based CCSD at 2.5 Å converged: {converged}")
 

@@ -406,7 +406,8 @@ def test_partitioned_rx_problem_extends_and_scores_like_nx_twin(
     if problem_cls is MaxCutProblem:
         assert selected == chosen
     else:
-        assert set(selected) <= set(chosen)
+        (nx_entry,) = nx_problem.postprocess_candidates([(0.0, candidate, 1.0)])
+        assert selected == nx_entry.decoded
         assert nx_problem.is_feasible(
             "".join("1" if node in selected else "0" for node in graph.node_indexes())
         )

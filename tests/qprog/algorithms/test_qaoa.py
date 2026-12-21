@@ -1020,7 +1020,7 @@ class _RepairToFullCover(MinVertexCoverProblem):
     """Repairs every infeasible cover to the all-selected one."""
 
     def repair_infeasible_bitstring(self, bitstring):
-        return "1" * len(bitstring), "repaired", float(len(bitstring))
+        return "1" * len(bitstring)
 
 
 @pytest.fixture
@@ -1072,13 +1072,13 @@ def test_get_top_solutions_selection(ramp_qaoa, kwargs, expected):
     assert all(solution.decoded is None for solution in solutions)
 
 
-def test_get_top_solutions_repair_merges_into_the_repaired_cover(ramp_qaoa):
-    """The eight infeasible samples (total weight 47/136) fold into 1111."""
+def test_get_top_solutions_repair_merges_every_sample_into_a_minimal_cover(ramp_qaoa):
+    """All 16 samples, eight of them infeasible, end in a two-node cover."""
     solutions = ramp_qaoa.get_top_solutions(n=None, feasibility="repair")
 
-    full_cover = next(s for s in solutions if s.bitstring == "1111")
-    assert full_cover.prob == pytest.approx((16 + 47) / 136)
-    assert len(solutions) == 8
+    assert {s.bitstring for s in solutions} == {"1010", "0110", "0101"}
+    assert {s.energy for s in solutions} == {2.0}
+    assert sum(s.prob for s in solutions) == pytest.approx(1.0)
 
 
 def test_get_top_solutions_merges_samples_differing_only_in_slack(

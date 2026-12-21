@@ -885,21 +885,54 @@ class TestPostprocessCandidatesGraph:
         )
 
     def test_feasible_candidates_are_ranked_by_objective_and_merged(self):
-        problem = MaxIndependentSetProblem(nx.path_graph(4))
+        problem = MaxIndependentSetProblem(nx.path_graph(5))
 
         results = problem.postprocess_candidates(
             [
-                (0.0, [1, 0, 0, 0], 0.5),
-                (0.0, [1, 0, 1, 0], 0.125),
-                (0.0, [1, 0, 1, 0], 0.25),
+                (0.0, [0, 1, 0, 1, 0], 0.5),
+                (0.0, [1, 0, 1, 0, 1], 0.125),
+                (0.0, [1, 0, 1, 0, 1], 0.25),
             ],
             strict=True,
         )
 
         assert results == [
-            SolutionEntry("1010", 0.375, [0, 2], -2.0),
-            SolutionEntry("1000", 0.5, [0], -1.0),
+            SolutionEntry("10101", 0.375, [0, 2, 4], -3.0),
+            SolutionEntry("01010", 0.5, [1, 3], -2.0),
         ]
+
+    @pytest.mark.parametrize(
+        "problem_cls, better_bit",
+        [
+            pytest.param(MaxIndependentSetProblem, "1", id="mis"),
+            pytest.param(MinVertexCoverProblem, "0", id="mvc"),
+            pytest.param(MaxCliqueProblem, "1", id="clique"),
+        ],
+    )
+    def test_repair_ranking_ends_where_no_single_node_improves(
+        self, problem_cls, better_bit
+    ):
+        graph = nx.gnp_random_graph(8, 0.4, seed=3)
+        graph.add_node(8)
+        graph.add_edge(5, 5)
+        problem = problem_cls(graph)
+
+        for bits in itertools.product("01", repeat=9):
+            sample = "".join(bits)
+            (entry,) = problem._rank_feasible(
+                [(sample, 1.0)], "repair", problem.decode_fn
+            )
+            final = entry.bitstring
+
+            assert problem.is_feasible(final)
+            assert entry.energy == problem.compute_energy(final)
+            if problem.is_feasible(sample):
+                assert entry.energy <= problem.compute_energy(sample)
+            assert not any(
+                problem.is_feasible(final[:q] + better_bit + final[q + 1 :])
+                for q in range(9)
+                if final[q] != better_bit
+            )
 
     def test_repaired_candidates_merge_with_the_feasible_solution_they_become(self):
         problem = MaxIndependentSetProblem(nx.path_graph(4))

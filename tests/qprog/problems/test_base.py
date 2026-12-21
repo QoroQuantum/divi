@@ -29,13 +29,12 @@ class _EvenParityProblem(MinimalProblem):
     def compute_energy(self, bitstring: str) -> float:
         return float(bitstring.count("1"))
 
-    def repair_infeasible_bitstring(self, bitstring: str):
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
         # "111" cannot be repaired; everything else drops its last one.
         if bitstring == "111":
-            return bitstring, None, None
+            return bitstring
         i = bitstring.rindex("1")
-        repaired = bitstring[:i] + "0" + bitstring[i + 1 :]
-        return repaired, repaired, self.compute_energy(repaired)
+        return bitstring[:i] + "0" + bitstring[i + 1 :]
 
 
 class _LastBitFreeProblem(_EvenParityProblem):
@@ -70,6 +69,49 @@ def test_rank_feasible_repair_merges_duplicates_and_drops_failed_repairs():
     assert [s.bitstring for s in result] == ["000", "110"]
     assert result[0].prob == pytest.approx(0.4)
     assert [s.energy for s in result] == [0.0, 2.0]
+
+
+class _UnscoredProblem(_EvenParityProblem):
+    """Like ``_EvenParityProblem``, with the default unknown energy."""
+
+    def compute_energy(self, bitstring: str) -> None:
+        return None
+
+
+def test_rank_feasible_repair_ranks_by_probability_without_an_energy():
+    samples = [("110", 0.6), ("100", 0.4)]
+    result = _UnscoredProblem()._rank_feasible(samples, "repair", None)
+    # "100" repairs onto "000", which must not outrank the likelier "110".
+    assert [(s.bitstring, s.prob, s.energy) for s in result] == [
+        ("110", 0.6, None),
+        ("000", 0.4, None),
+    ]
+
+
+class _ImprovingProblem(_EvenParityProblem):
+    """Improves every assignment to all zeros."""
+
+    def _improve_bitstring(self, bitstring: str) -> str:
+        return "0" * len(bitstring)
+
+
+def test_rank_feasible_repair_improves_feasible_and_repaired_samples():
+    (entry,) = _ImprovingProblem()._rank_feasible(SAMPLES, "repair", None)
+    # "111" cannot be repaired, so it is dropped rather than improved.
+    assert (entry.bitstring, entry.energy) == ("000", 0.0)
+    assert entry.prob == pytest.approx(0.8)
+
+
+def test_rank_feasible_filter_does_not_improve_samples():
+    result = _ImprovingProblem()._rank_feasible(SAMPLES, "filter", None)
+    assert [s.bitstring for s in result] == ["000", "110"]
+
+
+def test_refine_samples_without_repair_drops_infeasible_and_improves_the_rest():
+    assert _ImprovingProblem()._refine_samples(SAMPLES, repair=False) == [
+        ("000", 0.4),
+        ("000", 0.1),
+    ]
 
 
 @pytest.mark.parametrize(

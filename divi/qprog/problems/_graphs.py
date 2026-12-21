@@ -475,6 +475,25 @@ class _VertexSubsetProblem(GraphProblemBase):
     def _scoring_hamiltonian(self) -> SparsePauliOp:
         return self._penalised_cost
 
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
+        """Repair ``bitstring`` greedily, one node at a time, to a feasible subset."""
+        return _build_selection_bitstring(
+            self._repair_selection(set(self._selected_qubits(bitstring))),
+            len(self._wire_labels),
+        )
+
+    def _improve_bitstring(self, bitstring: str) -> str:
+        """Set every node to ``_cost_bit`` that leaves the subset feasible, those
+        in the fewest constraints first."""
+        conflicts = self._constraint_graph
+        target = str(self._cost_bit)
+        settled = {q for q, bit in enumerate(bitstring) if bit == target}
+        for qubit in sorted(conflicts, key=conflicts.degree):
+            if qubit not in conflicts[qubit] and settled.isdisjoint(conflicts[qubit]):
+                settled.add(qubit)
+        selected = settled if self._cost_bit else set(conflicts) - settled
+        return _build_selection_bitstring(selected, len(self._wire_labels))
+
     def postprocess_candidates(
         self,
         candidates: Sequence[tuple[float, list[int], float]],
@@ -484,21 +503,19 @@ class _VertexSubsetProblem(GraphProblemBase):
         """Distinct feasible solutions, best first.
 
         Infeasible candidates are repaired greedily, or dropped when ``strict``
-        is set. The energy is :meth:`compute_energy`.
+        is set. Each is then improved by adding nodes, or dropping them from a
+        cover, while it stays feasible. The energy is :meth:`compute_energy`.
         """
-        n_qubits = len(self._wire_labels)
-        samples = []
-        for _, solution, prob in candidates:
-            selected = set(np.flatnonzero(self._fill_isolated(solution)).tolist())
-            bitstring = _build_selection_bitstring(selected, n_qubits)
-            if not self.is_feasible(bitstring):
-                if strict:
-                    continue
-                bitstring = _build_selection_bitstring(
-                    self._repair_selection(selected), n_qubits
-                )
-            samples.append((bitstring, prob, self.compute_energy(bitstring)))
-        return self._merge_entries(samples, self.decode_fn)
+        samples = self._refine_samples(
+            [
+                ("".join(map(str, self._fill_isolated(solution))), prob)
+                for _, solution, prob in candidates
+            ],
+            repair=not strict,
+        )
+        return self._merge_entries(
+            ((b, prob, self.compute_energy(b)) for b, prob in samples), self.decode_fn
+        )
 
 
 class MaxCliqueProblem(_VertexSubsetProblem):

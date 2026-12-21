@@ -168,10 +168,6 @@ def build_random_cost(rng, n_nodes):
     return cost
 
 
-def compute_route_cost(routes, cost):
-    return sum(compute_tour_cost(route, cost) for route in routes)
-
-
 def seed_best_bitstrings(ensemble, bitstrings):
     """Give each program of ``ensemble``, in order, a sampled distribution
     concentrated on one bitstring, bypassing circuit execution."""
@@ -319,24 +315,12 @@ def test_undirected_matrix_same_cost_both_directions(three_city_cost):
 
 
 class TestRepairTspSolution:
-    def test_feasible_returns_full_tuple(self, three_city_cost):
-        assert repair_tsp_solution("0110", 3, 0, three_city_cost) == (
-            "0110",
-            [0, 2, 1, 0],
-            45.0,
-        )
+    def test_feasible_is_unchanged(self):
+        assert repair_tsp_solution("0110", 3) == "0110"
 
-    def test_infeasible_repaired(self, three_city_cost):
-        repaired_bs, tour, cost_val = repair_tsp_solution("0000", 3, 0, three_city_cost)
-        assert is_valid_tsp_tour(repaired_bs, 3)
-        assert cost_val > 0
-
-    def test_repair_produces_valid_4cities(self):
-        cost = np.array(
-            [[0, 10, 15, 20], [10, 0, 25, 30], [15, 25, 0, 35], [20, 30, 35, 0]]
-        )
-        repaired_bs, _, _ = repair_tsp_solution("110100010", 4, 0, cost)
-        assert is_valid_tsp_tour(repaired_bs, 4)
+    @pytest.mark.parametrize("bitstring, n_cities", [("0000", 3), ("110100010", 4)])
+    def test_infeasible_repaired(self, bitstring, n_cities):
+        assert is_valid_tsp_tour(repair_tsp_solution(bitstring, n_cities), n_cities)
 
 
 SAMPLE_VRP = """\
@@ -882,9 +866,7 @@ class TestTSPProblem:
 
     def test_repair(self, three_city_cost):
         problem = TSPProblem(three_city_cost, start_city=0)
-        repaired_bs, _, cost = problem.repair_infeasible_bitstring("0000")
-        assert problem.is_feasible(repaired_bs)
-        assert cost > 0
+        assert problem.is_feasible(problem.repair_infeasible_bitstring("0000"))
 
     def test_compute_energy(self, three_city_cost):
         problem = TSPProblem(three_city_cost, start_city=0)
@@ -1989,19 +1971,18 @@ class TestCvrpSolutionUtils:
             np.zeros((3, 3)),
             np.array([0, 1e-9, 1e-9]),
             0.0,
-        ) == (
-            _cvrp_one_hot_bits([(0, 0, 0), (1, 0, 1)], n_customers=2),
-            [[0, 1, 0], [0, 2, 0]],
-            0.0,
-        )
+        ) == _cvrp_one_hot_bits([(0, 0, 0), (1, 0, 1)], n_customers=2)
 
     def test_repair_feasible_with_defaults(self):
-        assert repair_cvrp_solution(
-            _SPLIT_ROUTES_BITS, 3, 2, CVRP_COST, CVRP_DEMANDS, 10.0
-        ) == (_SPLIT_ROUTES_BITS, [[0, 1, 2, 0], [0, 3, 0]], 90.0)
+        assert (
+            repair_cvrp_solution(
+                _SPLIT_ROUTES_BITS, 3, 2, CVRP_COST, CVRP_DEMANDS, 10.0
+            )
+            == _SPLIT_ROUTES_BITS
+        )
 
     @pytest.mark.parametrize(
-        "assignments, n_customers, n_vehicles, demands, capacity, repaired, routes, cost",
+        "assignments, n_customers, n_vehicles, demands, capacity, repaired, routes",
         [
             (
                 [(0, 0, 0), (0, 1, 1), (0, 2, 2)],
@@ -2011,7 +1992,6 @@ class TestCvrpSolutionUtils:
                 3.0,
                 [(0, 0, 0), (0, 2, 2), (1, 0, 1)],
                 [[0, 1, 3, 0], [0, 2, 0]],
-                90.0,
             ),
             (
                 [(0, 0, 0), (0, 2, 1), (1, 1, 2)],
@@ -2021,7 +2001,6 @@ class TestCvrpSolutionUtils:
                 3.0,
                 [(0, 0, 0), (1, 0, 1), (1, 1, 2)],
                 [[0, 1, 0], [0, 2, 3, 0]],
-                67.0,
             ),
             (
                 [(0, 0, 0), (1, 0, 1), (1, 2, 2)],
@@ -2031,7 +2010,6 @@ class TestCvrpSolutionUtils:
                 2.0,
                 [(0, 0, 0), (1, 0, 1), (1, 2, 2)],
                 [[0, 1, 0], [0, 2, 3, 0]],
-                67.0,
             ),
             (
                 [(1, 0, 0), (1, 1, 1), (1, 2, 2)],
@@ -2041,7 +2019,6 @@ class TestCvrpSolutionUtils:
                 3.0,
                 [(0, 0, 2), (1, 0, 0), (1, 1, 1)],
                 [[0, 3, 0], [0, 1, 2, 0]],
-                90.0,
             ),
             (
                 [(0, 2, 0), (0, 3, 1), (1, 0, 2), (1, 1, 3)],
@@ -2051,7 +2028,6 @@ class TestCvrpSolutionUtils:
                 3.0,
                 [(0, 2, 0), (0, 3, 1), (1, 0, 2), (1, 1, 3)],
                 [[0, 1, 2, 0], [0, 3, 4, 0]],
-                25.0,
             ),
             (
                 [(0, 1, 0), (0, 3, 1), (1, 1, 2), (1, 3, 3)],
@@ -2061,7 +2037,6 @@ class TestCvrpSolutionUtils:
                 4.0,
                 [(0, 0, 3), (0, 1, 0), (1, 1, 2), (2, 0, 1)],
                 [[0, 4, 1, 0], [0, 3, 0], [0, 2, 0]],
-                22.0,
             ),
             (
                 [(0, 3, 0), (1, 0, 1), (1, 2, 2), (1, 3, 3)],
@@ -2071,7 +2046,6 @@ class TestCvrpSolutionUtils:
                 5.0,
                 [(0, 0, 2), (0, 3, 0), (1, 0, 1), (1, 3, 3)],
                 [[0, 3, 1, 0], [0, 2, 4, 0]],
-                25.0,
             ),
             (
                 [(0, 0, 0), (0, 2, 1), (0, 3, 2), (1, 1, 3)],
@@ -2081,7 +2055,6 @@ class TestCvrpSolutionUtils:
                 4.0,
                 [(0, 0, 0), (0, 2, 1), (1, 0, 2), (1, 1, 3)],
                 [[0, 1, 2, 0], [0, 3, 4, 0]],
-                25.0,
             ),
         ],
     )
@@ -2094,9 +2067,8 @@ class TestCvrpSolutionUtils:
         capacity,
         repaired,
         routes,
-        cost,
     ):
-        assert repair_cvrp_solution(
+        result = repair_cvrp_solution(
             _cvrp_one_hot_bits(assignments, n_vehicles, n_customers),
             n_customers,
             n_vehicles,
@@ -2104,41 +2076,34 @@ class TestCvrpSolutionUtils:
             np.array(demands, dtype=float),
             capacity,
             depot=0,
-        ) == (_cvrp_one_hot_bits(repaired, n_vehicles, n_customers), routes, cost)
+        )
+        assert result == _cvrp_one_hot_bits(repaired, n_vehicles, n_customers)
+        assert decode_cvrp_solution(result, n_customers, n_vehicles) == routes
 
     def test_repair_produces_valid(self):
         # All zeros -> infeasible
-        bitstring = "0" * 18
-        repaired_bs, routes, cost = repair_cvrp_solution(
-            bitstring, 3, 2, CVRP_COST, CVRP_DEMANDS, 10.0, depot=0
+        repaired = repair_cvrp_solution(
+            "0" * 18, 3, 2, CVRP_COST, CVRP_DEMANDS, 10.0, depot=0
         )
-        assert len(repaired_bs) == 18
-        assert routes is not None
-        # Every customer served exactly once, within capacity — the decoder wraps
-        # each route in the depot regardless, so the wrapper proves nothing.
-        assert is_valid_cvrp_solution(repaired_bs, 3, 2, CVRP_DEMANDS, 10.0, depot=0)
+        assert is_valid_cvrp_solution(repaired, 3, 2, CVRP_DEMANDS, 10.0, depot=0)
 
     def test_repair_swaps_customers_when_moving_one_cannot_fit(self):
         cost = build_random_cost(np.random.default_rng(0), 4)
         problem = CVRPProblem(
             cost, demands=np.array([0, 2, 1, 3.0]), capacity=3.0, n_vehicles=2
         )
-        repaired, routes, repaired_cost = problem.repair_infeasible_bitstring(
-            "100000000100100000"
-        )
+        repaired = problem.repair_infeasible_bitstring("100000000100100000")
         assert repaired == _cvrp_one_hot_bits([(0, 0, 2), (1, 0, 1), (1, 1, 0)])
-        assert routes == [[0, 3, 0], [0, 2, 1, 0]]
-        assert repaired_cost == compute_route_cost(routes, cost)
+        assert problem.decode_fn(repaired) == [[0, 3, 0], [0, 2, 1, 0]]
 
     def test_repair_makes_every_manifold_state_feasible_when_a_packing_exists(self):
         cost = build_random_cost(np.random.default_rng(1), 4)
         demands = np.array([0, 2, 1, 3.0])
         for bits in enumerate_one_hot_per_block_states(3, 6):
-            repaired, routes, repaired_cost = repair_cvrp_solution(
+            repaired = repair_cvrp_solution(
                 "".join(map(str, bits)), 3, 2, cost, demands, 3.0
             )
             assert is_valid_cvrp_solution(repaired, 3, 2, demands, 3.0)
-            assert repaired_cost == pytest.approx(compute_route_cost(routes, cost))
 
     @pytest.mark.parametrize("seed", range(6))
     def test_repair_is_feasible_exactly_when_a_packing_exists(self, seed):
@@ -2160,7 +2125,7 @@ class TestCvrpSolutionUtils:
             n_bits = n_vehicles * n_customers**2
             for _ in range(40):
                 bitstring = "".join(map(str, rng.integers(0, 2, n_bits)))
-                repaired, routes, repaired_cost = repair_cvrp_solution(
+                repaired = repair_cvrp_solution(
                     bitstring, n_customers, n_vehicles, cost, demands, capacity
                 )
                 assert (
@@ -2169,7 +2134,6 @@ class TestCvrpSolutionUtils:
                     )
                     is packing_exists
                 )
-                assert repaired_cost == pytest.approx(compute_route_cost(routes, cost))
 
     def test_repair_leaves_feasible_manifold_states_unchanged(self):
         cost = build_random_cost(np.random.default_rng(2), 4)
@@ -2178,7 +2142,7 @@ class TestCvrpSolutionUtils:
             bitstring = "".join(map(str, bits))
             if is_valid_cvrp_solution(bitstring, 3, 2, demands, 3.0):
                 assert (
-                    repair_cvrp_solution(bitstring, 3, 2, cost, demands, 3.0)[0]
+                    repair_cvrp_solution(bitstring, 3, 2, cost, demands, 3.0)
                     == bitstring
                 )
 
@@ -2189,13 +2153,13 @@ class TestCvrpSolutionUtils:
             once = repair_cvrp_solution(
                 "".join(map(str, bits)), 3, 2, cost, demands, 3.0
             )
-            twice = repair_cvrp_solution(once[0], 3, 2, cost, demands, 3.0)
+            twice = repair_cvrp_solution(once, 3, 2, cost, demands, 3.0)
             assert twice == once
 
     def test_repair_returns_the_over_capacity_result_when_no_packing_exists(self):
         demands = np.array([0, 2, 2, 2.0])
         bitstring = _cvrp_one_hot_bits([(0, 0, 0), (0, 1, 1), (0, 2, 2)])
-        repaired, _, _ = repair_cvrp_solution(bitstring, 3, 2, CVRP_COST, demands, 3.0)
+        repaired = repair_cvrp_solution(bitstring, 3, 2, CVRP_COST, demands, 3.0)
         assert not is_valid_cvrp_solution(repaired, 3, 2, demands, 3.0)
 
 
@@ -2295,7 +2259,7 @@ class TestCVRPProblem:
         )
         over_capacity = _cvrp_one_hot_bits([(0, 0, 0), (0, 1, 1), (0, 2, 2)])
         assert problem.is_feasible(over_capacity) is False
-        repaired, _, _ = problem.repair_infeasible_bitstring(over_capacity)
+        repaired = problem.repair_infeasible_bitstring(over_capacity)
         assert problem.is_feasible(repaired) is True
 
     @pytest.mark.parametrize("symmetric", [True, False])

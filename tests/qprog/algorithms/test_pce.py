@@ -910,7 +910,7 @@ class _OneHotProblem(BinaryOptimizationProblem):
         return bitstring.count("1") == 1
 
     def repair_infeasible_bitstring(self, bitstring):
-        return "100", "repaired", 0.0
+        return "100"
 
 
 def test_pce_repair_folds_infeasible_samples_into_the_repair(make_pce):

@@ -916,7 +916,8 @@ class PCE(SolutionSamplingMixin, LayeredAnsatzMixin, VariationalQuantumAlgorithm
                 probability. ``"filter"`` keeps solutions that meet the
                 constraints and penalty, ranked by ``compute_energy`` (the
                 objective without penalties); ``"repair"`` repairs the rest
-                first.
+                first, then improves every solution with the problem's local
+                search, if it has one.
 
         Returns:
             list[SolutionEntry]: Entries whose ``bitstring`` is the
