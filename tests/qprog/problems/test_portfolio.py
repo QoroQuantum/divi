@@ -132,10 +132,8 @@ def test_penalty_is_zero_exactly_on_feasible_portfolios(make, n_decision):
 def test_repair_reaches_feasibility_with_matching_slack(make, n_decision):
     problem = make()
     for head in _bits(n_decision):
-        repaired, decoded, energy = problem.repair_infeasible_bitstring(head)
+        repaired = problem.repair_infeasible_bitstring(head)
         assert problem.is_feasible(repaired), head
-        np.testing.assert_allclose(decoded, problem.decode_fn(repaired))
-        assert energy == pytest.approx(problem.compute_energy(repaired))
         assert completed_penalty(problem, repaired) == pytest.approx(0.0, abs=1e-9)
 
 
@@ -320,12 +318,10 @@ def test_repair_fills_the_budget_greedily_on_the_objective():
     problem = PortfolioSelectionProblem(
         [1.0, 0.5, 0.0], np.zeros((3, 3)), 2, risk_tolerance=1.0
     )
-    _, held, energy = problem.repair_infeasible_bitstring("100")
-    assert held == [0, 1]
-    assert energy == pytest.approx(-0.75)
+    assert problem.repair_infeasible_bitstring("100") == "110"
 
 
-def test_repair_returns_no_energy_when_the_constraints_conflict():
+def test_repair_stays_infeasible_when_the_constraints_conflict():
     # Each constraint alone admits a portfolio, but no portfolio meets both.
     problem = PortfolioSelectionProblem(
         np.zeros(4),
@@ -336,9 +332,75 @@ def test_repair_returns_no_energy_when_the_constraints_conflict():
             LinearConstraint({0: 1, 1: 1}, ">=", 1.0),
         ],
     )
-    repaired, _, energy = problem.repair_infeasible_bitstring("0011")
-    assert energy is None
-    assert not problem.is_feasible(repaired)
+    assert not problem.is_feasible(problem.repair_infeasible_bitstring("0011"))
+
+
+IMPROVE_CASES = [
+    *SELECTION_CASES,
+    pytest.param(_make_allocation, 6, id="allocation-log"),
+    pytest.param(
+        lambda: _make_allocation(constraints=[ESG_72]), 6, id="allocation-log-esg"
+    ),
+    # Every 9-bit head, so broken walls are included.
+    pytest.param(
+        lambda: _make_allocation(encoding="domain_wall"),
+        9,
+        id="allocation-domain-wall",
+    ),
+    pytest.param(
+        lambda: _make_allocation(encoding="domain_wall", constraints=[ESG_72]),
+        9,
+        id="allocation-domain-wall-esg",
+    ),
+]
+
+
+def _rank_repaired(problem, bitstring):
+    (entry,) = problem._rank_feasible([(bitstring, 1.0)], "repair", problem.decode_fn)
+    return entry
+
+
+@pytest.mark.parametrize("make, n_decision", IMPROVE_CASES)
+def test_repair_ranking_is_feasible_and_no_worse_than_the_repair(make, n_decision):
+    problem = make()
+    for head in _bits(n_decision):
+        start = (
+            head
+            if problem.is_feasible(head)
+            else problem.repair_infeasible_bitstring(head)
+        )
+        entry = _rank_repaired(problem, head)
+        assert problem.is_feasible(entry.bitstring), head
+        np.testing.assert_allclose(entry.decoded, problem.decode_fn(entry.bitstring))
+        assert entry.energy == pytest.approx(problem.compute_energy(entry.bitstring))
+        assert entry.energy <= problem.compute_energy(start) + 1e-12, head
+
+
+@pytest.mark.parametrize("make, n_decision", IMPROVE_CASES)
+def test_repair_ranking_ends_where_no_feasible_transfer_lowers_the_objective(
+    make, n_decision
+):
+    problem = make()
+    for head in _bits(n_decision):
+        units = problem._units(_rank_repaired(problem, head).bitstring)
+        transfers = _enumerate_transfers(problem, units, 1)
+        if transfers is None:
+            continue
+        current = problem._objective(units)
+        for moved in transfers[2]:
+            if problem.is_feasible(problem._encode_assignment(moved)):
+                assert problem._objective(moved) >= current - 1e-12, head
+
+
+def test_repair_ranking_moves_a_feasible_portfolio_to_a_better_one():
+    problem = PortfolioSelectionProblem(
+        [1.0, 0.5, 0.0], np.zeros((3, 3)), 1, risk_tolerance=1.0
+    )
+    assert problem.is_feasible("001")
+    entry = _rank_repaired(problem, "001")
+    assert entry.bitstring == "100"
+    assert entry.decoded == [0]
+    assert entry.energy == pytest.approx(-1.0)
 
 
 def _random_constraints(rng, n, total, cap):
@@ -354,14 +416,6 @@ def _random_constraints(rng, n, total, cap):
             LinearConstraint(coefficients, sense, coefficients @ units / total)
         )
     return constraints
-
-
-def _assert_repair_is_feasible_or_none(problem, n_decision):
-    for head in _bits(n_decision):
-        repaired, _, energy = problem.repair_infeasible_bitstring(head)
-        assert (energy is None) == (not problem.is_feasible(repaired)), head
-        if energy is not None:
-            assert energy == pytest.approx(problem.compute_energy(repaired))
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -390,12 +444,15 @@ def _assert_repair_is_feasible_or_none(problem, n_decision):
         ),
     ],
 )
-def test_repair_terminates_feasible_or_none_under_competing_constraints(
+def test_repair_settles_on_a_fully_invested_portfolio_under_competing_constraints(
     make, n_assets, n_decision, total, cap, seed
 ):
     rng = np.random.default_rng(seed)
     problem = make(_random_constraints(rng, n_assets, total, cap))
-    _assert_repair_is_feasible_or_none(problem, n_decision)
+    for head in _bits(n_decision):
+        repaired = problem.repair_infeasible_bitstring(head)
+        assert problem._units(repaired).sum() == total, head
+        assert problem.repair_infeasible_bitstring(repaired) == repaired, head
 
 
 def _only_a_double_swap_repairs():
@@ -411,12 +468,10 @@ def _only_a_double_swap_repairs():
     )
 
 
-def test_repair_returns_none_when_double_transfers_are_capped(mocker):
+def test_repair_stays_infeasible_when_double_transfers_are_capped(mocker):
     mocker.patch("divi.qprog.problems._portfolio._MAX_DOUBLE_TRANSFERS", 0)
     problem = _only_a_double_swap_repairs()
-    repaired, _, energy = problem.repair_infeasible_bitstring("11000")
-    assert energy is None
-    assert not problem.is_feasible(repaired)
+    assert not problem.is_feasible(problem.repair_infeasible_bitstring("11000"))
 
 
 class TestPortfolioSelection:
@@ -483,10 +538,9 @@ class TestPortfolioSelection:
 
     def test_repair_exchanges_two_holdings_when_single_swaps_stall(self):
         problem = _only_a_double_swap_repairs()
-        repaired, held, energy = problem.repair_infeasible_bitstring("11000")
-        assert held == [2, 3]
+        repaired = problem.repair_infeasible_bitstring("11000")
+        assert repaired == "00110"
         assert problem.is_feasible(repaired)
-        assert energy is not None
 
     def test_default_mixer_and_initial_state(self):
         problem = _make_selection()

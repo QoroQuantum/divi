@@ -10,6 +10,7 @@ them, so the weights are ``units / total``. Selection holds ``K`` assets with
 one unit each; allocation spreads ``L`` units on a grid of step ``1/L``.
 """
 
+import itertools
 import math
 import operator
 import warnings
@@ -258,11 +259,19 @@ class _PortfolioBase(BinaryOptimizationProblem):
         """
         total = self._total
         gradient = 2 * (self._sigma @ (units / total)) + self._linear
-        assets = np.concatenate([dst, src], axis=1)
-        sign = np.repeat([1.0, -1.0], dst.shape[1])
-        linear = gradient[assets] @ sign / total
-        curvature = self._sigma[assets[:, :, None], assets[:, None, :]]
-        return linear + curvature @ sign @ sign / total**2
+        moves = [(assets, 1.0) for assets in dst.T] + [
+            (assets, -1.0) for assets in src.T
+        ]
+        linear = np.sum([sign * gradient[assets] for assets, sign in moves], axis=0)
+        # One lookup per pair of moves: a single broadcast lookup is slower.
+        curvature = np.sum(
+            [
+                s * t * self._sigma[a, b]
+                for (a, s), (b, t) in itertools.product(moves, repeat=2)
+            ],
+            axis=0,
+        )
+        return linear / total + curvature / total**2
 
     def metrics(self, bitstring: str, *, risk_free: float = 0.0) -> dict[str, float]:
         """Expected return, volatility and Sharpe ratio of the portfolio in ``bitstring``.
@@ -289,9 +298,7 @@ class _PortfolioBase(BinaryOptimizationProblem):
             "sharpe": (ret - risk_free) / vol if vol > 0 else float("nan"),
         }
 
-    def repair_infeasible_bitstring(
-        self, bitstring: str
-    ) -> tuple[str, Any, float | None]:
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
         """Repair a bitstring to a fully invested portfolio that meets every constraint.
 
         First adds or removes single units greedily on the objective until the
@@ -299,17 +306,11 @@ class _PortfolioBase(BinaryOptimizationProblem):
         moves one unit from one asset to another, picking the move that most
         reduces the total violation (each constraint's violation divided by the
         spread of its coefficients) and breaking ties on the objective; when no
-        single move helps, it tries two moves at once.
-
-        Returns:
-            ``(bitstring, decoded, energy)``, with ``decoded`` as from
-            :attr:`decode_fn`. ``energy`` is ``None`` when no sequence of such
-            moves reaches feasibility.
+        single move helps, it tries two moves at once. The result stays
+        infeasible when no sequence of such moves reaches feasibility.
         """
         units = self._transfer_to_feasible(self._fill_budget(self._units(bitstring)))
-        repaired = self._encode_assignment(units)
-        energy = self.compute_energy(repaired) if self.is_feasible(repaired) else None
-        return repaired, self.decode_fn(repaired), energy
+        return self._encode_assignment(units)
 
     def _fill_budget(self, units: np.ndarray) -> np.ndarray:
         while (gap := self._total - units.sum()) != 0:
@@ -351,15 +352,16 @@ class _PortfolioBase(BinaryOptimizationProblem):
             units = moved
         return units
 
-    def _improve_by_transfers(self, units: np.ndarray) -> np.ndarray:
+    def _improve_bitstring(self, bitstring: str) -> str:
         """Best feasible one-unit transfer, repeated while the objective falls."""
+        units = self._units(bitstring)
         current = float(self._objective(units))
         while (best := self._best_transfers(units, 1)) is not None:
             moved, violation, objective = best
             if violation > _EPS or objective >= current - _EPS * max(1.0, abs(current)):
                 break
             units, current = moved, objective
-        return units
+        return self._encode_assignment(units)
 
     def _best_transfers(
         self, units: np.ndarray, n_moves: int
@@ -533,19 +535,16 @@ class _PortfolioBase(BinaryOptimizationProblem):
         Infeasible candidates are repaired, or dropped when ``strict`` is set or
         the repair fails, then improved by feasible one-unit transfers.
         """
-        samples = []
-        for _, solution, prob in candidates:
-            bitstring = self._global_bitstring(solution)
-            if not self.is_feasible(bitstring):
-                if strict:
-                    continue
-                bitstring, _, energy = self.repair_infeasible_bitstring(bitstring)
-                if energy is None:
-                    continue
-            units = self._improve_by_transfers(self._units(bitstring))
-            bitstring = self._encode_assignment(units)
-            samples.append((bitstring, prob, self.compute_energy(bitstring)))
-        return self._merge_entries(samples, self.decode_fn)
+        samples = self._refine_samples(
+            [
+                (self._global_bitstring(solution), prob)
+                for _, solution, prob in candidates
+            ],
+            repair=not strict,
+        )
+        return self._merge_entries(
+            ((b, prob, self.compute_energy(b)) for b, prob in samples), self.decode_fn
+        )
 
 
 class PortfolioSelectionProblem(_PortfolioBase):

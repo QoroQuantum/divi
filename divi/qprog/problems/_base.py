@@ -166,23 +166,13 @@ class QAOAProblem(ABC):
         """
         return True
 
-    def repair_infeasible_bitstring(
-        self, bitstring: str
-    ) -> tuple[str, Any, float | None]:
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
         """Repair an infeasible assignment bitstring into a feasible one.
 
-        Returns:
-            A three-element tuple ``(repaired_bitstring, decoded, energy)``:
-
-            - **repaired_bitstring**: The feasible assignment after repair.
-            - **decoded**: Domain-level solution (e.g. tour list, routes),
-              or ``None`` if unavailable.
-            - **energy**: Objective value of the repaired solution,
-              or ``None`` if unknown.
-
-        The default implementation returns the bitstring unchanged.
+        The result is still infeasible when the repair fails; check it with
+        :meth:`is_feasible`. Defaults to ``bitstring`` unchanged.
         """
-        return bitstring, None, None
+        return bitstring
 
     def _solution_key(self, bitstring: str) -> Hashable:
         """Identifies the domain solution of an assignment, for merging samples.
@@ -213,6 +203,37 @@ class QAOAProblem(ABC):
         """
         return [self.compute_energy(bitstring) for bitstring in bitstrings]
 
+    def _improve_bitstring(self, bitstring: str) -> str:
+        """A feasible assignment that scores no worse than the feasible ``bitstring``.
+
+        Defaults to ``bitstring`` itself; override with a local search.
+        """
+        return bitstring
+
+    def _refine_samples(
+        self, samples: Sequence[tuple[str, float]], *, repair: bool = True
+    ) -> list[tuple[str, float]]:
+        """The feasible ``(bitstring, prob)`` samples, each improved by
+        :meth:`_improve_bitstring`.
+
+        Infeasible samples are repaired first, or dropped without ``repair``.
+        Repairs that stay infeasible are dropped.
+        """
+        distinct = list(dict.fromkeys(bitstring for bitstring, _ in samples))
+        feasible = self._feasible_mask(distinct)
+        kept = {b: b for b, ok in zip(distinct, feasible, strict=True) if ok}
+        if repair:
+            infeasible = [b for b in distinct if b not in kept]
+            repairs = [self.repair_infeasible_bitstring(b) for b in infeasible]
+            feasible = self._feasible_mask(repairs)
+            kept.update(
+                (b, repaired)
+                for b, repaired, ok in zip(infeasible, repairs, feasible, strict=True)
+                if ok
+            )
+        improved = {b: self._improve_bitstring(b) for b in set(kept.values())}
+        return [(improved[kept[b]], prob) for b, prob in samples if b in kept]
+
     def _rank_feasible(
         self,
         solutions: Iterable[tuple[str, float]],
@@ -223,80 +244,51 @@ class QAOAProblem(ABC):
         """The ``n`` best feasible ``(bitstring, prob)`` samples (all for
         ``None``), ranked by energy, then probability.
 
-        Infeasible bitstrings are dropped (``"filter"``) or repaired
-        (``"repair"``), and repairs that stay infeasible are dropped. Samples of
+        ``"filter"`` drops infeasible bitstrings; ``"repair"`` repairs them and
+        improves every sample, as :meth:`_refine_samples` does. Samples of
         the same solution are merged, summing their probabilities, under the
         most probable sample's bitstring. Ties rank by bitstring.
         """
-        ordered = sorted(solutions, key=lambda s: (-s[1], s[0]))
-        bitstrings = [bitstring for bitstring, _ in ordered]
-        feasible = self._feasible_mask(bitstrings)
-        repairs: dict[int, tuple[str, Any, float | None]] = {}
-        if feasibility == "repair" and (
-            type(self).repair_infeasible_bitstring
-            is not QAOAProblem.repair_infeasible_bitstring
-        ):
-            infeasible = [i for i, ok in enumerate(feasible) if not ok]
-            attempts = [
-                self.repair_infeasible_bitstring(bitstrings[i]) for i in infeasible
-            ]
-            kept = self._feasible_mask([attempt[0] for attempt in attempts])
-            repairs = {i: a for i, a, ok in zip(infeasible, attempts, kept) if ok}
-
-        first: dict[Hashable, tuple[str, Any, float | None]] = {}
-        total: defaultdict[Hashable, float] = defaultdict(float)
-        unscored: list[Hashable] = []
-        for i, (bitstring, prob) in enumerate(ordered):
-            if feasible[i]:
-                key = self._solution_key(bitstring)
-                if key not in first:
-                    first[key] = (bitstring, None, None)
-                    unscored.append(key)
-            elif i in repairs:
-                bitstring, repaired, energy = repairs[i]
-                key = self._solution_key(bitstring)
-                first.setdefault(key, (bitstring, repaired, energy))
-            else:
-                continue
-            total[key] += prob
-        if ordered and not first:
+        samples = sorted(solutions, key=lambda s: (-s[1], s[0]))
+        if feasibility == "repair":
+            kept = self._refine_samples(samples)
+        else:
+            feasible = self._feasible_mask([bitstring for bitstring, _ in samples])
+            kept = [s for s, ok in zip(samples, feasible, strict=True) if ok]
+        if samples and not kept:
             warn(
-                f"feasibility={feasibility!r} kept none of the {len(ordered)} "
+                f"feasibility={feasibility!r} kept none of the {len(samples)} "
                 "sampled solutions: none is feasible.",
                 UserWarning,
                 stacklevel=find_outside_divi_stacklevel(),
             )
-        scored = dict(
-            zip(
-                unscored,
-                self._compute_energies([first[key][0] for key in unscored], n),
-                strict=True,
-            )
-        )
-        candidates = [
-            (scored.get(key, energy), key, bitstring)
-            for key, (bitstring, _, energy) in first.items()
+
+        first: dict[Hashable, str] = {}
+        total: defaultdict[Hashable, float] = defaultdict(float)
+        for bitstring, prob in kept:
+            key = self._solution_key(bitstring)
+            first.setdefault(key, bitstring)
+            total[key] += prob
+        energies = self._compute_energies(list(first.values()), n)
+        entries = [
+            (energy, total[key], bitstring)
+            for energy, (key, bitstring) in zip(energies, first.items(), strict=True)
         ]
         ranked = nsmallest(
-            len(candidates) if n is None else n,
-            candidates,
-            key=lambda c: _build_rank_key(c[0], total[c[1]], c[2]),
+            len(entries) if n is None else n, entries, key=lambda e: _build_rank_key(*e)
         )
-        entries = []
-        for energy, key, bitstring in ranked:
-            if decode is None:
-                decoded = None
-            elif key in scored:
-                decoded = decode(bitstring)
-            else:
-                decoded = first[key][1]
-            entries.append(SolutionEntry(bitstring, total[key], decoded, energy))
-        return entries
+        return [
+            SolutionEntry(
+                bitstring, prob, None if decode is None else decode(bitstring), energy
+            )
+            for energy, prob, bitstring in ranked
+        ]
 
     def compute_energy(self, bitstring: str) -> float | None:
-        """Evaluate the objective energy for a bitstring.
+        """Objective value of an assignment bitstring; lower is better.
 
-        Defaults to ``None`` (unknown).
+        Feasible and repaired solutions are ranked by it. Defaults to ``None``
+        (unknown), which ranks them by probability.
         """
         return None
 

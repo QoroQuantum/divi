@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Callable, Hashable, Sequence
 from functools import cached_property, partial
 from itertools import combinations
-from typing import Any, Literal
+from typing import Literal
 
 import networkx as nx
 import numpy as np
@@ -307,13 +307,10 @@ class _MatchingPartition(BinaryOptimizationProblem):
         """Negated weight of the selected edges."""
         return -math.fsum(self._weights[i] for i in self._selected(bitstring))
 
-    def repair_infeasible_bitstring(self, bitstring: str) -> tuple[str, Any, float]:
-        """The matching kept by :func:`_repair_matching`, its decoding and energy."""
-        kept = set(
-            _repair_matching(self._selected(bitstring), self._edges, self._weights)
-        )
-        repaired = _build_selection_bitstring(kept, len(bitstring))
-        return repaired, self.decode_fn(repaired), self.compute_energy(repaired)
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
+        """The matching kept by :func:`_repair_matching`."""
+        kept = _repair_matching(self._selected(bitstring), self._edges, self._weights)
+        return _build_selection_bitstring(kept, len(bitstring))
 
 
 # ------------------------------------------------------------------
@@ -357,11 +354,12 @@ class MaxWeightMatchingProblem(QAOAProblem):
             ``"kernighan_lin"``, as in
             :class:`~divi.qprog.problems.GraphPartitioningConfig`.
         use_classical_cleanup: If ``True`` (default), fill unmatched
-            residual nodes via :func:`~rustworkx.max_weight_matching` during
-            :meth:`postprocess_candidates`. It runs on integer weights scaled
-            so the heaviest edge has 100 bits: weights down to ``2**-47`` of
-            the heaviest are exact and lighter ones round to a step of at most
-            ``2**-99`` of it.
+            residual nodes via :func:`~rustworkx.max_weight_matching` in
+            :meth:`postprocess_candidates` and in
+            ``get_top_solutions(feasibility="repair")``. It runs on integer
+            weights scaled so the heaviest edge has 100 bits: weights down to
+            ``2**-47`` of the heaviest are exact and lighter ones round to a
+            step of at most ``2**-99`` of it.
 
     Raises:
         TypeError: If ``graph`` is directed.
@@ -473,6 +471,21 @@ class MaxWeightMatchingProblem(QAOAProblem):
             return None
         return 0.0 - math.fsum(self._weights[i] for i in selected)
 
+    def repair_infeasible_bitstring(self, bitstring: str) -> str:
+        """Repair ``bitstring`` to a matching, keeping its heaviest edges first."""
+        selected = [i for i, bit in enumerate(bitstring) if bit == "1"]
+        kept = _repair_matching(selected, self._edges, self._weights)
+        return _build_selection_bitstring(kept, len(self._edges))
+
+    def _improve_bitstring(self, bitstring: str) -> str:
+        """Match the nodes left unmatched, unless classical cleanup is off."""
+        if not self._use_classical_cleanup:
+            return bitstring
+        filled = _fill_unmatched_nodes(
+            list(map(int, bitstring)), self._edges, self._matching_weights
+        )
+        return "".join(map(str, filled))
+
     # ------------------------------------------------------------------
     # Decomposition hooks
     # ------------------------------------------------------------------
@@ -571,17 +584,6 @@ class MaxWeightMatchingProblem(QAOAProblem):
     def _tie_step(self) -> float:
         return 1e-9 * (max(map(abs, self._weights), default=0.0) or 1.0)
 
-    def _postprocess_solution(self, solution: list[int]) -> list[int]:
-        """Edges of ``solution`` after completion, repair and cleanup."""
-        selected = self._complete([i for i, bit in enumerate(solution) if bit])
-        if self._use_classical_cleanup:
-            bits = [0] * len(self._edges)
-            for i in selected:
-                bits[i] = 1
-            bits = _fill_unmatched_nodes(bits, self._edges, self._matching_weights)
-            selected = [i for i, bit in enumerate(bits) if bit]
-        return selected
-
     def postprocess_candidates(
         self,
         candidates: Sequence[tuple[float, list[int], float]],
@@ -596,14 +598,14 @@ class MaxWeightMatchingProblem(QAOAProblem):
         """
         samples = []
         for _score, solution, prob in candidates:
-            if strict:
-                selected = [i for i, bit in enumerate(solution) if bit]
-                if not self._is_matching(selected):
-                    continue
-                kept = self._complete(selected)
-            else:
-                kept = self._postprocess_solution(solution)
-            bitstring = _build_selection_bitstring(kept, len(self._edges))
+            selected = [i for i, bit in enumerate(solution) if bit]
+            if strict and not self._is_matching(selected):
+                continue
+            bitstring = _build_selection_bitstring(
+                self._complete(selected), len(self._edges)
+            )
+            if not strict:
+                bitstring = self._improve_bitstring(bitstring)
             samples.append((bitstring, prob, self.compute_energy(bitstring)))
 
         if strict and not samples:

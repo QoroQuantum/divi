@@ -673,8 +673,33 @@ class TestMaxWeightMatchingProblem:
         (sub,) = p.decompose().values()
 
         assert not sub.is_feasible("111")
-        assert sub.repair_infeasible_bitstring("111")[0] == "010"
+        assert sub.repair_infeasible_bitstring("111") == "010"
         assert sub.compute_energy("101") == pytest.approx(-2.0)
+
+    @pytest.mark.parametrize(
+        "use_classical_cleanup, expected",
+        [
+            pytest.param(True, ("0101", -6.0), id="cleanup"),
+            pytest.param(False, ("0100", -4.0), id="no-cleanup"),
+        ],
+    )
+    def test_repair_ranking_repairs_then_fills_unmatched_nodes(
+        self, use_classical_cleanup, expected
+    ):
+        graph = nx.Graph()
+        graph.add_weighted_edges_from(
+            [(0, 1, 1.0), (1, 2, 4.0), (2, 3, 1.0), (3, 4, 2.0)]
+        )
+        p = MaxWeightMatchingProblem(graph, use_classical_cleanup=use_classical_cleanup)
+
+        # Both samples keep only the heaviest edge, (1, 2), once repaired.
+        (entry,) = p._rank_feasible(
+            [("1110", 0.75), ("0100", 0.25)], "repair", p.decode_fn
+        )
+
+        assert (entry.bitstring, entry.energy) == expected
+        assert entry.prob == 1.0
+        assert entry.decoded == p.decode_fn(entry.bitstring)
 
     def test_order_partitions_follows_conflict_weight(self):
         graph = nx.Graph()

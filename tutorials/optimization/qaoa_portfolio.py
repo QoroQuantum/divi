@@ -13,8 +13,8 @@
   with a complete XY mixer inside each sector (``build_block_xy_mixer_edges``)
   and a Dicke state per sector, and against a repaired random bitstring.
 * ``PortfolioAllocationProblem`` chooses weights on a grid of step ``1/L``.
-  PCE runs on it, and ``feasibility="repair"`` repairs its samples to fully
-  invested portfolios ranked by objective.
+  PCE runs on it, and ``feasibility="repair"`` turns its samples into fully
+  invested portfolios, improved by a local search and ranked by objective.
 
 Each result is compared against an exhaustive classical search. The sector
 correlations are from daily returns of the Kenneth R. French 49 industry
@@ -153,7 +153,7 @@ def select_assets(backend, sigma: np.ndarray) -> None:
     _print_metrics("QAOA", names, problem.metrics(best.bitstring))
 
     x = "".join("1" if i in exact else "0" for i in range(len(MU)))
-    exact_bits = problem.repair_infeasible_bitstring(x)[0]
+    exact_bits = problem.repair_infeasible_bitstring(x)
     _print_metrics(
         "Exhaustive", ", ".join(TICKERS[i] for i in exact), problem.metrics(exact_bits)
     )
@@ -212,14 +212,19 @@ def select_by_sector(backend) -> None:
         samples = qaoa.get_top_solutions(n=None, include_decoded=True)
         balanced = sum(s.prob for s in samples if _is_balanced(s.decoded))
         hit = sum(s.prob for s in samples if tuple(s.decoded) == exact)
-        best = qaoa.get_top_solutions(n=1, include_decoded=True, feasibility="repair")
+        best = min(
+            objective(
+                problem.decode_fn(problem.repair_infeasible_bitstring(s.bitstring))
+            )
+            for s in samples
+        )
         print(
             f"  {label:<15} balanced {balanced:.0%}, best basket {hit:.1%}, "
-            f"repaired gap {objective(best[0].decoded) - objective(exact):.1e}"
+            f"repaired gap {best - objective(exact):.1e}"
         )
 
     bits = "".join(map(str, np.random.default_rng(0).integers(0, 2, n)))
-    repaired = problem.repair_infeasible_bitstring(bits)[1]
+    repaired = problem.decode_fn(problem.repair_infeasible_bitstring(bits))
     print(
         f"  {'random + repair':<15} gap {objective(repaired) - objective(exact):.1e}\n"
     )
