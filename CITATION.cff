@@ -12,7 +12,7 @@ authors:
   - family-names: DiAdamo
     given-names: Stephen
     affiliation: Qoro Quantum
-version: 0.17.0
+version: 0.17.1
 license: Apache-2.0
 repository-code: https://github.com/QoroQuantum/divi
 url: https://divi.readthedocs.io
