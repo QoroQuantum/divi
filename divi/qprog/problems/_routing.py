@@ -1938,7 +1938,7 @@ class TSPProblem(BinaryOptimizationProblem):
             m = self._n_cities - 1
             idx = self._canonical_problem.variable_to_idx
             edges = build_block_xy_mixer_edges(
-                m, m, [idx[qubit] for qubit in range(m * m)]
+                m, m, [idx[qubit] for qubit in range(m * m)], "round_robin"
             )
             self._mixer_cache = xy_mixer(edges, n_qubits=m * m)
         return self._mixer_cache

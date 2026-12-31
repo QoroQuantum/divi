@@ -2694,6 +2694,12 @@ def test_problem_mixer(kind, encoding):
     assert problem.mixer_hamiltonian == expected
 
 
+def test_one_hot_tsp_mixer_couples_each_block_in_rounds_of_disjoint_pairs():
+    problem = TSPProblem(np.ones((5, 5)) - np.eye(5))
+    edges = build_block_xy_mixer_edges(4, 4, range(16), "round_robin")
+    assert problem.mixer_hamiltonian == xy_mixer(edges)
+
+
 _DEPOT_ONE_CVRP = dict(
     demands=np.array([3, 0, 4, 2], dtype=float), capacity=6.0, n_vehicles=2, depot=1
 )

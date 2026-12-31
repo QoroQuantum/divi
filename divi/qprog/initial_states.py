@@ -351,11 +351,29 @@ class DickeState(InitialState):
 # ---------------------------------------------------------------------------
 
 
+def _round_robin_pairs(n: int) -> list[tuple[int, int]]:
+    """Return all pairs of ``range(n)`` in rounds of disjoint pairs.
+
+    This is the circle method for round-robin tournaments: position 0 stays in
+    place and the others rotate. With an odd ``n``, one position sits out each
+    round. For ``n = 3`` the order is lexicographic.
+    """
+    size = n + n % 2
+    circle = [0, *range(2, size), 1]
+    pairs = []
+    for _ in range(size - 1):
+        for i, j in zip(circle, reversed(circle[size // 2 :])):
+            if max(i, j) < n:
+                pairs.append((min(i, j), max(i, j)))
+        circle = [0, *circle[2:], circle[1]]
+    return pairs
+
+
 def build_block_xy_mixer_edges(
     block_size: int,
     n_blocks: int,
     wires: Sequence[int],
-    connectivity: Literal["complete", "path", "ring"] = "complete",
+    connectivity: Literal["complete", "round_robin", "path", "ring"] = "complete",
 ) -> list[tuple[int, int]]:
     """Build the ordered edge list of a block-XY mixer.
 
@@ -378,6 +396,13 @@ def build_block_xy_mixer_edges(
               `arXiv:2511.14296 <https://arxiv.org/abs/2511.14296>`_
               and provides a constant spectral gap on the
               one-excitation sector.
+            * ``"round_robin"`` — the edges of ``"complete"`` in rounds of
+              disjoint pairs, for blocks with one excitation. Applied edge
+              by edge, a mixer layer then keeps the W state
+              (:class:`WState`) for an even ``block_size``, and equals the
+              exponential of the whole mixer for blocks of four. With half
+              of each block excited, ``"complete"`` is closer to that
+              exponential.
             * ``"path"`` — nearest-neighbour (linear chain) edges
               within each block, ``(w0, w1), (w1, w2), …``.  Uses O(n) terms
               instead of O(n²), which may be preferable on hardware with
@@ -387,9 +412,9 @@ def build_block_xy_mixer_edges(
               the Qoro characterisation service applies its XY ring mixer in.
               Uses O(n) terms, like ``"path"``, while connecting the ends of
               each block. Every connectivity conserves Hamming weight within
-              each block; ``"complete"`` has every Dicke state
-              (:class:`DickeState`) as an eigenstate, ``"path"`` and
-              ``"ring"`` in general do not.
+              each block; ``"complete"`` and ``"round_robin"`` have every
+              Dicke state (:class:`DickeState`) as an eigenstate, ``"path"``
+              and ``"ring"`` in general do not.
 
     Returns:
         Edges ``(left, right)`` of wires, block by block.
@@ -406,6 +431,9 @@ def build_block_xy_mixer_edges(
         block_wires = wires[b * block_size : (b + 1) * block_size]
         if connectivity == "complete":
             edges.extend(itertools.combinations(block_wires, 2))
+        elif connectivity == "round_robin":
+            pairs = _round_robin_pairs(block_size)
+            edges.extend((block_wires[i], block_wires[j]) for i, j in pairs)
         else:
             edges.extend(itertools.pairwise(block_wires))
             if connectivity == "ring" and len(block_wires) > 2:

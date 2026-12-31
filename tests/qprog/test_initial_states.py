@@ -4,6 +4,7 @@
 
 """Tests for the shared initial-state utility and its integration into algorithms."""
 
+import itertools
 from math import comb
 
 import networkx as nx
@@ -301,6 +302,15 @@ class TestPauliExpectations:
         )
 
 
+def _apply_edge_by_edge(edges, n_qubits, beta):
+    """One XY mixer layer as the circuit applies it: a product over the edges."""
+    layer = np.eye(2**n_qubits)
+    for edge in edges:
+        coupling = xy_mixer([edge], n_qubits=n_qubits).to_matrix()
+        layer = scipy.linalg.expm(-1j * beta * coupling) @ layer
+    return layer
+
+
 class TestBlockXYMixer:
     @pytest.mark.parametrize(
         "block_size, n_blocks, wires, connectivity, expected",
@@ -311,6 +321,13 @@ class TestBlockXYMixer:
                 range(6),
                 "complete",
                 [(0, 1), (0, 2), (1, 2), (3, 4), (3, 5), (4, 5)],
+            ),
+            (
+                4,
+                1,
+                [7, 5, 2, 0],
+                "round_robin",
+                [(7, 5), (2, 0), (7, 2), (5, 0), (7, 0), (5, 2)],
             ),
             (3, 2, range(6), "path", [(0, 1), (1, 2), (3, 4), (4, 5)]),
             (3, 2, range(6), "ring", [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)]),
@@ -330,6 +347,36 @@ class TestBlockXYMixer:
     def test_wrong_wire_count_raises(self):
         with pytest.raises(ValueError, match="Expected 6 wires"):
             build_block_xy_mixer_edges(3, 2, [0, 1, 2])
+
+    @pytest.mark.parametrize("block_size", [1, 2, 3, 4, 5, 8])
+    def test_round_robin_reorders_complete_into_disjoint_rounds(self, block_size):
+        wires = range(block_size)
+        edges = build_block_xy_mixer_edges(block_size, 1, wires, "round_robin")
+        assert sorted(edges) == build_block_xy_mixer_edges(block_size, 1, wires)
+        pairs_per_round = block_size // 2
+        for start in range(0, len(edges), max(pairs_per_round, 1)):
+            round_edges = edges[start : start + pairs_per_round]
+            assert len(set(itertools.chain(*round_edges))) == 2 * pairs_per_round
+
+    @pytest.mark.parametrize("block_size", [4, 6])
+    def test_round_robin_layer_keeps_the_w_state(
+        self, block_size, default_test_simulator
+    ):
+        wires = range(block_size)
+        edges = build_block_xy_mixer_edges(block_size, 1, wires, "round_robin")
+        w_state = default_test_simulator.statevector(WState(block_size, 1).build(wires))
+        evolved = _apply_edge_by_edge(edges, block_size, 0.7) @ w_state
+        assert abs(np.vdot(w_state, evolved)) == pytest.approx(1.0)
+
+    def test_round_robin_layer_is_exact_for_one_hot_blocks_of_four(self):
+        edges = build_block_xy_mixer_edges(4, 1, range(4), "round_robin")
+        exact = scipy.linalg.expm(-0.7j * xy_mixer(edges).to_matrix())
+        one_hot = [1, 2, 4, 8]
+        np.testing.assert_allclose(
+            _apply_edge_by_edge(edges, 4, 0.7)[:, one_hot],
+            exact[:, one_hot],
+            atol=1e-12,
+        )
 
     @pytest.mark.parametrize("block_size, n_blocks, t", [(3, 1, 1.5), (3, 2, 2.0)])
     def test_preserves_one_hot_subspace(
